@@ -1,0 +1,34 @@
+# Dependencies & Build Outputs
+node_modules/
+dist/
+server.js
+*.tsbuildinfo
+
+# Secrets & Environment Variables (NEVER commit real secrets)
+.env
+.env.local
+.env.development
+.env.test
+.env.production
+.env.*
+!.env.example
+
+# Cryptographic Keys & Certificates
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+
+# Runtime Databases & Local State
+data/*.json
+data/*.tmp
+
+# Logs, Caches & Playwright Artifacts
+logs/
+*.log
+npm-debug.log*
+.playwright-cli/
+tmp/
+dev-dist/
+.DS_Store
