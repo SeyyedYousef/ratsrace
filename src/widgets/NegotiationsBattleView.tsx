@@ -21,6 +21,8 @@ import {
 } from '../shared/lib/negotiationsMatchmaker';
 import { GoldCoinIcon } from './HeaderStatsWidget';
 import { playSoundAndHaptic } from '../shared/audio/soundAndHaptics';
+import { isRtlLanguage } from '../shared/i18n/dictionaries';
+import { getFullAppPack } from '../shared/i18n/fullAppI18n';
 
 interface NegotiationsBattleViewProps {
   onBackToCity: () => void;
@@ -376,8 +378,12 @@ const STRATEGY_META: Record<
   },
 };
 
-export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = () => {
+export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = ({
+  onBackToCity,
+}) => {
   const {
+    lang,
+    telegramId,
     username,
     characterLevel,
     previewLevelOverride,
@@ -394,6 +400,12 @@ export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = () 
     hapticsEnabled,
     settleNegotiationBattle,
   } = useGameStore();
+
+  const isFa = lang === 'fa';
+  const isRtl = isRtlLanguage(lang);
+  const fT = getFullAppPack(lang);
+  const getStrategyLabel = (s: RpsStrategy) =>
+    s === 'rock' ? fT.rpsRock : s === 'paper' ? fT.rpsPaper : fT.rpsScissors;
 
   const [step, setStep] = useState<NegotiationStep>('select_contract');
   const [selectedTier, setSelectedTier] = useState<NegotiationContractTier>(
@@ -439,17 +451,20 @@ export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = () 
   const viewContainerRef = useRef<HTMLDivElement | null>(null);
 
   const playerPersistentId = useMemo(() => {
-    const key = 'jr_negotiations_player_uid';
+    const scopeSuffix = telegramId ? `::tg_${telegramId}` : '';
+    const key = `jr_negotiations_player_uid${scopeSuffix}`;
     try {
       const existing = window.localStorage.getItem(key);
       if (existing) return existing;
-      const created = `p_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const created = telegramId
+        ? `tg_${telegramId}`
+        : `p_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       window.localStorage.setItem(key, created);
       return created;
     } catch {
-      return `p_local_${characterLevel}`;
+      return telegramId ? `tg_${telegramId}` : `p_local_${characterLevel}`;
     }
-  }, [characterLevel]);
+  }, [telegramId, characterLevel]);
 
   const playerAvatarSrc = useMemo(() => {
     const activeLevelNum = previewLevelOverride ?? characterLevel;
@@ -645,7 +660,7 @@ export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = () 
             resolution.xpGained,
             resolution.shieldConsumed
           );
-          const currentTelegramId = useGameStore.getState().telegramId || 918273645;
+          const currentTelegramId = useGameStore.getState().telegramId || 0;
           fetch('/api/negotiations/result', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -724,7 +739,7 @@ export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = () 
         body: JSON.stringify({
           playerId: playerPersistentId,
           nameFa: username || 'موش تریدر',
-          handle: username || 'GodratTrader',
+          handle: username || 'RatsRace_Player',
           level: characterLevel,
           tierId: selectedTier.id,
           contractAmount,
@@ -879,9 +894,27 @@ export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = () 
           <div className="absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-[#151F34]/75 to-transparent pointer-events-none" />
           <div className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-[#1C273C] via-[#1C273C]/80 to-transparent pointer-events-none" />
 
+          <div className="absolute inset-x-0 top-14 z-10 px-3.5 flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => {
+                playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+                onBackToCity();
+              }}
+              className="px-3 py-1 rounded-full bg-black/45 backdrop-blur-md border border-white/15 text-[11px] font-bold text-white/90 hover:bg-black/65 active:scale-95 transition"
+            >
+              {isFa ? '→ بازگشت به شهر' : '← City'}
+            </button>
+            <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 backdrop-blur-md border border-emerald-400/35 text-[10px] font-extrabold text-emerald-200">
+              {isFa
+                ? `🎯 حریف هم‌لیگ (Lv.${Math.max(1, characterLevel - 1)}–${Math.min(10, characterLevel + 1)})`
+                : `🎯 League Lv.${Math.max(1, characterLevel - 1)}–${Math.min(10, characterLevel + 1)}`}
+            </span>
+          </div>
+
           <div className="absolute inset-x-0 bottom-2 z-10 flex flex-col items-center">
             <h1 className="text-xl font-black tracking-tight text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]">
-              مذاکرات
+              {isFa ? '⚔️ میدان نبرد و مذاکرات' : '⚔️ PvP Negotiations Arena'}
             </h1>
             <button
               type="button"
@@ -890,7 +923,7 @@ export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = () 
                 playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
                 setShowLeaderboardModal(true);
               }}
-              className="mt-1.5 flex items-center gap-1.5 px-4 py-1 rounded-md bg-[#8E6524] hover:bg-[#A37429] active:scale-95 border border-[#D49B3D]/40 shadow text-[11px] font-bold text-amber-50 transition"
+              className="mt-1.5 flex items-center gap-1.5 px-4 py-1 rounded-full bg-gradient-to-r from-[#A16207] to-[#CA8A04] hover:brightness-110 active:scale-95 border border-amber-300/45 shadow text-[11px] font-extrabold text-amber-50 transition"
             >
               <span>🏆</span>
               <span>جدول‌های برترین‌ها</span>
@@ -913,7 +946,7 @@ export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = () 
               playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
               setShowLeaderboardModal(true);
             }}
-            className="relative z-10 flex items-center gap-1.5 px-4 py-1 rounded-md bg-[#8E6524] hover:bg-[#A37429] active:scale-95 border border-[#D49B3D]/40 shadow text-[11px] font-bold text-amber-50 transition"
+            className="relative z-10 flex items-center gap-1.5 px-4 py-1 rounded-full bg-[#8E6524] hover:bg-[#A37429] active:scale-95 border border-[#D49B3D]/40 shadow text-[11px] font-bold text-amber-50 transition"
           >
             <span>🏆</span>
             <span>جدول‌های برترین‌ها</span>
@@ -921,6 +954,42 @@ export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = () 
           </button>
         </div>
       )}
+
+      {/* LIVE ARENA PLAYER STATS STRIP */}
+      <div
+        data-testid="negotiations-arena-stats-strip"
+        className="px-4 pt-2 grid grid-cols-3 gap-2"
+      >
+        <div className="rounded-xl bg-[#152036] border border-white/10 px-2.5 py-2 text-center">
+          <div className="text-[10px] font-bold text-slate-400">🏆 بردهای شما</div>
+          <div dir="ltr" className="text-sm font-black text-amber-300 font-mono-num mt-0.5">
+            {negotiationWins.toLocaleString('en-US')}
+          </div>
+        </div>
+        <div className="rounded-xl bg-[#152036] border border-white/10 px-2.5 py-2 text-center">
+          <div className="text-[10px] font-bold text-slate-400">⚡ قدرت مهارت</div>
+          <div dir="ltr" className="text-sm font-black text-sky-300 font-mono-num mt-0.5">
+            {playerSkills.totalCardLevels}
+          </div>
+        </div>
+        <div
+          className={`rounded-xl px-2.5 py-2 text-center border ${
+            pvpLossShields > 0
+              ? 'bg-emerald-500/15 border-emerald-400/40'
+              : 'bg-[#152036] border-white/10'
+          }`}
+        >
+          <div className="text-[10px] font-bold text-slate-300">🛡️ سپر محافظ</div>
+          <div
+            dir="ltr"
+            className={`text-sm font-black font-mono-num mt-0.5 ${
+              pvpLossShields > 0 ? 'text-emerald-300' : 'text-slate-400'
+            }`}
+          >
+            {pvpLossShields}
+          </div>
+        </div>
+      </div>
 
       {/* =====================================================================
           3-STEP PROGRESS BAR WITH DIAMONDS (Exact X Empire Progress Header)
@@ -953,7 +1022,7 @@ export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = () 
               <span
                 className={`px-2.5 py-0.5 rounded border text-[11px] font-extrabold ${STRATEGY_META[selectedStrategy].badgeBg}`}
               >
-                {STRATEGY_META[selectedStrategy].titleFa}
+                {getStrategyLabel(selectedStrategy)}
               </span>
             )}
           </div>
@@ -997,85 +1066,125 @@ export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = () 
       {/* =====================================================================
           STEP 1: SELECT CONTRACT SIZE (برنز، نقره‌ای، طلا، پلاتین، الماس)
          ===================================================================== */}
-      {step === 'select_contract' && (
-        <div
-          className="px-4 pt-1 pb-6 space-y-2.5"
-          data-testid="negotiations-step-contract"
-        >
-          <p className="text-center text-xs font-bold text-slate-200 mb-2">
-            اندازه قرارداد برای مذاکره را انتخاب کنید
-          </p>
+      {step === 'select_contract' && (() => {
+        const quickBattleTier =
+          [...NEGOTIATION_CONTRACT_TIERS]
+            .reverse()
+            .find((t) => balanceCheese >= t.minContract && characterLevel >= t.requiredLevel) ||
+          NEGOTIATION_CONTRACT_TIERS[0];
 
-          <div className="space-y-2.5">
-            {NEGOTIATION_CONTRACT_TIERS.map((tier) => {
-              const style = getContractCardStyle(tier.id);
-              const isLockedDisplay =
-                characterLevel < tier.requiredLevel &&
-                balanceCheese < tier.minContract &&
-                tier.id !== 'bronze';
-
-              return (
-                <button
-                  key={tier.id}
-                  type="button"
-                  data-testid={`contract-tier-${tier.id}`}
-                  onClick={() => handleSelectContractTier(tier)}
-                  className={`w-full flex items-center justify-between px-4 py-3 rounded-xl border ${style.bg} ${style.border} shadow-md active:scale-[0.99] transition`}
-                >
-                  <div className="flex items-center gap-3">
-                    <ContractSheetIllustration tierId={tier.id} />
-                    <div className="text-right">
-                      <div className={`text-base font-black leading-tight ${style.textTitle}`}>
-                        {tier.titleFa}
-                      </div>
-                      <div className={`text-[11px] font-medium mt-0.5 ${style.textSub}`}>
-                        اندازه قرارداد
-                      </div>
-                      <div
-                        className={`flex items-center gap-1 text-xs font-extrabold tabular-nums mt-0.5 ${style.textTitle}`}
-                      >
-                        <GoldCoinIcon className="w-3.5 h-3.5" />
-                        <span dir="ltr">{tier.rangeLabel}</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col items-center justify-center min-w-[70px]">
-                    {isLockedDisplay ? (
-                      <div className="flex flex-col items-center text-center opacity-75">
-                        <svg
-                          viewBox="0 0 24 24"
-                          className="w-6 h-6 mb-1 fill-current text-white/75"
-                        >
-                          <path d="M17 9h-1V7a4 4 0 00-8 0v2H7a2 2 0 00-2 2v8a2 2 0 002 2h10a2 2 0 002-2v-8a2 2 0 00-2-2zm-6 6.73V17a1 1 0 002 0v-1.27a2 2 0 10-2 0zM10 9V7a2 2 0 114 0v2h-4z" />
-                        </svg>
-                        <span className="text-[10px] font-medium text-white/75">
-                          مذاکره سطح {tier.requiredLevel}
-                        </span>
-                      </div>
-                    ) : null}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="pt-3 flex justify-center">
+        return (
+          <div
+            className="px-4 pt-1 pb-6 space-y-2.5"
+            data-testid="negotiations-step-contract"
+          >
+            {/* 1-Tap Quick Battle Banner */}
             <button
               type="button"
-              data-testid="negotiations-show-tutorial-btn"
-              onClick={() => {
-                playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
-                setShowTutorialModal(true);
-              }}
-              className="flex items-center gap-1.5 px-5 py-2 rounded-full bg-[#2C3A52] hover:bg-[#364763] text-xs font-bold text-slate-200 transition"
+              data-testid="negotiations-quick-battle-btn"
+              onClick={() => handleSelectContractTier(quickBattleTier)}
+              className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-[#F59E0B] via-[#EA580C] to-[#D97706] hover:brightness-110 active:scale-[0.98] transition shadow-[0_10px_24px_rgba(234,88,12,0.38)] border border-amber-300/45 flex items-center justify-between gap-2"
             >
-              <span>نمایش آموزش</span>
-              <span className="text-slate-400">ⓘ</span>
+              <div className="flex items-center gap-2.5 min-w-0 text-right">
+                <span className="w-9 h-9 rounded-xl bg-black/25 flex items-center justify-center text-lg shrink-0">
+                  ⚡
+                </span>
+                <div className="min-w-0">
+                  <div className="text-[13.5px] font-black text-white leading-tight">
+                    شروع سریع نبرد ({quickBattleTier.titleFa})
+                  </div>
+                  <div className="text-[10.5px] font-bold text-amber-100/95 truncate mt-0.5">
+                    جایزه برد تا +۹۰٪ سود خالص • حریف هم‌لیگ
+                  </div>
+                </div>
+              </div>
+              <span className="px-2.5 py-1 rounded-xl bg-black/25 text-white text-[11px] font-black shrink-0">
+                بزن بریم ⚔️
+              </span>
             </button>
+
+            <p className="text-center text-[11.5px] font-bold text-slate-300 pt-1">
+              {isFa
+                ? 'یا میز قرارداد دلخواهت را انتخاب کن (برنده ۹۰٪ سود خالص می‌گیرد):'
+                : fT.pvpArenaTitle}
+            </p>
+
+            <div className="space-y-2.5">
+              {NEGOTIATION_CONTRACT_TIERS.map((tier) => {
+                const style = getContractCardStyle(tier.id);
+                const isLockedDisplay =
+                  characterLevel < tier.requiredLevel &&
+                  balanceCheese < tier.minContract &&
+                  tier.id !== 'bronze';
+                const maxProfitPreview = Math.floor(tier.maxContract * 0.9);
+
+                return (
+                  <button
+                    key={tier.id}
+                    type="button"
+                    data-testid={`contract-tier-${tier.id}`}
+                    onClick={() => handleSelectContractTier(tier)}
+                    className={`w-full flex items-center justify-between px-4 py-3 rounded-2xl border ${style.bg} ${style.border} shadow-md active:scale-[0.99] transition`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <ContractSheetIllustration tierId={tier.id} />
+                      <div className={`min-w-0 ${isRtl ? 'text-right' : 'text-left'}`}>
+                        <div className={`text-[15.5px] font-black leading-tight ${style.textTitle}`}>
+                          {isFa ? tier.titleFa : tier.titleEn}
+                        </div>
+                        <div
+                          className={`flex items-center gap-1 text-xs font-extrabold tabular-nums mt-1 ${style.textTitle}`}
+                        >
+                          <GoldCoinIcon className="w-3.5 h-3.5 shrink-0" />
+                          <span dir="ltr">{tier.rangeLabel}</span>
+                        </div>
+                        <div className="text-[10px] font-bold text-emerald-200/95 mt-0.5">
+                          سود برد تا +{formatCompact(maxProfitPreview)} سکه
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col items-center justify-center shrink-0">
+                      {isLockedDisplay ? (
+                        <div className="flex flex-col items-center text-center opacity-80 px-2 py-1 rounded-xl bg-black/25">
+                          <svg
+                            viewBox="0 0 24 24"
+                            className="w-5 h-5 mb-0.5 fill-current text-white/80"
+                          >
+                            <path d="M17 9h-1V7a4 4 0 00-8 0v2H7a2 2 0 00-2 2v8a2 2 0 002 2h10a2 2 0 002-2v-8a2 2 0 00-2-2zm-6 6.73V17a1 1 0 002 0v-1.27a2 2 0 10-2 0zM10 9V7a2 2 0 114 0v2h-4z" />
+                          </svg>
+                          <span className="text-[9.5px] font-bold text-white/85">
+                            سطح {tier.requiredLevel}
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="px-3 py-1.5 rounded-xl bg-black/25 border border-white/20 text-[11px] font-black text-white">
+                          ورود ⚔️
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="pt-2 flex justify-center">
+              <button
+                type="button"
+                data-testid="negotiations-show-tutorial-btn"
+                onClick={() => {
+                  playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+                  setShowTutorialModal(true);
+                }}
+                className="flex items-center gap-1.5 px-5 py-2 rounded-full bg-[#2C3A52] hover:bg-[#364763] text-xs font-bold text-slate-200 transition"
+              >
+                <span>راهنمای سریع قوانین نبرد</span>
+                <span className="text-slate-400">ⓘ</span>
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* =====================================================================
           STEP 2: SELECT STRATEGY — سنگ، کاغذ، قیچی (Rock, Paper, Scissors)
@@ -1085,12 +1194,27 @@ export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = () 
           className="px-4 pt-2 pb-6"
           data-testid="negotiations-step-strategy"
         >
-          <h2 className="text-center text-xs font-bold text-slate-200 mb-8">
-            یک استراتژی را انتخاب کنید
-          </h2>
+          {/* Clear visual RPS rule pill */}
+          <div className="mb-3 rounded-xl bg-[#152036] border border-white/10 px-3 py-2 text-center space-y-1">
+            <h2 className="text-[13px] font-black text-white">
+              حرکت نبردت را انتخاب کن (لمس = شروع جستجوی حریف)
+            </h2>
+            <div className="flex items-center justify-center gap-2 text-[10.5px] font-extrabold text-slate-300 flex-wrap">
+              <span className="text-orange-300">🪨 سنگ &gt; قیچی</span>
+              <span className="text-slate-500">•</span>
+              <span className="text-emerald-300">✂️ قیچی &gt; کاغذ</span>
+              <span className="text-slate-500">•</span>
+              <span className="text-sky-300">📄 کاغذ &gt; سنگ</span>
+            </div>
+            {pvpLossShields > 0 && (
+              <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-[10px] font-black text-emerald-300">
+                <span>🛡️ سپر محافظ فعال ({pvpLossShields}): در صورت باخت سکه کسر نمی‌شود</span>
+              </div>
+            )}
+          </div>
 
           {/* 3 Vertical Strategy Cards: سنگ (Right/Orange), کاغذ (Center/Blue), قیچی (Left/Green) */}
-          <div className="grid grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-3 gap-2.5 mt-9">
             {(['rock', 'paper', 'scissors'] as RpsStrategy[]).map((stratKey) => {
               const meta = STRATEGY_META[stratKey];
               return (
@@ -1099,24 +1223,24 @@ export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = () 
                   type="button"
                   data-testid={`strategy-card-${stratKey}`}
                   onClick={() => handleSelectStrategyAndSearch(stratKey)}
-                  className={`group relative flex flex-col items-center pt-3 pb-2.5 px-2 rounded-xl border bg-gradient-to-b ${meta.cardGradient} ${meta.borderGlow} active:scale-95 transition-transform`}
+                  className={`group relative flex flex-col items-center pt-3 pb-2.5 px-2 rounded-2xl border bg-gradient-to-b ${meta.cardGradient} ${meta.borderGlow} active:scale-95 transition-transform`}
                 >
                   <div className="-mt-9 mb-1.5 transition-transform duration-200 group-hover:scale-110 group-hover:-translate-y-0.5">
                     <RpsStrategyEmblem strategy={stratKey} size="lg" />
                   </div>
 
-                  <div className={`text-sm font-black mb-3 ${meta.titleColor}`}>
-                    {meta.titleFa}
+                  <div className={`text-sm font-black mb-2.5 ${meta.titleColor}`}>
+                    {getStrategyLabel(stratKey)}
                   </div>
 
                   <div className="w-full space-y-1.5">
-                    <div className="flex items-center justify-between px-2.5 py-1.5 rounded-[7px] bg-white/15 border border-white/10">
-                      <span className="text-[11px] font-bold text-white/95">برد</span>
+                    <div className="flex items-center justify-between px-2 py-1 rounded-[7px] bg-white/15 border border-white/10">
+                      <span className="text-[10px] font-bold text-emerald-200">می‌برد از</span>
                       <RpsStrategyEmblem strategy={meta.beats} size="sm" />
                     </div>
 
-                    <div className="flex items-center justify-between px-2.5 py-1.5 rounded-[7px] bg-black/25 border border-black/20">
-                      <span className="text-[11px] font-bold text-white/70">بازنده‌ها</span>
+                    <div className="flex items-center justify-between px-2 py-1 rounded-[7px] bg-black/25 border border-black/20">
+                      <span className="text-[10px] font-bold text-rose-200/80">می‌بازد به</span>
                       <RpsStrategyEmblem strategy={meta.losesTo} size="sm" />
                     </div>
                   </div>
@@ -1125,18 +1249,28 @@ export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = () 
             })}
           </div>
 
-          <p className="text-center text-xs font-medium text-slate-300 leading-relaxed px-4 mt-6">
-            اگه هر دو حریف یک استراتژی داشته باشند، برنده رو سطح مهارت‌هاشون تعیین می‌کنه
+          <p className="text-center text-[11.5px] font-medium text-slate-300 leading-relaxed px-3 mt-4">
+            💡 اگر هر دو بازیکن یک حرکت را انتخاب کنند، <strong className="text-amber-300">مجموع سطح کارت‌های مهارت</strong> برنده را مشخص می‌کند!
           </p>
 
-          <div className="mt-7 flex justify-center">
+          <div className="mt-4 flex items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+                setStep('select_contract');
+              }}
+              className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/15 text-xs font-bold text-slate-200 transition"
+            >
+              تغییر میز قرارداد
+            </button>
             <button
               type="button"
               onClick={() => {
                 playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
                 setShowTutorialModal(true);
               }}
-              className="flex items-center gap-1.5 px-5 py-2 rounded-full bg-[#2C3A52] hover:bg-[#364763] text-xs font-bold text-slate-200 transition"
+              className="flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#2C3A52] hover:bg-[#364763] text-xs font-bold text-slate-200 transition"
             >
               <span>نمایش آموزش</span>
               <span className="text-slate-400">ⓘ</span>
@@ -1696,46 +1830,77 @@ export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = () 
             </div>
           )}
 
-          {/* Celebration Emoji + شما بردید / شما باختید + Gold Action Button */}
-          <div className="pt-1 flex flex-col items-center text-center space-y-2">
+          {/* Celebration Emoji + شما بردید / شما باختید + Instant Rematch & Change Table */}
+          <div className="pt-1 flex flex-col items-center text-center space-y-2.5">
             <div className="text-3xl select-none">
-              {battleState.won ? '🥳' : '😤'}
+              {battleState.won ? '🥳' : battleState.shieldConsumed ? '🛡️' : '😤'}
             </div>
             <div
               data-testid="negotiations-outcome-title"
-              className="text-base font-black text-white"
-            >
-              {battleState.won ? 'شما بردید' : 'شما باختید'}
-            </div>
-
-            <button
-              type="button"
-              data-testid="negotiations-play-again-btn"
-              onClick={() => {
-                playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
-                setStep('select_contract');
-              }}
-              className={`w-full py-3 px-6 rounded-full font-black text-sm shadow-lg active:scale-98 transition flex items-center justify-center gap-1.5 ${
+              className={`text-base font-black ${
                 battleState.won
-                  ? 'bg-gradient-to-r from-[#F59E0B] via-[#FBBF24] to-[#F59E0B] text-white'
-                  : 'bg-gradient-to-r from-slate-700 via-slate-600 to-slate-700 text-white'
+                  ? 'text-emerald-300'
+                  : battleState.shieldConsumed
+                  ? 'text-sky-300'
+                  : 'text-rose-300'
               }`}
             >
-              {battleState.won ? (
-                <>
-                  <span>برنده</span>
-                  <GoldCoinIcon className="w-4 h-4" />
-                  <span dir="ltr" className="tabular-nums">
-                    +{battleState.netWinPayout.toLocaleString('en-US')}
-                  </span>
-                </>
-              ) : (
-                <span>تلاش مجدد</span>
-              )}
-            </button>
+              {battleState.won
+                ? 'شما برنده نبرد شدید!'
+                : battleState.shieldConsumed
+                ? 'سپر محافظ جلوی ضرر را گرفت!'
+                : 'این دست را واگذار کردید'}
+            </div>
+
+            {battleState.won ? (
+              <div className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-xs font-black text-emerald-300">
+                <GoldCoinIcon className="w-4 h-4" />
+                <span dir="ltr" className="tabular-nums">
+                  +{battleState.netWinPayout.toLocaleString('en-US')}
+                </span>
+                <span>سکه به خزانه اضافه شد</span>
+              </div>
+            ) : battleState.shieldConsumed ? (
+              <div className="text-[11px] font-bold text-sky-200">
+                ۰ سکه کسر شد • +{battleState.xpGained} XP تجربه گرفتید
+              </div>
+            ) : (
+              <div className="text-[11px] font-bold text-rose-300/90">
+                <span dir="ltr" className="font-mono-num">
+                  -{Math.abs(battleState.netCheeseDelta).toLocaleString('en-US')}
+                </span>{' '}
+                سکه • +{battleState.xpGained} XP تجربه
+              </div>
+            )}
+
+            <div className="w-full grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                data-testid="negotiations-instant-rematch-btn"
+                onClick={() => {
+                  playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+                  setStep('select_strategy');
+                }}
+                className="py-3 px-4 rounded-2xl bg-gradient-to-r from-[#F59E0B] via-[#EA580C] to-[#D97706] hover:brightness-110 text-white font-black text-[13px] shadow-lg active:scale-95 transition flex items-center justify-center gap-1.5"
+              >
+                <span>🔥 نبرد مجدد فوری</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="negotiations-play-again-btn"
+                onClick={() => {
+                  playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+                  setStep('select_contract');
+                }}
+                className="py-3 px-4 rounded-2xl bg-[#2C3A52] hover:bg-[#374866] border border-white/15 text-white font-bold text-[12.5px] active:scale-95 transition"
+              >
+                تغییر میز قرارداد
+              </button>
+            </div>
 
             <p className="text-[10px] text-slate-400 leading-relaxed max-w-xs">
-              *مبلغ شامل 10% مالیات
+              *مبلغ جایزه شامل ۱۰٪ کارمزد میز مذاکره است
             </p>
           </div>
         </div>
@@ -1861,7 +2026,7 @@ export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = () 
                   isCurrentUser: true,
                 },
                 ...SEEDED_DATABASE_PLAYERS
-                  .filter((p) => p.handle !== username)
+                  .filter((p) => p.level <= 3 && p.handle !== username)
                   .map((p) => ({
                     name: p.nameFa || p.handle,
                     level: p.level,

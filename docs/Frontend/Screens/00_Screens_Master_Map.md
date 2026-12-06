@@ -9,7 +9,7 @@
 بر اساس کالبدشکافی و مهندسی معکوس ساختار **X Empire (Musk Empire)** در مخازن گیتهاب و تحلیل رفتار کلاینت، رابط کاربری بر اساس **۵ تب اصلی در نوار ناوبری پایین (Bottom Bar)** و **زیرصفحات تخصصی هاب شهر (City Hub)** و **بخش‌های هدر (Airdrop & Leaderboard)** به شرح زیر مهندسی شده است:
 
 ```
-JustRats Full App Hierarchy
+RatsRace Full App Hierarchy
 ├── 0. SplashScreen                     # لودینگ ورودی با نکات تصادفی ترید
 │
 ├── 1. Mining (Home Screen)             # تب ۱: استخراج، کاراکتر موش، تپ، انرژی

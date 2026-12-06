@@ -37,7 +37,7 @@ test('evaluateIsStandaloneInstalled detects standalone display mode and iOS navi
   assert.equal(
     evaluateIsStandaloneInstalled({
       matchMediaStandalone: false,
-      referrer: 'android-app://com.justrats.twa',
+      referrer: 'android-app://com.ratsrace.twa',
     }),
     true
   );

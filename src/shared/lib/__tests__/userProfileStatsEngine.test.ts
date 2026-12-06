@@ -7,12 +7,12 @@ test('computeUserProfileReport calculates days in bot, tap vs passive coin break
   const started14DaysAgo = now - 14 * 24 * 3600 * 1000;
 
   const report = computeUserProfileReport({
-    telegramId: 918273645,
-    username: 'GodratTrader',
-    telegramDisplayName: 'ارباب موش‌ها | Godrat',
+    telegramId: 102030405,
+    username: 'RatsRacePlayer',
+    telegramDisplayName: 'قهرمان RatsRace',
     accountAgeYears: 6,
     isTelegramPremium: true,
-    walletAddress: 'UQDAf9JustRatsVaultTonkeepervrUCR',
+    walletAddress: 'UQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqEBI',
     botStartedAtTimestamp: started14DaysAgo,
     nowTimestamp: now,
     joinDayOfYear: 12,

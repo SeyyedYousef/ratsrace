@@ -301,7 +301,7 @@ export function syncSnapshotToTelegramCloudStorage(
     return false;
   }
   try {
-    tg.CloudStorage.setItem('justrats_backup_v1', JSON.stringify(snapshot), () => {});
+    tg.CloudStorage.setItem('ratsrace_backup_v1', JSON.stringify(snapshot), () => {});
     return true;
   } catch {
     return false;
@@ -316,22 +316,33 @@ export function shareEmpireToTelegramStory(params: {
   telegramId: number;
   characterLevel: number;
   profitPerHour: number;
+  botUsername?: string;
   lang?: string;
   tgClient?: TelegramWebAppClient;
 }): 'story' | 'share_url' {
-  const { telegramId, characterLevel, profitPerHour, lang = 'fa', tgClient } = params;
+  const {
+    telegramId,
+    characterLevel,
+    profitPerHour,
+    botUsername = 'RatsRaceBot',
+    lang = 'fa',
+    tgClient,
+  } = params;
   const tg = tgClient ?? getTelegramWebAppClient();
-  const inviteUrl = `https://t.me/JustRatsBot?start=ref_${telegramId || 918273645}`;
-  const safeLvl = Math.max(1, Math.min(14, characterLevel || 1));
+  const cleanBot = botUsername.replace(/^@/, '') || 'RatsRaceBot';
+  const inviteUrl = telegramId
+    ? `https://t.me/${cleanBot}?start=ref_${telegramId}`
+    : `https://t.me/${cleanBot}`;
+  const safeLvl = Math.max(1, Math.min(10, characterLevel || 1));
   const mediaUrl =
     typeof window !== 'undefined' && window.location?.origin
-      ? `${window.location.origin}/assets/mice/lvl_${safeLvl}.png`
-      : `/assets/mice/lvl_${safeLvl}.png`;
+      ? `${window.location.origin}/assets/mice/mouse_lvl${safeLvl}.png`
+      : `/assets/mice/mouse_lvl${safeLvl}.png`;
 
   const caption =
     lang === 'fa'
-      ? `🐭 امپراتوری من در JustRats به لول ${characterLevel} رسید! سود ساعتی: +${Math.floor(profitPerHour).toLocaleString('en-US')} 🪙`
-      : `🐭 My JustRats Empire reached Level ${characterLevel}! PPH: +${Math.floor(profitPerHour).toLocaleString('en-US')} 🪙`;
+      ? `🐭 امپراتوری من در RatsRace به لول ${characterLevel} رسید! سود ساعتی: +${Math.floor(profitPerHour).toLocaleString('en-US')} 🪙`
+      : `🐭 My RatsRace Empire reached Level ${characterLevel}! PPH: +${Math.floor(profitPerHour).toLocaleString('en-US')} 🪙`;
 
   try {
     if (tg?.isVersionAtLeast?.('7.8') && typeof tg.shareToStory === 'function') {
@@ -339,7 +350,7 @@ export function shareEmpireToTelegramStory(params: {
         text: caption,
         widget_link: {
           url: inviteUrl,
-          name: 'JustRats Empire',
+          name: 'RatsRace Empire',
         },
       });
       return 'story';

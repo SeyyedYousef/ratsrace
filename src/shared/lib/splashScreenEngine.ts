@@ -388,60 +388,107 @@ export const SPLASH_MYSTERY_HINTS_CATALOG: SplashMysteryHint[] = [
   },
 ];
 
+export function getLocalizedCountdownHeadline(
+  countdown: MiningCountdownInfo,
+  lang: LanguageCode
+): string {
+  const d = countdown.daysLeft;
+  switch (lang) {
+    case 'fa':
+      return countdown.headlineFa;
+    case 'ar':
+      return countdown.headlineAr;
+    case 'ru':
+      return countdown.headlineRu;
+    case 'tr':
+      return `Madencilik için ${d} gün kaldı`;
+    case 'es':
+      return `Quedan ${d} días de minería`;
+    case 'pt':
+      return `Restam ${d} dias de mineração`;
+    case 'de':
+      return `Noch ${d} Tage für das Mining`;
+    case 'fr':
+      return `Plus que ${d} jours de minage`;
+    case 'hi':
+      return `माइनिंग के लिए ${d} दिन शेष`;
+    case 'uz':
+      return `Mayning uchun ${d} kun qoldi`;
+    case 'uk':
+      return `Залишилося ${d} дн. для майнінгу`;
+    case 'id':
+      return `${d} hari tersisa untuk mining`;
+    case 'zh':
+      return `距离挖矿结束还剩 ${d} 天`;
+    case 'ko':
+      return `채굴 종료까지 ${d}일 남음`;
+    default:
+      return countdown.headlineEn;
+  }
+}
+
 export function getLocalizedMysteryHint(hint: SplashMysteryHint, lang: LanguageCode): string {
-  if (lang === 'en') return hint.textEn;
-  if (lang === 'ar') return hint.textAr || hint.textFa;
+  if (lang === 'fa') return hint.textFa;
+  if (lang === 'ar') return hint.textAr || hint.textEn;
   if (lang === 'ru') return hint.textRu || hint.textEn;
-  return hint.textFa;
+  return hint.textEn;
 }
 
 export function getSplashLoadingStageLabel(progressPct: number, lang: LanguageCode): string {
-  const isFa = lang === 'fa' || lang === 'ar';
+  if (lang === 'fa') {
+    if (progressPct < 28) {
+      return 'در حال اتصال به تونل‌های رمزنگاری و همگام‌سازی تقویم ۳۶۵ روزه...';
+    }
+    if (progressPct < 58) {
+      return 'دانلود و آماده‌سازی کاراکترهای ۳ بعدی، پس‌زمینه‌ها و فریم‌های اشرافی...';
+    }
+    if (progressPct < 88) {
+      return 'بارگذاری شهر امپراتوری، جعبه شانس و محاسبه استخراج آفلاین...';
+    }
+    return 'همه‌چیز آماده است! در حال باز کردن دروازه امپراتوری...';
+  }
+
   if (progressPct < 28) {
-    return isFa
-      ? 'در حال اتصال به تونل‌های رمزنگاری و همگام‌سازی تقویم ۳۶۵ روزه...'
-      : 'Connecting to encrypted tunnels & syncing 365-day calendar...';
+    return 'Connecting to encrypted tunnels & syncing 365-day calendar...';
   }
   if (progressPct < 58) {
-    return isFa
-      ? 'دانلود و آماده‌سازی کاراکترهای ۳ بعدی، پس‌زمینه‌ها و فریم‌های اشرافی...'
-      : 'Downloading 3D characters, backgrounds & luxury frames...';
+    return 'Downloading 3D characters, backgrounds & luxury frames...';
   }
   if (progressPct < 88) {
-    return isFa
-      ? 'بارگذاری شهر امپراتوری، جعبه شانس و محاسبه استخراج آفلاین...'
-      : 'Preloading Empire City, Lucky Boxes & offline mining engine...';
+    return 'Preloading Empire City, Lucky Boxes & offline mining engine...';
   }
-  return isFa
-    ? 'همه‌چیز آماده است! در حال باز کردن دروازه امپراتوری...'
-    : 'All assets ready! Opening the Empire gates...';
+  return 'All assets ready! Opening the Empire gates...';
 }
 
 /**
- * Builds the comprehensive list of critical visual assets (8K splash key art,
- * 3D characters, backgrounds, city icons, lucky box crates) to preload & decode
- * during the Splash Screen so the entire app runs with 0ms image lag.
+ * Builds the focused list of critical Tier-1 visual assets (Splash Hero, user's active
+ * 3D character & vault room, City Hub districts, and core Store covers) to preload & decode
+ * during the Splash Screen without congesting mobile connections.
  */
 export function buildSplashPreloadAssetsList(params: {
   equippedRatSrc?: string;
   equippedBgSrc?: string;
 }): string[] {
+  const cleanRat = params.equippedRatSrc
+    ? params.equippedRatSrc.startsWith('/assets/mice/')
+      ? `${params.equippedRatSrc.split('?')[0]}?v=75`
+      : params.equippedRatSrc
+    : '/assets/mice/mouse_lvl1.png?v=75';
+
+  const cleanBg = params.equippedBgSrc
+    ? params.equippedBgSrc.startsWith('/assets/backgrounds/')
+      ? `${params.equippedBgSrc.split('?')[0]}?v=55`
+      : params.equippedBgSrc
+    : '/assets/backgrounds/bg_lvl1_bedroom.jpg?v=55';
+
   const coreAssets = [
-    // Bespoke 8K 9:16 Splash Key Art & Skyline Layers (Authentic In-Game 3D Vault Characters)
+    // Tier 1A: Immediate First-Screen Must-Haves (Splash + Active Mining Stage)
     '/assets/splash/splash_authentic_ingame_trio.jpg?v=60',
-    '/assets/splash/splash_trio_royal_gold.jpg?v=60',
-    '/assets/splash/splash_trio_iron_empire.jpg',
-    '/assets/splash/splash_skyline_palace_bg.jpg',
-    // Splash Trio Cutout Sprites & Backdrop
-    '/assets/backgrounds/bg_epic_bitcoin_citadel.jpg?v=55',
-    '/assets/mice/hero_iron_stark.png?v=42',
-    '/assets/mice/prem_marta_wallstreet.png?v=42',
-    '/assets/mice/tycoon_pavel_durov.png?v=42',
-    '/assets/mice/mouse_lvl10.png?v=42',
-    // User's active Mining stage assets
-    params.equippedRatSrc || '/assets/mice/mouse_lvl1.png?v=42',
-    params.equippedBgSrc || '/assets/backgrounds/bg_lvl1_bedroom.jpg?v=55',
-    // City Hub 3D Isometric Map & 6 District Medallions
+    cleanRat,
+    cleanBg,
+    '/assets/mice/mouse_lvl1.png?v=75',
+    '/assets/mice/mouse_lvl2.png?v=75',
+    // Tier 1B: City Hub 3D Isometric Map & 6 District Medallions
     '/assets/city/city_bg_clean.png',
     '/assets/city/icon_investments_bull.jpg',
     '/assets/city/icon_store_vip.jpg',
@@ -449,36 +496,22 @@ export function buildSplashPreloadAssetsList(params: {
     '/assets/city/battles_circle_1x1.jpg',
     '/assets/city/icon_luckybox_gift.jpg',
     '/assets/city/icon_communities_syndicate.jpg',
-    // Top Featured Store Hub & Lucky Box Showcase Skins & Backgrounds
+    // Tier 1C: Store Hub & Splash Showcase Characters (exact ?v=75 canonical URLs)
     '/assets/store_cards/store_cards_hub_cover.jpg',
-    '/assets/samples/real_selfie_1.jpg',
-    '/assets/mice/xemp_bodybuilder_flex.png?v=42',
-    '/assets/mice/prem_dubai_sheikh.png?v=42',
-    '/assets/mice/mouse_lvl1.png?v=42',
-    '/assets/mice/mouse_lvl2.png?v=42',
-    '/assets/mice/mouse_lvl3.png?v=42',
-    '/assets/mice/mouse_lvl4.png?v=42',
-    '/assets/mice/mouse_lvl5.png?v=42',
-    '/assets/mice/mouse_lvl6.png?v=42',
-    '/assets/mice/mouse_lvl7.png?v=42',
-    '/assets/mice/mouse_lvl8.png?v=42',
-    '/assets/mice/mouse_lvl9.png?v=42',
-    '/assets/mice/epic_24k_gold_titan.png?v=42',
-    '/assets/mice/epic_gram_emperor.png?v=42',
-    '/assets/mice/tycoon_elon_mars.png?v=42',
-    '/assets/mice/cult_persia_cyrus.png?v=42',
-    '/assets/mice/xemp_royal_queen.png?v=42',
-    '/assets/mice/epic_satoshi_genesis.png?v=42',
-    '/assets/backgrounds/bg_prem_dubai_burj.jpg?v=55',
-    '/assets/backgrounds/bg_lvl10_gram_throne.jpg?v=55',
-    '/assets/backgrounds/bg_epic_mars_citadel.jpg?v=55',
+    '/assets/mice/hero_iron_stark.png?v=75',
+    '/assets/mice/prem_marta_wallstreet.png?v=75',
+    '/assets/mice/tycoon_pavel_durov.png?v=75',
+    '/assets/mice/xemp_bodybuilder_flex.png?v=75',
+    '/assets/mice/prem_dubai_sheikh.png?v=75',
+    '/assets/mice/epic_24k_gold_titan.png?v=75',
+    '/assets/mice/mouse_lvl10.png?v=75',
   ];
 
   return Array.from(new Set(coreAssets.filter((src) => src && !src.startsWith('data:'))));
 }
 
 // ============================================================================
-// 4. "JUST STAR" -> "JUST RATS" 3D ORBITAL ANAGRAM REVERSAL ENGINE
+// 4. "STAR RACE" -> "RATS RACE" 3D ORBITAL ANAGRAM REVERSAL ENGINE
 // ============================================================================
 
 export type SplashWordmarkPhase = 'star_hold' | 'orbital_flip' | 'rats_locked';
@@ -568,9 +601,9 @@ export interface SplashAnagramComputedState {
   phase: SplashWordmarkPhase;
   /** Normalized progress of the STAR -> RATS orbital flip (0 = STAR, 1 = RATS) */
   flipProgress: number;
-  /** Semantic text representation for screen readers & snapshots ("JUST STAR" or "JUST RATS") */
-  accessibleTitle: 'JUST STAR' | 'JUST RATS';
-  /** Current 4-letter suffix word ordered by visual horizontal position ("STAR" -> "RATS") */
+  /** Semantic text representation for screen readers & snapshots ("STAR RACE" or "RATS RACE") */
+  accessibleTitle: 'STAR RACE' | 'RATS RACE';
+  /** Current 4-letter prefix word ordered by visual horizontal position ("STAR" -> "RATS") */
   currentOrderedSuffix: string;
   /** Shockwave burst progress (0..1) right when RATS locks in */
   impactShockwave: number;
@@ -593,7 +626,7 @@ export function easeInOutBackCubic(t: number): number {
 }
 
 /**
- * Computes the exact frame-by-frame 3D choreography for the "JUST STAR" -> "JUST RATS"
+ * Computes the exact frame-by-frame 3D choreography for the "STAR RACE" -> "RATS RACE"
  * anagram reversal animation at any given `elapsedMs`.
  */
 export function computeSplashAnagramState(
@@ -697,7 +730,7 @@ export function computeSplashAnagramState(
   return {
     phase,
     flipProgress: easedFlip,
-    accessibleTitle: easedFlip >= 0.5 ? 'JUST RATS' : 'JUST STAR',
+    accessibleTitle: easedFlip >= 0.5 ? 'RATS RACE' : 'STAR RACE',
     currentOrderedSuffix: orderedChars,
     impactShockwave,
     letters,

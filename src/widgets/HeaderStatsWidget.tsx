@@ -188,7 +188,7 @@ export const HeaderStatsWidget: React.FC<Props> = ({
     skinSpec?.image ||
     levelSpec.image;
   const avatarImgSrc = rawAvatarImgSrc.startsWith('/assets/mice/')
-    ? `${rawAvatarImgSrc.split('?')[0]}?v=42`
+    ? `${rawAvatarImgSrc.split('?')[0]}?v=75`
     : rawAvatarImgSrc;
 
   const levelProgressPct = nextLevelSpec

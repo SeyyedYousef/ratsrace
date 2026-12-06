@@ -139,7 +139,7 @@ export const CityHubPage: React.FC = () => {
   }
 
   const withV40 = (raw: string) =>
-    raw.startsWith('/assets/mice/') ? `${raw.split('?')[0]}?v=42` : raw;
+    raw.startsWith('/assets/mice/') ? `${raw.split('?')[0]}?v=75` : raw;
 
   const storeLeftImg = withV40(
     SKINS_CATALOG.find((s) => s.id === 'epic_golden_armor_mogul')?.image || SKINS_CATALOG[0].image
@@ -380,7 +380,7 @@ export const CityHubPage: React.FC = () => {
         <rect x="0" y="704" width="485" height="38" fill="url(#bottomNavBlend)" pointerEvents="none" />
 
         {/* =====================================================================
-            LAYER 3: THE 6 HIGH-RES 3D JUSTRATS DISTRICT MEDALLIONS
+            LAYER 3: THE 6 HIGH-RES 3D RATSRACE DISTRICT MEDALLIONS
            ===================================================================== */}
 
         {/* ---------------------------------------------------------------------
@@ -469,7 +469,7 @@ export const CityHubPage: React.FC = () => {
 
         {/* ---------------------------------------------------------------------
             PIN 2: فروشگاه ویژه (Special Store) — cx=353.5, cy=208
-            Features Two 3D Pixar JustRats Skins + 3D Golden Star at Top Center
+            Features Two 3D Pixar RatsRace Skins + 3D Golden Star at Top Center
            --------------------------------------------------------------------- */}
         <g
           data-testid="city-pin-store"

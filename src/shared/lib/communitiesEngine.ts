@@ -47,7 +47,7 @@ export interface TelegramCommunity {
   isFounderHidden: boolean;
   /** True if created by the current player in this session/device */
   isCreatedByCurrentUser?: boolean;
-  /** True once @JustRatsBot is verified as Admin in the channel */
+  /** True once @RatsRaceBot is verified as Admin in the channel */
   botAdminVerified: boolean;
   /** Total verified members who subscribed to the channel & joined the community */
   membersCount: number;
@@ -70,7 +70,7 @@ export interface CommunityStarSupportPack {
   supporterRewardShields: number;
 }
 
-export const OFFICIAL_BOT_USERNAME = '@JustRatsBot';
+export const OFFICIAL_BOT_USERNAME = '@RatsRaceBot';
 
 export const COMMUNITY_LEAGUE_SPECS: CommunityLeagueSpec[] = [
   {

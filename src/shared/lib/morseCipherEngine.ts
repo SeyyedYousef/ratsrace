@@ -102,7 +102,7 @@ const RAW_CRYPTO_MORSE_CATALOG: Array<Omit<RawMorseCatalogEntry, 'morse'>> = [
     hint_en: 'Digital Gold with a 21M hard cap',
     category_fa: 'دارایی پایه',
     insight_fa: 'بیت‌کوین (BTC) اولین پول غیرمتمرکز جهان است که هیچ بانک مرکزی قادر به چاپ بیش از ۲۱ میلیون واحد از آن نیست.',
-    baseRewardCheese: 1_000_000,
+    baseRewardCheese: 4_500,
     rewardKeys: 1,
   },
   {
@@ -111,7 +111,7 @@ const RAW_CRYPTO_MORSE_CATALOG: Array<Omit<RawMorseCatalogEntry, 'morse'>> = [
     hint_en: 'The Open Network blockchain integrated with Telegram',
     category_fa: 'شبکه بلاکچین',
     insight_fa: 'شبکه TON (The Open Network) با معماری شاردینگ پویا توان پردازش میلیون‌ها تراکنش در ثانیه را برای کاربران تلگرام فراهم می‌کند.',
-    baseRewardCheese: 1_000_000,
+    baseRewardCheese: 4_500,
     rewardKeys: 1,
   },
   {
@@ -120,7 +120,7 @@ const RAW_CRYPTO_MORSE_CATALOG: Array<Omit<RawMorseCatalogEntry, 'morse'>> = [
     hint_en: 'Hold On for Dear Life through market volatility',
     category_fa: 'روانشناسی بازار',
     insight_fa: 'واژه HODL در سال ۲۰۱۳ از یک تایپ اشتباه کلمه HOLD در انجمن بیت‌کوین متولد شد و به شعار سرمایه‌گذاران بلندمدت تبدیل گشت.',
-    baseRewardCheese: 1_000_000,
+    baseRewardCheese: 4_500,
     rewardKeys: 1,
   },
   {
@@ -129,7 +129,7 @@ const RAW_CRYPTO_MORSE_CATALOG: Array<Omit<RawMorseCatalogEntry, 'morse'>> = [
     hint_en: 'Fear Of Missing Out during parabolic green candles',
     category_fa: 'روانشناسی ترید',
     insight_fa: 'معامله‌گران حرفه‌ای در زمان اوج FOMO سیو سود می‌کنند و هرگز روی کندل‌های سبز هیجانی بدون اصلاح وارد نمی‌شوند.',
-    baseRewardCheese: 1_000_000,
+    baseRewardCheese: 4_500,
     rewardKeys: 1,
   },
   {
@@ -138,7 +138,7 @@ const RAW_CRYPTO_MORSE_CATALOG: Array<Omit<RawMorseCatalogEntry, 'morse'>> = [
     hint_en: 'Institutional market mover with massive liquidity',
     category_fa: 'اسمارت مانی',
     insight_fa: 'ردگیری کیف پول نهنگ‌ها (Whale Tracking) و جریان ورود و خروج ارز از صرافی‌ها یکی از قوی‌ترین ابزارهای تحلیل آن‌چین است.',
-    baseRewardCheese: 1_000_000,
+    baseRewardCheese: 4_500,
     rewardKeys: 1,
   },
   {
@@ -147,7 +147,7 @@ const RAW_CRYPTO_MORSE_CATALOG: Array<Omit<RawMorseCatalogEntry, 'morse'>> = [
     hint_en: 'Explosive upward price surge backed by high volume',
     category_fa: 'پرایس اکشن',
     insight_fa: 'پامپ‌های واقعی با افزایش حجم تراکنش‌های شبکه و شکست معتبر مقاومت‌ها همراه هستند، نه صرفاً تبلیغات پرهیاهو.',
-    baseRewardCheese: 1_000_000,
+    baseRewardCheese: 4_500,
     rewardKeys: 1,
   },
   {
@@ -156,7 +156,7 @@ const RAW_CRYPTO_MORSE_CATALOG: Array<Omit<RawMorseCatalogEntry, 'morse'>> = [
     hint_en: 'Decentralized Finance powered by smart contracts',
     category_fa: 'اکوسیستم وب۳',
     insight_fa: 'در دنیای DeFi تمام وام‌دهی‌ها، تبادلات و سودهای سپرده توسط قراردادهای هوشمند شفاف و بدون دخالت انسان انجام می‌شود.',
-    baseRewardCheese: 1_000_000,
+    baseRewardCheese: 4_500,
     rewardKeys: 1,
   },
   {
@@ -165,7 +165,7 @@ const RAW_CRYPTO_MORSE_CATALOG: Array<Omit<RawMorseCatalogEntry, 'morse'>> = [
     hint_en: 'Instant token exchange across liquidity pools',
     category_fa: 'صرافی غیرمتمرکز',
     insight_fa: 'در صرافی‌های غیرمتمرکز (DEX)، عملیات Swap بدون دفتر سفارش و از طریق فرمول ریاضی بازارساز خودکار (AMM) انجام می‌گیرد.',
-    baseRewardCheese: 1_000_000,
+    baseRewardCheese: 4_500,
     rewardKeys: 1,
   },
   {
@@ -174,7 +174,7 @@ const RAW_CRYPTO_MORSE_CATALOG: Array<Omit<RawMorseCatalogEntry, 'morse'>> = [
     hint_en: 'Creating and registering a new asset on-chain',
     category_fa: 'توکنومیکس',
     insight_fa: 'فرآیند Mint باعث ایجاد شناسه یکتای رمزنگاری‌شده در بلاکچین می‌شود که مالکیت دارایی را برای همیشه قابل اثبات می‌کند.',
-    baseRewardCheese: 1_000_000,
+    baseRewardCheese: 4_500,
     rewardKeys: 1,
   },
   {
@@ -183,7 +183,7 @@ const RAW_CRYPTO_MORSE_CATALOG: Array<Omit<RawMorseCatalogEntry, 'morse'>> = [
     hint_en: 'Upward trending market dominated by buyers',
     category_fa: 'چرخه بازار',
     insight_fa: 'در بازار گاوی (Bull Market) کف‌های قیمتی بالاتر از کف قبلی تشکیل می‌شوند و استراتژی خرید در اصلاح‌ها بیشترین بازدهی را دارد.',
-    baseRewardCheese: 1_000_000,
+    baseRewardCheese: 4_500,
     rewardKeys: 1,
   },
   {
@@ -192,7 +192,7 @@ const RAW_CRYPTO_MORSE_CATALOG: Array<Omit<RawMorseCatalogEntry, 'morse'>> = [
     hint_en: 'Downward trending market dominated by sellers',
     category_fa: 'چرخه بازار',
     insight_fa: 'ثروت‌های بزرگ کریپتو در بازار خرسی (Bear Market) و زمانی که اکثر افراد ناامید شده‌اند با انباشت پله‌ای ساخته می‌شوند.',
-    baseRewardCheese: 1_000_000,
+    baseRewardCheese: 4_500,
     rewardKeys: 1,
   },
   {
@@ -201,7 +201,7 @@ const RAW_CRYPTO_MORSE_CATALOG: Array<Omit<RawMorseCatalogEntry, 'morse'>> = [
     hint_en: 'Early market edge and high-value intelligence',
     category_fa: 'تحلیل پیشرفته',
     insight_fa: 'در بازار کریپتو، آلفا (Alpha) یعنی کشف پروژه‌ها و روندهای بنیادی پیش از آن‌که در رسانه‌های عمومی ترند شوند.',
-    baseRewardCheese: 1_000_000,
+    baseRewardCheese: 4_500,
     rewardKeys: 1,
   },
   {
@@ -210,7 +210,7 @@ const RAW_CRYPTO_MORSE_CATALOG: Array<Omit<RawMorseCatalogEntry, 'morse'>> = [
     hint_en: 'Passive return generated from staking or liquidity provision',
     category_fa: 'درآمد غیرفعال',
     insight_fa: 'سنجش دقیق ریسک قرارداد هوشمند و بررسی منبع واقعی سود (Real Yield) کلید موفقیت در کشت سود دیفای است.',
-    baseRewardCheese: 1_000_000,
+    baseRewardCheese: 4_500,
     rewardKeys: 1,
   },
   {
@@ -219,7 +219,7 @@ const RAW_CRYPTO_MORSE_CATALOG: Array<Omit<RawMorseCatalogEntry, 'morse'>> = [
     hint_en: 'Decentralized Exchange with self-custody',
     category_fa: 'امنیت دارایی',
     insight_fa: 'برخلاف صرافی‌های متمرکز، در DEX شما هرگز کنترل کلید خصوصی و دارایی‌های خود را به شخص ثالث واگذار نمی‌کنید.',
-    baseRewardCheese: 1_000_000,
+    baseRewardCheese: 4_500,
     rewardKeys: 1,
   },
   {
@@ -228,7 +228,7 @@ const RAW_CRYPTO_MORSE_CATALOG: Array<Omit<RawMorseCatalogEntry, 'morse'>> = [
     hint_en: 'Decentralized user-owned internet built on blockchain',
     category_fa: 'آینده دیجیتال',
     insight_fa: 'در Web3 کاربران نه تنها مصرف‌کننده محتوا هستند، بلکه از طریق توکن‌ها در ارزش اقتصادی پلتفرم شریک می‌شوند.',
-    baseRewardCheese: 1_000_000,
+    baseRewardCheese: 4_500,
     rewardKeys: 1,
   },
   {
@@ -237,7 +237,7 @@ const RAW_CRYPTO_MORSE_CATALOG: Array<Omit<RawMorseCatalogEntry, 'morse'>> = [
     hint_en: 'Astronomical price rally to new all-time highs',
     category_fa: 'فرهنگ کریپتو',
     insight_fa: 'حتی در قوی‌ترین صعودهای به سمت ماه (To The Moon)، داشتن برنامه خروج پله‌ای (Take Profit) مرز بین سود کاغذی و ثروت واقعی است.',
-    baseRewardCheese: 1_000_000,
+    baseRewardCheese: 4_500,
     rewardKeys: 1,
   },
   {
@@ -246,7 +246,7 @@ const RAW_CRYPTO_MORSE_CATALOG: Array<Omit<RawMorseCatalogEntry, 'morse'>> = [
     hint_en: 'Secure cryptographic treasury for asset storage',
     category_fa: 'امنیت و خزانه',
     insight_fa: 'خزانه‌های چندامضایی (Multi-Sig Vaults) نیازمند تأیید هم‌زمان چند کلید مجزا هستند تا هیچ فردی به تنهایی نتواند سرمایه را جابه‌جا کند.',
-    baseRewardCheese: 1_000_000,
+    baseRewardCheese: 4_500,
     rewardKeys: 1,
   },
   {
@@ -255,7 +255,7 @@ const RAW_CRYPTO_MORSE_CATALOG: Array<Omit<RawMorseCatalogEntry, 'morse'>> = [
     hint_en: 'Immutable cryptographic ledger of linked blocks',
     category_fa: 'معماری بلاکچین',
     insight_fa: 'هر بلاک حاوی هش رمزنگاری‌شده بلاک قبلی است؛ بنابراین تغییر حتی یک تراکنش قدیمی نیازمند بازنویسی کل زنجیره است.',
-    baseRewardCheese: 1_000_000,
+    baseRewardCheese: 4_500,
     rewardKeys: 1,
   },
   {
@@ -264,7 +264,7 @@ const RAW_CRYPTO_MORSE_CATALOG: Array<Omit<RawMorseCatalogEntry, 'morse'>> = [
     hint_en: 'Programmable digital asset issued on a blockchain',
     category_fa: 'توکنومیکس',
     insight_fa: 'بررسی جدول آزادسازی توکن‌ها (Vesting Schedule) و درصد سهم تیم و سرمایه‌گذاران پیش از خرید هر توکن الزامی است.',
-    baseRewardCheese: 1_000_000,
+    baseRewardCheese: 4_500,
     rewardKeys: 1,
   },
   {
@@ -273,7 +273,7 @@ const RAW_CRYPTO_MORSE_CATALOG: Array<Omit<RawMorseCatalogEntry, 'morse'>> = [
     hint_en: 'Network validator securing the blockchain for block rewards',
     category_fa: 'استخراج',
     insight_fa: 'ماینرها با اختصاص توان پردازشی یا امتیاز فعالیت، امنیت شبکه را حفظ کرده و پاداش بلاک‌های جدید را دریافت می‌کنند.',
-    baseRewardCheese: 1_000_000,
+    baseRewardCheese: 4_500,
     rewardKeys: 1,
   },
   {
@@ -282,7 +282,7 @@ const RAW_CRYPTO_MORSE_CATALOG: Array<Omit<RawMorseCatalogEntry, 'morse'>> = [
     hint_en: 'Self-executing code or institutional Smart Money',
     category_fa: 'اسمارت مانی',
     insight_fa: 'ردپای پول هوشمند (Smart Money) در چارت از طریق نواحی عرضه و تقاضا (Order Blocks) و شکاف ارزش منصفانه (FVG) قابل تشخیص است.',
-    baseRewardCheese: 1_000_000,
+    baseRewardCheese: 4_500,
     rewardKeys: 1,
   },
   {
@@ -291,7 +291,7 @@ const RAW_CRYPTO_MORSE_CATALOG: Array<Omit<RawMorseCatalogEntry, 'morse'>> = [
     hint_en: 'Unit of gas fee pricing on EVM networks',
     category_fa: 'زیرساخت شبکه',
     insight_fa: 'انجام تراکنش‌ها در ساعات خلوت شبکه که عدد Gwei پایین‌تر است، هزینه‌های کارمزد تریدرها را به شدت کاهش می‌دهد.',
-    baseRewardCheese: 1_000_000,
+    baseRewardCheese: 4_500,
     rewardKeys: 1,
   },
   {
@@ -300,16 +300,16 @@ const RAW_CRYPTO_MORSE_CATALOG: Array<Omit<RawMorseCatalogEntry, 'morse'>> = [
     hint_en: 'Distributed servers maintaining consensus across the network',
     category_fa: 'غیرمتمرکزسازی',
     insight_fa: 'هرچه تعداد نودهای (Nodes) مستقل یک شبکه بیشتر باشد، مقاومت آن بلاکچین در برابر سانسور و قطعی بالاتر است.',
-    baseRewardCheese: 1_000_000,
+    baseRewardCheese: 4_500,
     rewardKeys: 1,
   },
   {
     word: 'RATS',
     hint_fa: 'امپراتوری معامله‌گران زیرک که از کف بازار تا قله وال‌استریت پیش می‌روند',
     hint_en: 'The fearless underground syndicate of elite crypto traders',
-    category_fa: 'امپراتوری JustRats',
-    insight_fa: 'در ایردراپ ۳۶۵ روزه JustRats، استمرار روزانه، سود ساعتی (PPH) و کلیدهای طلایی مهم‌ترین ضرایب تخصیص توکن هستند.',
-    baseRewardCheese: 1_000_000,
+    category_fa: 'امپراتوری RatsRace',
+    insight_fa: 'در ایردراپ ۳۶۵ روزه RatsRace، استمرار روزانه، سود ساعتی (PPH) و کلیدهای طلایی مهم‌ترین ضرایب تخصیص توکن هستند.',
+    baseRewardCheese: 4_500,
     rewardKeys: 1,
   },
 ];
@@ -372,10 +372,10 @@ export function getDailyMorseCipher(
   const effectiveHourly = Math.max(levelHourly, Math.max(0, profitPerHour));
 
   const computeDynamicMorseReward = (baseCheese: number) => {
-    const levelBonusMultiplier = 1 + Math.max(0, characterLevel - 1) * 0.25;
-    const baselineFloor = Math.round((baseCheese * levelBonusMultiplier) / 10_000) * 10_000;
+    const levelBonusMultiplier = 1 + Math.max(0, characterLevel - 1) * 0.5;
+    const baselineFloor = Math.max(4_500, Math.round((baseCheese * levelBonusMultiplier) / 500) * 500);
     const dynamicScaled = roundCleanEconomyAmount(
-      effectiveHourly * 2.8 * activityMultiplier,
+      effectiveHourly * 2.5 * activityMultiplier,
       baselineFloor
     );
     return Math.max(baselineFloor, dynamicScaled);
@@ -385,7 +385,7 @@ export function getDailyMorseCipher(
   if (trimmedOverride.length >= 2 && trimmedOverride !== 'AUTO') {
     const matchedInCatalog = CRYPTO_MORSE_CATALOG.find((item) => item.word === trimmedOverride);
     const { cleanWord, morseString, letters } = buildWordMorseBreakdown(trimmedOverride);
-    const baseCheese = matchedInCatalog?.baseRewardCheese ?? 1_000_000;
+    const baseCheese = matchedInCatalog?.baseRewardCheese ?? 4_500;
     return {
       id: `morse_custom_${cleanWord}`,
       word: cleanWord,
@@ -420,7 +420,7 @@ export function getDailyMorseCipher(
     hint_en: `${calendarEntry.dateLabelEn} Daily Cipher`,
     category_fa: calendarEntry.morse.categoryFa,
     insight_fa: calendarEntry.morse.insightFa,
-    rewardCheese: computeDynamicMorseReward(1_000_000),
+    rewardCheese: computeDynamicMorseReward(4_500),
     rewardKeys: 1,
     dayIndex: calendarEntry.dayOfYear - 1,
     dateLabelFa: calendarEntry.dateLabelFa,

@@ -1,0 +1,31 @@
+services:
+  ratsrace:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ratsrace-empire
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      CLUSTER_WORKERS: ${CLUSTER_WORKERS:-auto}
+      RATSRACE_DB_PATH: /app/data/ratsrace.sqlite
+    volumes:
+      - ratsrace_sqlite_data:/app/data
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  ratsrace_sqlite_data:

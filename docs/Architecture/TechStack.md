@@ -6,7 +6,7 @@
 ---
 
 ## ۱. اصول حاکم بر معماری (Guiding Principles)
-پروژه **JustRats** برای میزبانی ده‌ها میلیون کاربر همزمان طراحی شده است. از این رو تفکیک وظایف و ساختار بدون وابستگی (Decoupled) اصل بنیادین آن است:
+پروژه **RatsRace** برای میزبانی ده‌ها میلیون کاربر همزمان طراحی شده است. از این رو تفکیک وظایف و ساختار بدون وابستگی (Decoupled) اصل بنیادین آن است:
 1. **فرانت‌اند:** Feature-Sliced Design (FSD)
 2. **بک‌اند:** Clean Architecture (لایه‌های Domain، Use-Cases، Infrastructure، Presentation)
 3. **مخزن کد (Repository):** Monorepo منظم با پوشه‌های کاملاً تفکیک‌شده

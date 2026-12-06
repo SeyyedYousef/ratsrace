@@ -610,7 +610,7 @@ const RAW_ACADEMY_CARDS: AcademyCard[] = [
       'کارت «اندازه پاداش (Extra)» بالاترین کارت استخراج پیشرفته است که ضریب جوایز کریتیکال و سود ساعتی شما را به سطح نهنگ‌های وال‌استریت می‌رساند.',
     lesson_en:
       'Bonus Size (Extra) is the ultimate Advanced Mining upgrade, maximizing critical tap payouts and passive hourly income.',
-    proTip_fa: 'رساندن این کارت به لول ۵۰ نشان تسلط کامل بر موتور استخراج JustRats است.',
+    proTip_fa: 'رساندن این کارت به لول ۵۰ نشان تسلط کامل بر موتور استخراج RatsRace است.',
     proTip_en: 'Maxing Bonus Size (Extra) to Lv. 50 crowns your Mining engine.',
     question_fa: 'کارت «اندازه پاداش (Extra)» چه نقشی در بخش پیشرفته ماینینگ دارد؟',
     question_en: 'What is the role of "Bonus Size (Extra)" in Advanced Mining?',
@@ -2667,7 +2667,7 @@ const RAW_ACADEMY_CARDS: AcademyCard[] = [
       'پروژه‌های بزرگ وب۳ در زمان عرضه توکن خود (TGE)، به کاربران واقعی که از شبکه، دیفای یا مینی‌اپ آن‌ها استفاده کرده‌اند پاداش رایگان به نام «ایردراپ» (Airdrop) می‌دهند. اما پروژه‌ها پیش از توزیع، در یک تاریخ مخفی به نام «اسنپ‌شات» (Snapshot) فعالیت‌ها را بررسی کرده و با الگوریتم‌های «آنتی‌سیبیل» (Anti-Sybil) اکانت‌های رباتی، متقلب یا کیف پول‌هایی که بین هم پول جابجا کرده‌اند را حذف می‌کنند! همچنین هنگام فعالیت در سایت‌های وب۳، همیشه از کیف پول فرعی (Burner Wallet) استفاده کنید و دسترسی‌های نامحدود (Unlimited Approvals) را در سایت Revoke.cash لغو نمایید.',
     lesson_en:
       'Web3 protocols reward genuine early users via Airdrops based on Snapshot criteria while filtering out bots and multi-wallet farmers using Anti-Sybil detection. Always use a separate Burner Wallet for dApps and revoke smart contract approvals regularly.',
-    proTip_fa: 'در تمام پروژه‌های ایردراپی (از جمله JustRats!)، کیفیت تعامل ارگانیک، لول واقعی، یادگیری و سود ساعتی (PPH) بسیار ارزشمندتر از زدن اکانت‌های فیک و رباتی است!',
+    proTip_fa: 'در تمام پروژه‌های ایردراپی (از جمله RatsRace!)، کیفیت تعامل ارگانیک، لول واقعی، یادگیری و سود ساعتی (PPH) بسیار ارزشمندتر از زدن اکانت‌های فیک و رباتی است!',
     proTip_en: 'Organic engagement, real progression, and high PPH always beat bot farming under modern Anti-Sybil filters.',
     question_fa: 'الگوریتم‌های «آنتی‌سیبیل» (Anti-Sybil) در پروژه‌های ایردراپ چه کسانی را شناسایی و از دریافت پاداش محروم می‌کنند؟',
     question_en: 'Who do Anti-Sybil algorithms target and disqualify during Airdrop distributions?',
@@ -2754,7 +2754,7 @@ const RAW_ACADEMY_CARDS: AcademyCard[] = [
     maxLevel: 25,
     masteryBonusCheese: 110000000,
     lesson_fa:
-      'با تصویب «صندوق‌های قابل معامله اسپات بیت‌کوین و اتریوم» (Spot ETFs توسط غول‌هایی مثل BlackRock و Fidelity)، سرمایه‌های تریلیون دلاری صندوق‌های بازنشستگی و وال‌استریت مستقیماً وارد کریپتو شده‌اند؛ رصد جدول «خالص ورود و خروج روزانه ETFها» (ETF Net Inflow) یکی از مهم‌ترین ابزارهای تریدرهای مدرن است. هم‌زمان، ترند بزرگ «RWA» (توکنیزه کردن دارایی‌های واقعی مثل اوراق خزانه، طلا و املاک روی بلاکچین) و استفاده از ربات‌های «گرید تریدینگ» (Grid Bots که در بازارهای رِنج به صورت خودکار در کف‌ها می‌خرند و در سقف‌ها می‌فروشند) آینده مالی جهان را شکل می‌دهند. تبریک! شما اکنون کل دایرةالمعارف ۱ ساله JustRats را فتح کردید!',
+      'با تصویب «صندوق‌های قابل معامله اسپات بیت‌کوین و اتریوم» (Spot ETFs توسط غول‌هایی مثل BlackRock و Fidelity)، سرمایه‌های تریلیون دلاری صندوق‌های بازنشستگی و وال‌استریت مستقیماً وارد کریپتو شده‌اند؛ رصد جدول «خالص ورود و خروج روزانه ETFها» (ETF Net Inflow) یکی از مهم‌ترین ابزارهای تریدرهای مدرن است. هم‌زمان، ترند بزرگ «RWA» (توکنیزه کردن دارایی‌های واقعی مثل اوراق خزانه، طلا و املاک روی بلاکچین) و استفاده از ربات‌های «گرید تریدینگ» (Grid Bots که در بازارهای رِنج به صورت خودکار در کف‌ها می‌خرند و در سقف‌ها می‌فروشند) آینده مالی جهان را شکل می‌دهند. تبریک! شما اکنون کل دایرةالمعارف ۱ ساله RatsRace را فتح کردید!',
     lesson_en:
       'Spot Bitcoin & Ethereum ETFs (led by BlackRock’s IBIT and Fidelity) bridge trillions in institutional Wall Street capital into crypto—making daily ETF Net Inflows a primary market driver alongside Real-World Asset (RWA) tokenization and automated Grid Trading bots.',
     proTip_fa: 'ربات‌های Grid در بازارهای رِنج و نوسانی افقی فوق‌العاده سودساز هستند، اما در روندهای نزولی یک‌طرفه بدون حد ضرر نباید روشن بمانند!',

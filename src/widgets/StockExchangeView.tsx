@@ -1,6 +1,8 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useGameStore } from '../entities/user/model/useGameStore';
 import { playSoundAndHaptic } from '../shared/audio/soundAndHaptics';
+import { isRtlLanguage } from '../shared/i18n/dictionaries';
+import { getFullAppPack } from '../shared/i18n/fullAppI18n';
 import { GoldCoinIcon } from './HeaderStatsWidget';
 import {
   calculateUserActivityMultiplier,
@@ -1039,8 +1041,8 @@ interface Props {
   onBackToCity?: () => void;
 }
 
-const STORAGE_KEY_SLOTS = 'justrats_stock_slots_v3';
-const STORAGE_KEY_TUTORIAL_SEEN = 'justrats_stock_tutorial_seen_v3';
+const STORAGE_KEY_SLOTS = 'ratsrace_stock_slots_v3';
+const STORAGE_KEY_TUTORIAL_SEEN = 'ratsrace_stock_tutorial_seen_v3';
 
 export const StockExchangeView: React.FC<Props> = () => {
   const {
@@ -1063,7 +1065,9 @@ export const StockExchangeView: React.FC<Props> = () => {
     addToast,
   } = useGameStore();
 
-  const isFa = lang === 'fa' || lang === 'ar';
+  const isFa = lang === 'fa';
+  const isRtl = isRtlLanguage(lang);
+  const fT = getFullAppPack(lang);
 
   const todayCalendar = useMemo(() => getToday365CalendarEntry(), []);
 
@@ -1089,20 +1093,23 @@ export const StockExchangeView: React.FC<Props> = () => {
     ]
   );
 
-  // First-Time Single-Page Tutorial State
+  // First-Time Single-Page Tutorial State (account-scoped)
+  const scopedTutorialKey = `${STORAGE_KEY_TUTORIAL_SEEN}::tg_${useGameStore.getState().telegramId || 'guest'}`;
+  const scopedSlotsKey = `${STORAGE_KEY_SLOTS}::tg_${useGameStore.getState().telegramId || 'guest'}`;
+
   const [showTutorialModal, setShowTutorialModal] = useState<boolean>(() => {
     try {
-      return localStorage.getItem(STORAGE_KEY_TUTORIAL_SEEN) !== 'true';
+      return localStorage.getItem(scopedTutorialKey) !== 'true';
     } catch {
       return true;
     }
   });
 
-  // 3/3 Daily Invested Slots (Auto-resets every 24h UTC day)
+  // 3/3 Daily Invested Slots (Auto-resets every 24h UTC day & account-scoped)
   const [investedSlots, setInvestedSlots] = useState<InvestedSlotRecord[]>(() => {
     try {
       const todayKey = getUtcDateKey();
-      const saved = localStorage.getItem(STORAGE_KEY_SLOTS);
+      const saved = localStorage.getItem(scopedSlotsKey);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) {
@@ -1126,11 +1133,11 @@ export const StockExchangeView: React.FC<Props> = () => {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY_SLOTS, JSON.stringify(investedSlots));
+      localStorage.setItem(scopedSlotsKey, JSON.stringify(investedSlots));
     } catch {
       // ignore
     }
-  }, [investedSlots]);
+  }, [investedSlots, scopedSlotsKey]);
 
   // Countdown timer synced to real 24h UTC midnight reset
   const [secondsLeft, setSecondsLeft] = useState<number>(() =>
@@ -1185,7 +1192,7 @@ export const StockExchangeView: React.FC<Props> = () => {
 
   const handleCloseTutorial = () => {
     try {
-      localStorage.setItem(STORAGE_KEY_TUTORIAL_SEEN, 'true');
+      localStorage.setItem(scopedTutorialKey, 'true');
     } catch {
       // ignore
     }
@@ -1279,22 +1286,22 @@ export const StockExchangeView: React.FC<Props> = () => {
   }> = [
     {
       tier: 'low',
-      titleFa: 'ریسک پایین',
-      titleEn: 'Low Risk',
+      titleFa: fT.riskLow,
+      titleEn: fT.riskLow,
       minRoiText: '20%-',
       maxRoiText: '50%',
     },
     {
       tier: 'medium',
-      titleFa: 'ریسک متوسط',
-      titleEn: 'Medium Risk',
+      titleFa: fT.riskMedium,
+      titleEn: fT.riskMedium,
       minRoiText: '50%-',
       maxRoiText: '100%',
     },
     {
       tier: 'high',
-      titleFa: 'ریسک بالا',
-      titleEn: 'High Risk',
+      titleFa: fT.riskHigh,
+      titleEn: fT.riskHigh,
       minRoiText: '100%-',
       maxRoiText: '250%',
     },
@@ -1358,7 +1365,7 @@ export const StockExchangeView: React.FC<Props> = () => {
 
   return (
     <div
-      dir={isFa ? 'rtl' : 'ltr'}
+      dir={isRtl ? 'rtl' : 'ltr'}
       data-testid="stock-exchange-view"
       className="min-h-[calc(100dvh-68px)] bg-[#19253D] text-white pb-28 px-3.5 pt-[74px] select-none relative overflow-x-hidden"
     >
@@ -1367,7 +1374,7 @@ export const StockExchangeView: React.FC<Props> = () => {
          ===================================================================== */}
       <div className="flex items-center justify-center gap-2.5 mt-2 mb-3.5">
         <h1 className="text-[28px] sm:text-[31px] font-black text-white tracking-tight drop-shadow-[0_2px_4px_rgba(0,0,0,0.3)]">
-          {isFa ? 'بورس اوراق بهادار' : 'Stock Exchange'}
+          {fT.stockExchangeTitle}
         </h1>
         <button
           onClick={() => setShowTutorialModal(true)}

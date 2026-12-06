@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useGameStore } from '../entities/user/model/useGameStore';
 import { GoldCoinIcon, formatXEmpireNumber } from './HeaderStatsWidget';
 import {
@@ -8,6 +8,7 @@ import {
   buildAdminAuthHeaders,
   calculateBotOwnerTreasury,
   calculateMasterGramSnapshotDistribution,
+  createEducationalVideoItem,
   createSponsorQuestItem,
   DEFAULT_BOT_OWNER_CONFIG,
   DEFAULT_ENV_OWNER,
@@ -24,7 +25,6 @@ import {
   setInMemoryAdminToken,
   SPONSOR_QUEST_CATEGORIES,
   SponsorQuestCategory,
-  verifyOwnerFullGate,
 } from '../shared/lib/botOwnerEngine';
 import {
   INITIAL_COMMUNITIES_CATALOG,
@@ -41,6 +41,12 @@ import {
   saveHypeSubmissionsToStorage,
 } from '../shared/lib/hypeZoneEngine';
 import { fetchAllCloudUsersForAdmin } from '../shared/lib/firebaseClient';
+import { SUPPORTED_TELEGRAM_LANGUAGES } from '../shared/i18n/dictionaries';
+import {
+  RETENTION_STAGES,
+  RetentionStageId,
+  buildRetentionTelegramMessagePayload,
+} from '../shared/lib/retentionNotificationsEngine';
 
 interface Props {
   onClose: () => void;
@@ -58,10 +64,13 @@ export const AdminProjectAuditModal: React.FC<Props> = ({ onClose }) => {
     balanceCheese,
     profitPerHour,
     characterLevel,
+    streakDay,
     starsSpentTotal,
     referralsCount,
     communitiesList,
     botOwnerConfig,
+    educationalVideos,
+    ownerSaveEducationalVideos,
     customSponsorQuests,
     ownerBroadcastHistory,
     updateBotOwnerConfig,
@@ -94,7 +103,7 @@ export const AdminProjectAuditModal: React.FC<Props> = ({ onClose }) => {
       envOwnerRaw,
     }) && isAuthorizedNumericOwnerId(telegramId, envOwnerRaw);
 
-  // Layer 2 Security Password Gate State (Requires 'mta@88' + numeric ID re-check)
+  // Layer 2 Security Password Gate State (Server-verified OWNER_PASSWORD + numeric ID re-check)
   const [isUnlocked, setIsUnlocked] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -103,13 +112,82 @@ export const AdminProjectAuditModal: React.FC<Props> = ({ onClose }) => {
 
   const [activeTab, setActiveTab] = useState<OwnerPanelTab>('stats');
 
+  // Owner Educational Videos Manager state (#19)
+  const [newVideoTitle, setNewVideoTitle] = useState('');
+  const [newVideoUrl, setNewVideoUrl] = useState('');
+  const [newVideoDesc, setNewVideoDesc] = useState('');
+  const [newVideoDuration, setNewVideoDuration] = useState('03:00');
+  const [newVideoThumb, setNewVideoThumb] = useState('');
+  const [savingVideos, setSavingVideos] = useState(false);
+
+  const persistEducationalVideosToServer = async (nextList: typeof educationalVideos) => {
+    ownerSaveEducationalVideos(nextList);
+    setSavingVideos(true);
+    try {
+      const resp = await fetch('/api/owner/app-config', {
+        method: 'POST',
+        headers: buildAdminAuthHeaders(),
+        body: JSON.stringify({ educationalVideos: nextList }),
+      });
+      if (resp.ok) {
+        addToast(
+          '🎬 لیست ویدیوهای آموزشی ذخیره شد',
+          `${nextList.length} ویدیو برای تمام کاربران در سرور منتشر شد.`,
+          'success'
+        );
+      } else {
+        addToast(
+          'ذخیره محلی انجام شد',
+          'ویدیو در حافظه ذخیره شد؛ برای ثبت در سرور مطمئن شوید ورود ادمین فعال است.',
+          'warning'
+        );
+      }
+    } catch {
+      addToast('ویدیو به‌صورت محلی ثبت شد', 'در اتصال بعدی با سرور همگام می‌شود.', 'warning');
+    } finally {
+      setSavingVideos(false);
+    }
+  };
+
+  const handleAddOwnerVideo = async () => {
+    const cleanTitle = newVideoTitle.trim();
+    const cleanUrl = newVideoUrl.trim();
+    if (!cleanTitle || !cleanUrl) {
+      addToast('اطلاعات ناقص', 'لطفاً عنوان و لینک ویدیو را وارد کنید.', 'error');
+      return;
+    }
+    const created = createEducationalVideoItem({
+      titleFa: cleanTitle,
+      videoUrl: cleanUrl,
+      descFa: newVideoDesc.trim(),
+      durationLabel: newVideoDuration.trim() || '03:00',
+      thumbnailUrl: newVideoThumb.trim() || undefined,
+      episodeNumber: (educationalVideos || []).length + 1,
+    });
+    if (!created) {
+      addToast('لینک نامعتبر', 'لطفاً یک آدرس اینترنتی معتبر برای ویدیو وارد کنید.', 'error');
+      return;
+    }
+    const nextList = [created, ...(educationalVideos || [])];
+    setNewVideoTitle('');
+    setNewVideoUrl('');
+    setNewVideoDesc('');
+    setNewVideoThumb('');
+    await persistEducationalVideosToServer(nextList);
+  };
+
+  const handleDeleteOwnerVideo = async (videoId: string) => {
+    const nextList = (educationalVideos || []).filter((v) => v.id !== videoId);
+    await persistEducationalVideosToServer(nextList);
+  };
+
   // ===========================================================================
   // 1. MANAGED USERS & ANTI-CHEAT STATE (Synced with Backend /api/owner/users)
   // ===========================================================================
   const buildCurrentLiveUserRecord = (): ManagedBotUser => {
     const st = useGameStore.getState();
-    const tid = Number(st.telegramId || 918273645);
-    const cleanHandle = (st.username || 'JustRats_Trader').replace(/^@/, '');
+    const tid = Number(st.telegramId || 0);
+    const cleanHandle = (st.username || 'RatsRace_Player').replace(/^@/, '');
     const botStartedAt = st.botStartedAtTimestamp || Date.now() - 11 * 86400 * 1000;
     const daysInBot = Math.max(1, Math.floor((Date.now() - botStartedAt) / (86400 * 1000)) + 1);
     const ownedSkins = st.ownedSkins || [];
@@ -150,16 +228,19 @@ export const AdminProjectAuditModal: React.FC<Props> = ({ onClose }) => {
   ]);
 
   useEffect(() => {
-    fetch('/api/owner/users')
+    if (!isUnlocked) return;
+    fetch('/api/owner/users', { headers: buildAdminAuthHeaders() })
       .then((r) => r.json())
       .then((data) => {
         if (data?.ok && Array.isArray(data.users) && data.users.length > 0) {
           setManagedUsers((prev) => {
             const byTid = new Map<number, ManagedBotUser>();
             const liveMe = buildCurrentLiveUserRecord();
-            byTid.set(liveMe.telegramId, liveMe);
+            if (liveMe.telegramId > 0) {
+              byTid.set(liveMe.telegramId, liveMe);
+            }
             for (const u of prev) {
-              if (!byTid.has(u.telegramId)) byTid.set(u.telegramId, u);
+              if (u.telegramId > 0 && !byTid.has(u.telegramId)) byTid.set(u.telegramId, u);
             }
             for (const srvUser of data.users as ManagedBotUser[]) {
               if (srvUser.telegramId === liveMe.telegramId) {
@@ -181,7 +262,7 @@ export const AdminProjectAuditModal: React.FC<Props> = ({ onClose }) => {
         }
       })
       .catch(() => {});
-  }, [balanceCheese, profitPerHour, characterLevel, starsSpentTotal, referralsCount]);
+  }, [isUnlocked, balanceCheese, profitPerHour, characterLevel, starsSpentTotal, referralsCount]);
 
   useEffect(() => {
     try {
@@ -287,18 +368,18 @@ export const AdminProjectAuditModal: React.FC<Props> = ({ onClose }) => {
 
   // Bot & Treasury config state
   const [envOwnerInput, setEnvOwnerInput] = useState(config.envOwnerHandle || DEFAULT_ENV_OWNER);
-  const [botUsernameInput, setBotUsernameInput] = useState(config.botUsername || '@JustRatsBot');
+  const [botUsernameInput, setBotUsernameInput] = useState(config.botUsername || '@RatsRaceBot');
   const [officialChannelInput, setOfficialChannelInput] = useState(
-    config.officialChannelHandle || '@JustRats_Channel'
+    config.officialChannelHandle || '@RatsRace_Channel'
   );
   const [supportAdminInput, setSupportAdminInput] = useState(
-    config.supportAdminHandle || '@JustRats_Support'
+    config.supportAdminHandle || '@RatsRace_Support'
   );
   const [affiliatePartnerInput, setAffiliatePartnerInput] = useState(
-    config.affiliatePartnerHandle || '@JustRats_Partner'
+    config.affiliatePartnerHandle || '@RatsRace_Partner'
   );
   const [treasuryWalletInput, setTreasuryWalletInput] = useState(
-    config.tonTreasuryWallet || 'UQDAf9JustRatsVaultTonkeepervrUCR'
+    config.tonTreasuryWallet || DEFAULT_BOT_OWNER_CONFIG.tonTreasuryWallet
   );
   const [stockComboOverrideInput, setStockComboOverrideInput] = useState(
     (config.dailyStockComboOverrideIds || []).join(', ') || 'AUTO'
@@ -322,8 +403,116 @@ export const AdminProjectAuditModal: React.FC<Props> = ({ onClose }) => {
     loadHypeSubmissionsFromStorage()
   );
 
+  // 8-Stage Bot PV Retention Studio State
+  const [retentionStagePreview, setRetentionStagePreview] = useState<RetentionStageId>('day_1');
+  const [retentionLangPreview, setRetentionLangPreview] = useState<string>('fa');
+  const [retentionTestSending, setRetentionTestSending] = useState<boolean>(false);
+  const [retentionServerStats, setRetentionServerStats] = useState<{
+    eligibleReachableUsers: number;
+    mutedUsersCount: number;
+    unreachableBlockedCount: number;
+    totalSentCount: number;
+    dueRightNowCount: number;
+    botTokenConfigured: boolean;
+  } | null>(null);
+
   useEffect(() => {
-    fetch('/api/hype/submissions')
+    if (!isUnlocked) return;
+    fetch('/api/owner/retention/stats', { headers: buildAdminAuthHeaders() })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.ok && data.stats) {
+          setRetentionServerStats({
+            ...data.stats,
+            botTokenConfigured: Boolean(data.botTokenConfigured),
+          });
+        }
+      })
+      .catch(() => {});
+  }, [isUnlocked, activeTab]);
+
+  const liveRetentionPreviewText = useMemo(() => {
+    const built = buildRetentionTelegramMessagePayload({
+      player: {
+        telegramId: telegramId || 100001,
+        displayName: username || 'Racer',
+        username: username || '',
+        lang: retentionLangPreview,
+        level: characterLevel || 5,
+        profitPerHour: Math.max(25_000, profitPerHour || 145_000),
+        balanceCoins: Math.max(500_000, balanceCheese || 2_400_000),
+        streakDay: Math.max(1, streakDay || 6),
+      },
+      stageId: retentionStagePreview,
+      appUrl: typeof window !== 'undefined' ? window.location.origin : 'https://ratsrace.app',
+      officialChannelHandle: config.officialChannelHandle,
+      botUsername: config.botUsername,
+    });
+    return built.text
+      .replace(/<\/?(?:b|code)>/g, '')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&amp;/g, '&');
+  }, [
+    retentionStagePreview,
+    retentionLangPreview,
+    telegramId,
+    username,
+    characterLevel,
+    profitPerHour,
+    balanceCheese,
+    streakDay,
+    config.officialChannelHandle,
+    config.botUsername,
+  ]);
+
+  const handleSendRetentionTestToOwnerPv = async () => {
+    if (retentionTestSending) return;
+    setRetentionTestSending(true);
+    try {
+      const resp = await fetch('/api/owner/retention/test-send', {
+        method: 'POST',
+        headers: buildAdminAuthHeaders(),
+        body: JSON.stringify({
+          telegramId,
+          stageId: retentionStagePreview,
+          lang: retentionLangPreview,
+          displayName: username || 'Owner',
+        }),
+      });
+      const data = await resp.json().catch(() => null);
+      if (resp.ok && data?.ok) {
+        if (data.sentToTelegram) {
+          addToast(
+            '📨 پیام تستی به پی‌وی شما ارسال شد!',
+            `مرحله ${retentionStagePreview} با زبان ${retentionLangPreview.toUpperCase()} در تلگرام ارسال گردید.`,
+            'levelup'
+          );
+        } else {
+          addToast(
+            '✅ پیش‌نمایش پیام آماده و تایید شد',
+            'پس از تنظیم TELEGRAM_BOT_TOKEN روی سرور، همین پیام مستقیماً به پی‌وی ارسال می‌شود.',
+            'success'
+          );
+        }
+      } else {
+        addToast(
+          'خطا در ارسال پیام تستی',
+          data?.errorFa || 'ابتدا ربات را در تلگرام /start کنید.',
+          'warning'
+        );
+      }
+    } catch {
+      addToast('خطا در ارتباط با سرور', 'دوباره تلاش کنید.', 'error');
+    } finally {
+      setRetentionTestSending(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isUnlocked) return;
+    fetch('/api/hype/submissions', { headers: buildAdminAuthHeaders() })
       .then((r) => r.json())
       .then((data) => {
         if (data?.ok && Array.isArray(data.submissions) && data.submissions.length > 0) {
@@ -336,7 +525,21 @@ export const AdminProjectAuditModal: React.FC<Props> = ({ onClose }) => {
         }
       })
       .catch(() => {});
-  }, []);
+  }, [isUnlocked]);
+
+  const didMountOwnerConfigSyncRef = useRef(false);
+  useEffect(() => {
+    if (!isUnlocked) return;
+    if (!didMountOwnerConfigSyncRef.current) {
+      didMountOwnerConfigSyncRef.current = true;
+      return;
+    }
+    fetch('/api/owner/app-config', {
+      method: 'POST',
+      headers: buildAdminAuthHeaders(),
+      body: JSON.stringify({ botOwnerConfig }),
+    }).catch(() => {});
+  }, [botOwnerConfig, isUnlocked]);
 
   useEffect(() => {
     saveHypeSubmissionsToStorage(hypeSubmissions);
@@ -444,13 +647,13 @@ export const AdminProjectAuditModal: React.FC<Props> = ({ onClose }) => {
           return Array.from(byId.values());
         });
         addToast(
-          'همگام‌سازی ابری Firestore انجام شد ☁️',
-          `${cloudDocs.length} پروفایل ابری با لیست اسنپ‌شات ترکیب شد.`,
+          'همگام‌سازی دیتابیس سرور انجام شد ☁️',
+          `${cloudDocs.length} پروفایل با لیست اسنپ‌شات ترکیب شد.`,
           'levelup'
         );
       } else {
         addToast(
-          'اتصال به دیتابیس ابری Firestore برقرار است ☁️',
+          'اتصال به دیتابیس سرور برقرار است ☁️',
           'داده‌های فعلی آماده اسنپ‌شات هستند.',
           'success'
         );
@@ -547,17 +750,6 @@ export const AdminProjectAuditModal: React.FC<Props> = ({ onClose }) => {
       return;
     }
 
-    const localGate = verifyOwnerFullGate({
-      password: trimmed,
-      telegramId,
-      username,
-      envOwnerRaw,
-    });
-    if (!localGate.ok) {
-      setPasswordError(localGate.errorFa || 'دسترسی غیرمجاز! رمز یا آیدی عددی نامعتبر است.');
-      return;
-    }
-
     setVerifyingPassword(true);
     try {
       const resp = await fetch('/api/owner/verify-password', {
@@ -570,7 +762,7 @@ export const AdminProjectAuditModal: React.FC<Props> = ({ onClose }) => {
         }),
       });
       const data = await resp.json().catch(() => ({}));
-      if (!resp.ok || !data?.ok) {
+      if (!resp.ok || !data?.ok || typeof data?.adminToken !== 'string' || !data.adminToken) {
         setPasswordError(
           data?.errorFa ||
             (resp.status === 429
@@ -579,11 +771,10 @@ export const AdminProjectAuditModal: React.FC<Props> = ({ onClose }) => {
         );
         return;
       }
-      if (typeof data?.adminToken === 'string' && data.adminToken) {
-        setInMemoryAdminToken(data.adminToken);
-      }
+      setInMemoryAdminToken(data.adminToken);
     } catch {
-      // Fallback already verified via verifyOwnerFullGate
+      setPasswordError('خطا در ارتباط با سرور امنیتی. اتصال خود را بررسی کنید.');
+      return;
     } finally {
       setVerifyingPassword(false);
     }
@@ -591,7 +782,7 @@ export const AdminProjectAuditModal: React.FC<Props> = ({ onClose }) => {
     setIsUnlocked(true);
     addToast(
       'احراز هویت دو مرحله‌ای موفق',
-      `رمز امنیتی و آیدی عددی (${telegramId}) مجدداً تایید شد.`,
+      `رمز امنیتی و آیدی عددی (${telegramId}) در سرور تایید شد.`,
       'levelup'
     );
   };
@@ -1066,11 +1257,11 @@ export const AdminProjectAuditModal: React.FC<Props> = ({ onClose }) => {
   const handleSaveBotSettings = () => {
     const nextPatch = {
       envOwnerHandle: envOwnerInput.trim() || DEFAULT_ENV_OWNER,
-      botUsername: botUsernameInput.trim() || '@JustRatsBot',
-      officialChannelHandle: officialChannelInput.trim() || '@JustRats_Channel',
-      supportAdminHandle: supportAdminInput.trim() || '@JustRats_Support',
-      affiliatePartnerHandle: affiliatePartnerInput.trim() || '@JustRats_Partner',
-      tonTreasuryWallet: treasuryWalletInput.trim() || 'UQDAf9JustRatsVaultTonkeepervrUCR',
+      botUsername: botUsernameInput.trim() || '@RatsRaceBot',
+      officialChannelHandle: officialChannelInput.trim() || '@RatsRace_Channel',
+      supportAdminHandle: supportAdminInput.trim() || '@RatsRace_Support',
+      affiliatePartnerHandle: affiliatePartnerInput.trim() || '@RatsRace_Partner',
+      tonTreasuryWallet: treasuryWalletInput.trim() || DEFAULT_BOT_OWNER_CONFIG.tonTreasuryWallet,
     };
     updateBotOwnerConfig(nextPatch);
     fetch('/api/owner/app-config', {
@@ -1087,8 +1278,9 @@ export const AdminProjectAuditModal: React.FC<Props> = ({ onClose }) => {
     );
   };
 
-  // Block unauthorized non-owners completely (invisible to anyone else)
-  if (!isOwnerUser) {
+  // Allow password gate when opened via #OWNER if VITE_OWNER is server-only; otherwise enforce owner precheck
+  const canOpenPasswordGate = !envOwnerRaw.trim() || isOwnerUser || isUnlocked;
+  if (!canOpenPasswordGate) {
     return null;
   }
 
@@ -1396,7 +1588,7 @@ export const AdminProjectAuditModal: React.FC<Props> = ({ onClose }) => {
                     onClick={handleSyncFromFirestoreCloud}
                     className="px-2.5 py-1.5 rounded-[9px] bg-[#172136] hover:bg-[#1E2B45] border border-sky-400/35 text-sky-300 text-[10px] font-black shrink-0 transition"
                   >
-                    {cloudSyncLoading ? 'در حال همگام‌سازی...' : '☁️ همگام‌سازی Firestore'}
+                    {cloudSyncLoading ? 'در حال همگام‌سازی...' : '☁️ همگام‌سازی سرور'}
                   </button>
                 </div>
 
@@ -3196,6 +3388,145 @@ export const AdminProjectAuditModal: React.FC<Props> = ({ onClose }) => {
           {activeTab === 'status' && (
             <div data-testid="owner-section-status" className="space-y-3">
               {/* 1. Module Feature Switches & Maintenance Mode */}
+              {/* 1A. 8-Stage Bot PV Retention Notification Studio (15 Languages) */}
+              <div
+                data-testid="owner-retention-notifications-studio"
+                className="rounded-[16px] bg-[#2D3954] border border-amber-400/30 p-3.5 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[13px] font-black text-[#FFE599]">
+                      🔔 سیستم هوشمند نوتیفیکیشن پی‌وی (۸ مرحله • ۱۵ زبان)
+                    </div>
+                    <div className="text-[10px] font-bold text-[#8FA0BF] mt-0.5">
+                      ارسال خودکار به پی‌وی کاربران غیرفعال از پر شدن خزانه و روز ۱ تا روز ۳۰ به زبان خودشان
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2 py-1 rounded-lg text-[10px] font-black shrink-0 ${
+                      config.retentionNotificationsEnabled !== false
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35'
+                        : 'bg-rose-500/20 text-rose-300 border border-rose-400/35'
+                    }`}
+                  >
+                    {config.retentionNotificationsEnabled !== false ? 'فعال 🟢' : 'متوقف 🔴'}
+                  </span>
+                </div>
+
+                {/* Live SQLite Retention Telemetry */}
+                <div className="grid grid-cols-4 gap-1.5 text-center text-[10px]">
+                  <div className="rounded-[10px] bg-[#172136] p-2">
+                    <div className="text-[#8FA0BF] font-bold">قابل ارسال</div>
+                    <div dir="ltr" className="text-[13px] font-black text-emerald-400 font-mono-num mt-0.5">
+                      {(retentionServerStats?.eligibleReachableUsers ?? 0).toLocaleString('en-US')}
+                    </div>
+                  </div>
+                  <div className="rounded-[10px] bg-[#172136] p-2">
+                    <div className="text-[#8FA0BF] font-bold">آماده الان</div>
+                    <div dir="ltr" className="text-[13px] font-black text-amber-300 font-mono-num mt-0.5">
+                      {(retentionServerStats?.dueRightNowCount ?? 0).toLocaleString('en-US')}
+                    </div>
+                  </div>
+                  <div className="rounded-[10px] bg-[#172136] p-2">
+                    <div className="text-[#8FA0BF] font-bold">بی‌صدا شده</div>
+                    <div dir="ltr" className="text-[13px] font-black text-slate-300 font-mono-num mt-0.5">
+                      {(retentionServerStats?.mutedUsersCount ?? 0).toLocaleString('en-US')}
+                    </div>
+                  </div>
+                  <div className="rounded-[10px] bg-[#172136] p-2">
+                    <div className="text-[#8FA0BF] font-bold">ارسال کل</div>
+                    <div dir="ltr" className="text-[13px] font-black text-sky-300 font-mono-num mt-0.5">
+                      {(retentionServerStats?.totalSentCount ?? 0).toLocaleString('en-US')}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Master Toggles */}
+                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                  <label className="rounded-[10px] bg-[#172136] px-2.5 py-2 flex items-center justify-between cursor-pointer">
+                    <span className="font-bold text-[#DCE6F7]">🔔 ارسال خودکار پی‌وی</span>
+                    <input
+                      type="checkbox"
+                      checked={config.retentionNotificationsEnabled !== false}
+                      onChange={(e) =>
+                        updateBotOwnerConfig({ retentionNotificationsEnabled: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-[#2492FF]"
+                    />
+                  </label>
+                  <label className="rounded-[10px] bg-[#172136] px-2.5 py-2 flex items-center justify-between cursor-pointer">
+                    <span className="font-bold text-[#DCE6F7]">🧀 هشدار پر شدن ۳ ساعته</span>
+                    <input
+                      type="checkbox"
+                      checked={config.include3HourVaultReminder !== false}
+                      onChange={(e) =>
+                        updateBotOwnerConfig({ include3HourVaultReminder: e.target.checked })
+                      }
+                      className="w-4 h-4 accent-amber-400"
+                    />
+                  </label>
+                </div>
+
+                {/* 8-Stage Timeline Selector */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[10.5px]">
+                    <span className="font-bold text-[#DCE6F7]">انتخاب مرحله برای پیش‌نمایش و تست:</span>
+                    <select
+                      dir="ltr"
+                      value={retentionLangPreview}
+                      onChange={(e) => setRetentionLangPreview(e.target.value)}
+                      className="h-7 rounded-lg bg-[#172136] border border-white/15 px-2 text-[11px] font-bold text-amber-300"
+                    >
+                      {SUPPORTED_TELEGRAM_LANGUAGES.map((l) => (
+                        <option key={l.code} value={l.code}>
+                          {l.code.toUpperCase()} — {l.nativeName}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-4 gap-1">
+                    {RETENTION_STAGES.map((stItem) => {
+                      const active = retentionStagePreview === stItem.id;
+                      return (
+                        <button
+                          key={stItem.id}
+                          type="button"
+                          onClick={() => setRetentionStagePreview(stItem.id)}
+                          className={`py-1.5 px-1 rounded-lg text-[10px] font-extrabold transition truncate ${
+                            active
+                              ? 'bg-[#FF981F] text-[#172136] shadow'
+                              : 'bg-[#172136] text-[#8FA0BF] hover:text-white'
+                          }`}
+                        >
+                          {stItem.adminBadgeFa}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Live Telegram PV Bubble Preview */}
+                <div
+                  dir={retentionLangPreview === 'fa' || retentionLangPreview === 'ar' ? 'rtl' : 'ltr'}
+                  className="rounded-[12px] bg-[#131C2E] border border-white/10 p-3 text-[11.5px] text-[#E2E8F0] whitespace-pre-line leading-relaxed text-start"
+                >
+                  {liveRetentionPreviewText}
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="owner-retention-test-send-btn"
+                  disabled={retentionTestSending}
+                  onClick={() => void handleSendRetentionTestToOwnerPv()}
+                  className="w-full py-2.5 rounded-[11px] bg-gradient-to-r from-[#0098EA] to-[#2492FF] hover:brightness-110 disabled:opacity-50 text-white font-black text-xs transition shadow"
+                >
+                  {retentionTestSending
+                    ? 'در حال ارسال به تلگرام...'
+                    : '📨 ارسال تستی همین پیام به پی‌وی خودم در تلگرام'}
+                </button>
+              </div>
+
               <div className="rounded-[16px] bg-[#2D3954] p-3.5 space-y-2.5">
                 <div className="text-[13px] font-black text-white">
                   🎛 کلیدهای کنترل بخش‌های ربات و حالت تعمیرات
@@ -3352,6 +3683,106 @@ export const AdminProjectAuditModal: React.FC<Props> = ({ onClose }) => {
                     </div>
                   ))}
                 </div>
+              </div>
+
+              {/* 2B. Owner-Managed Educational Videos Studio (#19) */}
+              <div
+                data-testid="owner-educational-videos-manager"
+                className="rounded-[16px] bg-[#2D3954] border border-sky-400/30 p-3.5 space-y-2.5"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[13px] font-black text-white">
+                    🎬 مدیریت ویدیوهای آموزشی (منوی همبرگری)
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 text-[10.5px] font-black">
+                    {(educationalVideos || []).length} ویدیو
+                  </span>
+                </div>
+
+                <p className="text-[10.5px] text-[#9BA9C6] leading-relaxed">
+                  هر ویدیویی که اینجا اضافه کنید، بلافاصله در بخش «ویدیوهای آموزشی» منوی همبرگری برای همه کاربران نمایش داده می‌شود.
+                </p>
+
+                <div className="space-y-2">
+                  <input
+                    type="text"
+                    data-testid="owner-video-title-input"
+                    value={newVideoTitle}
+                    onChange={(e) => setNewVideoTitle(e.target.value)}
+                    placeholder="عنوان ویدیو (مثلاً: آموزش شروع سریع در RatsRace)"
+                    className="w-full h-9 rounded-[10px] bg-[#172136] border border-white/10 px-2.5 text-[11.5px] font-bold text-white"
+                  />
+                  <input
+                    type="url"
+                    dir="ltr"
+                    data-testid="owner-video-url-input"
+                    value={newVideoUrl}
+                    onChange={(e) => setNewVideoUrl(e.target.value)}
+                    placeholder="https://t.me/... یا https://youtube.com/watch?v=..."
+                    className="w-full h-9 rounded-[10px] bg-[#172136] border border-white/10 px-2.5 text-[11.5px] font-mono-num font-bold text-sky-300"
+                  />
+                  <div className="grid grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      value={newVideoDesc}
+                      onChange={(e) => setNewVideoDesc(e.target.value)}
+                      placeholder="توضیح کوتاه (اختیاری)"
+                      className="col-span-2 h-9 rounded-[10px] bg-[#172136] border border-white/10 px-2.5 text-[11px] font-semibold text-white"
+                    />
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={newVideoDuration}
+                      onChange={(e) => setNewVideoDuration(e.target.value)}
+                      placeholder="03:45"
+                      className="h-9 rounded-[10px] bg-[#172136] border border-white/10 px-2.5 text-[11px] font-mono-num font-bold text-amber-300 text-center"
+                    />
+                  </div>
+                  <input
+                    type="url"
+                    dir="ltr"
+                    value={newVideoThumb}
+                    onChange={(e) => setNewVideoThumb(e.target.value)}
+                    placeholder="لینک عکس کاور ویدیو (اختیاری)"
+                    className="w-full h-9 rounded-[10px] bg-[#172136] border border-white/10 px-2.5 text-[11px] font-mono-num text-slate-300"
+                  />
+                  <button
+                    type="button"
+                    data-testid="owner-add-video-btn"
+                    disabled={savingVideos}
+                    onClick={() => void handleAddOwnerVideo()}
+                    className="w-full h-9 rounded-[10px] bg-gradient-to-r from-[#2492FF] to-[#0EA5E9] hover:brightness-110 text-white font-black text-[12px] transition disabled:opacity-50"
+                  >
+                    {savingVideos ? 'در حال انتشار...' : '➕ افزودن و انتشار ویدیوی آموزشی'}
+                  </button>
+                </div>
+
+                {(educationalVideos || []).length > 0 && (
+                  <div className="space-y-1.5 pt-1 max-h-48 overflow-y-auto">
+                    {(educationalVideos || []).map((v) => (
+                      <div
+                        key={v.id}
+                        className="rounded-[10px] bg-[#172136] border border-white/10 px-2.5 py-2 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[11.5px] font-black text-white truncate">
+                            {v.titleFa}
+                          </div>
+                          <div dir="ltr" className="text-[10px] text-sky-300 truncate font-mono-num">
+                            {v.videoUrl}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteOwnerVideo(v.id)}
+                          className="px-2.5 py-1 rounded-[7px] bg-red-500/20 text-red-300 text-[10px] font-extrabold shrink-0"
+                        >
+                          حذف
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* 3. Bot Identity, env.OWNER & Treasury Wallet Settings */}

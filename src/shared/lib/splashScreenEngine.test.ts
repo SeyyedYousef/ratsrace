@@ -68,7 +68,7 @@ test('getSplashLoadingStageLabel and buildSplashPreloadAssetsList return valid s
   assert.ok(getSplashLoadingStageLabel(95, 'fa').includes('آماده است'));
 
   const assets = buildSplashPreloadAssetsList({
-    equippedRatSrc: '/assets/mice/hero_iron_stark.png?v=42',
+    equippedRatSrc: '/assets/mice/hero_iron_stark.png?v=75',
     equippedBgSrc: '/assets/backgrounds/bg_epic_bitcoin_citadel.jpg?v=55',
   });
   assert.ok(assets.length >= 18);
@@ -76,13 +76,13 @@ test('getSplashLoadingStageLabel and buildSplashPreloadAssetsList return valid s
   assert.ok(assets.includes('/assets/city/city_bg_clean.png'));
 });
 
-test('computeSplashAnagramState reverses JUST STAR into JUST RATS via 3D orbital trajectories', () => {
+test('computeSplashAnagramState reverses STAR RACE into RATS RACE via 3D orbital trajectories', () => {
   assert.equal(SPLASH_ANAGRAM_LETTERS.map((l) => l.char).join(''), 'STAR');
 
   // 1. Initial Star Hold phase (0..680ms)
   const initial = computeSplashAnagramState(150, 28);
   assert.equal(initial.phase, 'star_hold');
-  assert.equal(initial.accessibleTitle, 'JUST STAR');
+  assert.equal(initial.accessibleTitle, 'STAR RACE');
   assert.equal(initial.currentOrderedSuffix, 'STAR');
   assert.equal(initial.flipProgress, 0);
   assert.equal(initial.letters[0].slotOffset, 0);
@@ -103,7 +103,7 @@ test('computeSplashAnagramState reverses JUST STAR into JUST RATS via 3D orbital
     28
   );
   assert.equal(locked.phase, 'rats_locked');
-  assert.equal(locked.accessibleTitle, 'JUST RATS');
+  assert.equal(locked.accessibleTitle, 'RATS RACE');
   assert.equal(locked.currentOrderedSuffix, 'RATS');
   assert.equal(locked.flipProgress, 1);
   // S moved +3 slots (+84px), R moved -3 slots (-84px)

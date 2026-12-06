@@ -25,17 +25,24 @@ interface LeagueMeta {
   story_en: string;
 }
 
+const MAX_STARTER_MOCK_LEVEL = 3;
+const STARTER_MOCK_COUNTS: Record<number, number> = {
+  1: 25,
+  2: 15,
+  3: 8,
+};
+
 const LEAGUE_METADATA: Record<number, LeagueMeta> = {
   1: {
     level: 1,
-    rangeLabel: '0 - 15K',
-    population: 2845910,
+    rangeLabel: '0 - 1.5M',
+    population: 25,
     minPph: 50,
-    maxPph: 14500,
-    top1Pph: 14850,
+    maxPph: 6500,
+    top1Pph: 6850,
     minCoins: 0,
-    maxCoins: 15000,
-    top1Coins: 14990,
+    maxCoins: 1500000,
+    top1Coins: 1495000,
     story_fa:
       'ایستگاه ۱ (صفر مطلق): در اتاق زیرزمین با حساب آزمایشی (Demo) شروع کرده‌ای و بدون سرمایه اولیه، شبانه‌روز کندل‌خوانی و حمایت و مقاومت تمرین می‌کنی.',
     story_en:
@@ -43,14 +50,14 @@ const LEAGUE_METADATA: Record<number, LeagueMeta> = {
   },
   2: {
     level: 2,
-    rangeLabel: '15K - 60K',
-    population: 1620450,
-    minPph: 1200,
-    maxPph: 48000,
-    top1Pph: 52400,
-    minCoins: 15000,
-    maxCoins: 60000,
-    top1Coins: 59850,
+    rangeLabel: '1.5M - 15M',
+    population: 15,
+    minPph: 6500,
+    maxPph: 30000,
+    top1Pph: 32400,
+    minCoins: 1500000,
+    maxCoins: 15000000,
+    top1Coins: 14950000,
     story_fa:
       'ایستگاه ۲ (۱۰٪ مسیر): اولین تجربه تلخ کال‌مارجین به خاطر طمع را پشت سر گذاشتی؛ شال رزم بستی و قسم خوردی هرگز بدون حد ضرر (Stop-Loss) وارد معامله نشوی.',
     story_en:
@@ -58,14 +65,14 @@ const LEAGUE_METADATA: Record<number, LeagueMeta> = {
   },
   3: {
     level: 3,
-    rangeLabel: '60K - 250K',
-    population: 980320,
-    minPph: 8500,
-    maxPph: 185000,
-    top1Pph: 194200,
-    minCoins: 60000,
-    maxCoins: 250000,
-    top1Coins: 249400,
+    rangeLabel: '15M - 110M',
+    population: 8,
+    minPph: 30000,
+    maxPph: 140000,
+    top1Pph: 148200,
+    minCoins: 15000000,
+    maxCoins: 110000000,
+    top1Coins: 109400000,
     story_fa:
       'ایستگاه ۳ (۲۰٪ مسیر): تک‌تک معاملاتت را در ژورنال معاملاتی ثبت می‌کنی و با رعایت دراودان روزانه، اولین چالش پراپ‌فرم خودت را با موفقیت پاس می‌کنی.',
     story_en:
@@ -73,14 +80,14 @@ const LEAGUE_METADATA: Record<number, LeagueMeta> = {
   },
   4: {
     level: 4,
-    rangeLabel: '250K - 1M',
-    population: 610800,
-    minPph: 35000,
-    maxPph: 720000,
-    top1Pph: 748900,
-    minCoins: 250000,
-    maxCoins: 1000000,
-    top1Coins: 998200,
+    rangeLabel: '110M - 800M',
+    population: 0,
+    minPph: 140000,
+    maxPph: 650000,
+    top1Pph: 685000,
+    minCoins: 110000000,
+    maxCoins: 800000000,
+    top1Coins: 798000000,
     story_fa:
       'ایستگاه ۴ (۳۵٪ مسیر): نوسانات بازگشایی سشن نیویورک را شکار کردی و اولین سکه طلای برداشت سود واقعی‌ات (Payout) را با افتخار در دست گرفتی.',
     story_en:
@@ -88,14 +95,14 @@ const LEAGUE_METADATA: Record<number, LeagueMeta> = {
   },
   5: {
     level: 5,
-    rangeLabel: '1M - 5M',
-    population: 340190,
-    minPph: 140000,
-    maxPph: 2950000,
-    top1Pph: 3120000,
-    minCoins: 1000000,
-    maxCoins: 5000000,
-    top1Coins: 4991000,
+    rangeLabel: '800M - 6B',
+    population: 0,
+    minPph: 650000,
+    maxPph: 3200000,
+    top1Pph: 3420000,
+    minCoins: 800000000,
+    maxCoins: 6000000000,
+    top1Coins: 5990000000,
     story_fa:
       'ایستگاه ۵ (۵۰٪ مسیر): با قانون طلایی ۱٪ ریسک در هر ترید به سود مستمر ماهانه رسیدی و در دفتر شیشه‌ای وال‌استریت، تریدر تمام‌وقت شده‌ای.',
     story_en:
@@ -103,14 +110,14 @@ const LEAGUE_METADATA: Record<number, LeagueMeta> = {
   },
   6: {
     level: 6,
-    rangeLabel: '5M - 25M',
-    population: 148500,
-    minPph: 600000,
-    maxPph: 14800000,
-    top1Pph: 15600000,
-    minCoins: 5000000,
-    maxCoins: 25000000,
-    top1Coins: 24950000,
+    rangeLabel: '6B - 48B',
+    population: 0,
+    minPph: 3200000,
+    maxPph: 16000000,
+    top1Pph: 17200000,
+    minCoins: 6000000000,
+    maxCoins: 48000000000,
+    top1Coins: 47950000000,
     story_fa:
       'ایستگاه ۶ (۶۵٪ مسیر): از تریدر فردی به مدیر میز پراپ و صندوق سرمایه‌گذاری در وال‌استریت ارتقا یافتی و سرمایه‌های میلیون دلاری را مدیریت می‌کنی.',
     story_en:
@@ -118,14 +125,14 @@ const LEAGUE_METADATA: Record<number, LeagueMeta> = {
   },
   7: {
     level: 7,
-    rangeLabel: '25M - 100M',
-    population: 52400,
-    minPph: 2500000,
-    maxPph: 68000000,
-    top1Pph: 72400000,
-    minCoins: 25000000,
-    maxCoins: 100000000,
-    top1Coins: 99800000,
+    rangeLabel: '48B - 420B',
+    population: 0,
+    minPph: 16000000,
+    maxPph: 85000000,
+    top1Pph: 91400000,
+    minCoins: 48000000000,
+    maxCoins: 420000000000,
+    top1Coins: 419500000000,
     story_fa:
       'ایستگاه ۷ (۸۰٪ مسیر): ردپای نقدینگی بانک‌های مرکزی و پول هوشمند (Smart Money) را می‌خوانی و قبل از حرکت اصلی بازار در نقاط استاپ‌هانت وارد می‌شوی.',
     story_en:
@@ -133,14 +140,14 @@ const LEAGUE_METADATA: Record<number, LeagueMeta> = {
   },
   8: {
     level: 8,
-    rangeLabel: '100M - 500M',
-    population: 16890,
-    minPph: 12000000,
-    maxPph: 340000000,
-    top1Pph: 365000000,
-    minCoins: 100000000,
-    maxCoins: 500000000,
-    top1Coins: 499200000,
+    rangeLabel: '420B - 4.5T',
+    population: 0,
+    minPph: 85000000,
+    maxPph: 500000000,
+    top1Pph: 545000000,
+    minCoins: 420000000000,
+    maxCoins: 4500000000000,
+    top1Coins: 4495000000000,
     story_fa:
       'ایستگاه ۸ (۹۰٪ مسیر): به نهنگ بازار و رئیس هج‌فاند جهانی تبدیل شده‌ای؛ دیگر دنبال روند نمی‌دوی بلکه سفارشات سنگین تو جهت کندل‌های هفتگی را می‌سازد.',
     story_en:
@@ -148,14 +155,14 @@ const LEAGUE_METADATA: Record<number, LeagueMeta> = {
   },
   9: {
     level: 9,
-    rangeLabel: '500M - 2B',
-    population: 4120,
-    minPph: 55000000,
-    maxPph: 1850000000,
-    top1Pph: 1940000000,
-    minCoins: 500000000,
-    maxCoins: 2000000000,
-    top1Coins: 1995000000,
+    rangeLabel: '4.5T - 50T',
+    population: 0,
+    minPph: 500000000,
+    maxPph: 5000000000,
+    top1Pph: 5400000000,
+    minCoins: 4500000000000,
+    maxCoins: 50000000000000,
+    top1Coins: 49950000000000,
     story_fa:
       'ایستگاه ۹ (۹۵٪ مسیر): صرافی جهانی و زیرساخت مارکت‌میکینگ خودت را تاسیس کرده‌ای و در هر ثانیه از کارمزد میلیون‌ها تراکنش شبکه گرام سود می‌گیری.',
     story_en:
@@ -163,14 +170,14 @@ const LEAGUE_METADATA: Record<number, LeagueMeta> = {
   },
   10: {
     level: 10,
-    rangeLabel: '2B - 50B+',
-    population: 845,
-    minPph: 250000000,
+    rangeLabel: '50T+',
+    population: 0,
+    minPph: 5000000000,
     maxPph: 128500000000,
     top1Pph: 128500000000,
-    minCoins: 2000000000,
-    maxCoins: 500000000000,
-    top1Coins: 414900000000,
+    minCoins: 50000000000000,
+    maxCoins: 500000000000000,
+    top1Coins: 414900000000000,
     story_fa:
       'ایستگاه ۱۰ (۱۰۰ مطلق): اوج نهایی یک تریدر خودساخته! از زیرزمین و حساب دمو به تالار سلطنتی امپراتوری اقتصاد جهانی و تاج طلایی سلطان گرام رسیده‌ای.',
     story_en:
@@ -263,7 +270,10 @@ function generateDeterministicPlayer(
     spec.ratImage,
     SKINS_CATALOG[(seed + rank) % SKINS_CATALOG.length]?.cutoutImage || spec.ratImage,
   ];
-  const avatarUrl = avatarPool[rank % avatarPool.length];
+  const rawAvatarUrl = avatarPool[rank % avatarPool.length];
+  const avatarUrl = rawAvatarUrl.startsWith('/assets/mice/')
+    ? `${rawAvatarUrl.split('?')[0]}?v=75`
+    : rawAvatarUrl;
   const bgTint = AVATAR_BG_TINTS[(rank + level) % AVATAR_BG_TINTS.length];
   const rivalFrame = getDeterministicRivalFrame(level, rank);
 
@@ -289,6 +299,9 @@ function generateDeterministicPlayer(
 
 export const LeaderboardLeaguesPage: React.FC = () => {
   const {
+    telegramId,
+    telegramDisplayName,
+    username,
     characterLevel,
     balanceCheese,
     profitPerHour,
@@ -355,111 +368,146 @@ export const LeaderboardLeaguesPage: React.FC = () => {
     () => SKINS_CATALOG.find((s) => s.id === equippedSkin),
     [equippedSkin]
   );
-  const userAvatarSrc =
+  const rawUserAvatarSrc =
     equippedSkin && equippedSkin !== 'default_rat' && activeSkinSpec
       ? activeSkinSpec.cutoutImage
       : selectedSpec.ratImage;
+  const userAvatarSrc = rawUserAvatarSrc.startsWith('/assets/mice/')
+    ? `${rawUserAvatarSrc.split('?')[0]}?v=75`
+    : rawUserAvatarSrc;
+  const currentPlayerDisplayLabel =
+    telegramDisplayName ||
+    username ||
+    (lang === 'fa' ? 'شما (رئیس لانه)' : 'You');
 
-  const userCalculatedRank = useMemo(() => {
-    const meta = LEAGUE_METADATA[characterLevel] || LEAGUE_METADATA[1];
-    const metricVal = rankingMode === 'pph' ? effectivePph : balanceCheese;
-    const minVal = rankingMode === 'pph' ? meta.minPph : meta.minCoins;
-    const maxVal = rankingMode === 'pph' ? meta.top1Pph : meta.top1Coins;
+  // Build authentic league table for any target level:
+  // - Levels 1..3: Real synced players + modest starter mocks (25 / 15 / 8) so Day-1 players have friendly early competition.
+  // - Levels 4..10: ZERO mock players! Strictly real synced players (+ current player if in that league).
+  const buildLeagueRankingList = (targetLevel: number): LeaderboardEntry[] => {
+    const meta = LEAGUE_METADATA[targetLevel] || LEAGUE_METADATA[1];
+    const spec = LEVEL_SPECS.find((s) => s.level === targetLevel) || LEVEL_SPECS[0];
+    const rows: LeaderboardEntry[] = [];
 
-    if (metricVal >= maxVal) return 1;
-    const ratio = Math.max(0, Math.min(1, (metricVal - minVal) / Math.max(1, maxVal - minVal)));
-    const percentileFromTop = Math.pow(1 - ratio, 1.65);
-    const rawRank = Math.floor(1 + percentileFromTop * (meta.population - 120));
-    return Math.max(1, Math.min(meta.population, rawRank));
-  }, [characterLevel, effectivePph, balanceCheese, rankingMode]);
-
-  const topEntries = useMemo(() => {
-    const list: LeaderboardEntry[] = [];
+    // 1. Add real synced players from backend SQLite (excluding current user to prevent duplicates)
     const syncedForLevel = serverLeaderboardEntries.filter(
-      (s) => s.level === selectedLevel && s.isRealSyncedUser
+      (s) =>
+        s.level === targetLevel &&
+        s.isRealSyncedUser !== false &&
+        Number(s.telegramId || 0) !== Number(telegramId || -1)
     );
-    for (let r = 1; r <= visibleTopCount; r++) {
-      if (selectedLevel === characterLevel && r === userCalculatedRank) {
-        list.push({
-          rank: r,
-          name: 'شما (رئیس لانه)',
-          pph: effectivePph,
-          coins: balanceCheese,
-          avatarUrl: userAvatarSrc,
-          bgTint: 'from-amber-400 to-amber-600',
-          frameId: equippedFrame || 'frame_basic_starter_bronze',
-          isCurrentUser: true,
-          syndicateName: 'فرماندهی زیرزمین شما',
-        });
-      } else {
-        const baseDet = generateDeterministicPlayer(selectedLevel, r, selectedMeta, selectedSpec);
-        const syncedMatch = syncedForLevel[r - 1];
-        if (syncedMatch && r > 3 && selectedLevel !== characterLevel) {
-          list.push({
-            ...baseDet,
-            name: syncedMatch.name || baseDet.name,
-            avatarUrl: syncedMatch.avatarUrl || baseDet.avatarUrl,
-          });
-        } else {
-          list.push(baseDet);
+    syncedForLevel.forEach((s, idx) => {
+      const avatarSrc = (s.avatarUrl || spec.ratImage).startsWith('/assets/mice/')
+        ? `${(s.avatarUrl || spec.ratImage).split('?')[0]}?v=75`
+        : s.avatarUrl || spec.ratImage;
+      rows.push({
+        rank: idx + 1,
+        name: s.name || s.handle || (lang === 'fa' ? 'تریدر کلونی' : 'Colony Trader'),
+        pph: Math.max(0, Number(s.pph || 0)),
+        coins: Math.max(0, Number(s.coins || 0)),
+        avatarUrl: avatarSrc,
+        bgTint: AVATAR_BG_TINTS[(idx + targetLevel) % AVATAR_BG_TINTS.length],
+        frameId: getDeterministicRivalFrame(targetLevel, idx + 1).id,
+        syndicateName: lang === 'fa' ? 'بازیکن واقعی کلونی' : 'Verified Colony Player',
+      });
+    });
+
+    // 2. Add starter deterministic rivals ONLY in low leagues (Lv.1..3)
+    if (targetLevel <= MAX_STARTER_MOCK_LEVEL) {
+      const mockCount = STARTER_MOCK_COUNTS[targetLevel] || 0;
+      const existingNames = new Set(rows.map((r) => r.name.toLowerCase()));
+      for (let r = 1; r <= mockCount; r++) {
+        const det = generateDeterministicPlayer(targetLevel, r, meta, spec);
+        if (!existingNames.has(det.name.toLowerCase())) {
+          rows.push(det);
         }
       }
     }
-    return list;
-  }, [
-    selectedLevel,
-    visibleTopCount,
-    characterLevel,
-    userCalculatedRank,
-    effectivePph,
-    balanceCheese,
-    userAvatarSrc,
-    equippedFrame,
-    selectedMeta,
-    selectedSpec,
-    serverLeaderboardEntries,
-  ]);
+
+    // 3. Always include current user if they belong to targetLevel
+    if (characterLevel === targetLevel) {
+      rows.push({
+        rank: 1,
+        name: currentPlayerDisplayLabel,
+        pph: effectivePph,
+        coins: balanceCheese,
+        avatarUrl: userAvatarSrc,
+        bgTint: 'from-amber-400 to-amber-600',
+        frameId: equippedFrame || 'frame_basic_starter_bronze',
+        isCurrentUser: true,
+        syndicateName: lang === 'fa' ? 'فرماندهی زیرزمین شما' : 'Your Empire Vault',
+      });
+    }
+
+    // 4. Sort cleanly by chosen metric & assign true sequential rank
+    rows.sort((a, b) => {
+      const primary = rankingMode === 'pph' ? b.pph - a.pph : b.coins - a.coins;
+      if (primary !== 0) return primary;
+      return b.pph - a.pph;
+    });
+
+    return rows.map((entry, idx) => ({
+      ...entry,
+      rank: idx + 1,
+    }));
+  };
+
+  const fullSelectedLeagueEntries = useMemo(
+    () => buildLeagueRankingList(selectedLevel),
+    [
+      selectedLevel,
+      characterLevel,
+      effectivePph,
+      balanceCheese,
+      userAvatarSrc,
+      equippedFrame,
+      serverLeaderboardEntries,
+      rankingMode,
+      telegramId,
+      currentPlayerDisplayLabel,
+      lang,
+    ]
+  );
+
+  const fullMyLeagueEntries = useMemo(
+    () =>
+      selectedLevel === characterLevel
+        ? fullSelectedLeagueEntries
+        : buildLeagueRankingList(characterLevel),
+    [
+      selectedLevel,
+      characterLevel,
+      fullSelectedLeagueEntries,
+      effectivePph,
+      balanceCheese,
+      userAvatarSrc,
+      equippedFrame,
+      serverLeaderboardEntries,
+      rankingMode,
+      telegramId,
+      currentPlayerDisplayLabel,
+      lang,
+    ]
+  );
+
+  const userCalculatedRank = useMemo(() => {
+    const found = fullMyLeagueEntries.find((e) => e.isCurrentUser);
+    return found ? found.rank : 1;
+  }, [fullMyLeagueEntries]);
+
+  const topEntries = useMemo(
+    () => fullSelectedLeagueEntries.slice(0, visibleTopCount),
+    [fullSelectedLeagueEntries, visibleTopCount]
+  );
 
   const userNeighborhoodEntries = useMemo(() => {
-    const meta = LEAGUE_METADATA[characterLevel] || LEAGUE_METADATA[1];
-    const spec = LEVEL_SPECS.find((s) => s.level === characterLevel) || LEVEL_SPECS[0];
-    const startRank = Math.max(1, userCalculatedRank - 1);
-    const endRank = Math.min(meta.population, userCalculatedRank + 3);
-    const slice: LeaderboardEntry[] = [];
+    const myIdx = fullMyLeagueEntries.findIndex((e) => e.isCurrentUser);
+    if (myIdx < 0) return fullMyLeagueEntries.slice(0, 5);
+    const start = Math.max(0, myIdx - 2);
+    const end = Math.min(fullMyLeagueEntries.length, myIdx + 4);
+    return fullMyLeagueEntries.slice(start, end);
+  }, [fullMyLeagueEntries]);
 
-    for (let r = startRank; r <= endRank; r++) {
-      if (r === userCalculatedRank) {
-        slice.push({
-          rank: r,
-          name: 'شما (رئیس لانه)',
-          pph: effectivePph,
-          coins: balanceCheese,
-          avatarUrl: userAvatarSrc,
-          bgTint: 'from-amber-400 to-amber-600',
-          frameId: equippedFrame || 'frame_basic_starter_bronze',
-          isCurrentUser: true,
-          syndicateName: 'فرماندهی زیرزمین شما',
-        });
-      } else {
-        const diff = userCalculatedRank - r;
-        const rivalBase = generateDeterministicPlayer(characterLevel, r, meta, spec);
-        const stepPph = Math.max(
-          15,
-          Math.floor(effectivePph * 0.045 * Math.abs(diff)) + Math.abs(diff) * 25
-        );
-        const stepCoins = Math.max(
-          250,
-          Math.floor(balanceCheese * 0.04 * Math.abs(diff)) + Math.abs(diff) * 400
-        );
-        slice.push({
-          ...rivalBase,
-          pph: diff > 0 ? effectivePph + stepPph : Math.max(10, effectivePph - stepPph),
-          coins: diff > 0 ? balanceCheese + stepCoins : Math.max(100, balanceCheese - stepCoins),
-        });
-      }
-    }
-    return slice;
-  }, [characterLevel, userCalculatedRank, effectivePph, balanceCheese, userAvatarSrc, equippedFrame]);
+  const selectedLeagueTotalCount = fullSelectedLeagueEntries.length;
 
   const rivalJustAbove = useMemo(() => {
     return userNeighborhoodEntries.find((e) => e.rank === userCalculatedRank - 1) || null;
@@ -558,7 +606,7 @@ export const LeaderboardLeaguesPage: React.FC = () => {
             data-testid="rating-hero-character"
             src={
               selectedSpec.ratImage.startsWith('/assets/mice/')
-                ? `${selectedSpec.ratImage.split('?')[0]}?v=42`
+                ? `${selectedSpec.ratImage.split('?')[0]}?v=75`
                 : selectedSpec.ratImage
             }
             alt={selectedSpec.title_fa}
@@ -634,87 +682,120 @@ export const LeaderboardLeaguesPage: React.FC = () => {
         <div className="w-full rounded-[16px] bg-[#2D3954]/92 backdrop-blur-md border border-white/10 overflow-hidden shadow-[0_12px_36px_rgba(0,0,0,0.65)]">
           {viewSection === 'top' ? (
             <>
-              <div className="divide-y divide-white/[0.08]">
-                {topEntries.map((entry) => {
-                  const metricValue = rankingMode === 'pph' ? entry.pph : entry.coins;
-                  const frameSpec = getAvatarFrameById(entry.frameId);
-                  return (
-                    <button
-                      key={`top-${entry.rank}`}
-                      type="button"
-                      data-testid={`leaderboard-row-${entry.rank}`}
-                      onClick={() => setInspectedPlayer(entry)}
-                      className={`w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-start transition ${
-                        entry.isCurrentUser
-                          ? 'bg-gradient-to-l from-amber-500/25 via-amber-500/15 to-transparent border-y border-amber-400/50'
-                          : 'hover:bg-white/[0.04] active:bg-white/[0.08]'
-                      }`}
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <span
-                          dir="ltr"
-                          className="w-5 text-center font-mono-num text-[13.5px] font-bold text-white/95 shrink-0"
-                        >
-                          {entry.rank}
-                        </span>
-
-                        <FramedAvatarBox
-                          frameId={entry.frameId}
-                          avatarSrc={entry.avatarUrl}
-                          alt={entry.name}
-                          sizePx={44}
-                          roundedClassName="rounded-[12px]"
-                          bgClassName={`bg-gradient-to-b ${entry.bgTint}`}
-                        />
-
-                        <div className="min-w-0 text-start">
-                          <div
-                            dir="auto"
-                            className={`text-[13.5px] font-bold truncate max-w-[165px] sm:max-w-[195px] ${
-                              entry.isCurrentUser ? 'text-amber-300 font-black' : 'text-white'
-                            }`}
+              {topEntries.length === 0 ? (
+                <div
+                  data-testid="leaderboard-empty-high-league"
+                  className="px-5 py-8 text-center space-y-3 bg-gradient-to-b from-[#25324D] to-[#1A243A]"
+                >
+                  <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-center text-3xl shadow-[0_0_24px_rgba(251,191,36,0.2)]">
+                    👑
+                  </div>
+                  <div className="space-y-1">
+                    <h3 className="text-[15px] font-black text-amber-200">
+                      {lang === 'fa'
+                        ? `تخت سلطنت سطح ${selectedLevel} هنوز خالی است!`
+                        : `The Level ${selectedLevel} Throne Is Still Unclaimed!`}
+                    </h3>
+                    <p className="text-[12px] text-slate-300 leading-relaxed max-w-xs mx-auto">
+                      {lang === 'fa'
+                        ? 'هیچ بازیکن جعلی در لیگ‌های بالا وجود ندارد؛ فقط تریدرهای واقعی که به این سطح صعود کنند اینجا ثبت می‌شوند. اولین قهرمان این لیگ باش!'
+                        : 'Zero fake players exist in high leagues — only real traders who climb here appear on this board. Be the first legend!'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTab('improve')}
+                    className="mt-1 px-5 py-2.5 rounded-xl bg-gradient-to-b from-[#FFCC4D] to-[#F59E0B] text-slate-950 font-black text-[12.5px] shadow-md active:scale-95 transition"
+                  >
+                    {lang === 'fa' ? '🚀 ارتقای کارت‌ها برای فتح این لیگ' : '🚀 Upgrade Cards to Claim This League'}
+                  </button>
+                </div>
+              ) : (
+                <div className="divide-y divide-white/[0.08]">
+                  {topEntries.map((entry) => {
+                    const metricValue = rankingMode === 'pph' ? entry.pph : entry.coins;
+                    const frameSpec = getAvatarFrameById(entry.frameId);
+                    return (
+                      <button
+                        key={`top-${entry.rank}-${entry.name}`}
+                        type="button"
+                        data-testid={`leaderboard-row-${entry.rank}`}
+                        onClick={() => setInspectedPlayer(entry)}
+                        className={`w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-start transition ${
+                          entry.isCurrentUser
+                            ? 'bg-gradient-to-l from-amber-500/25 via-amber-500/15 to-transparent border-y border-amber-400/50'
+                            : 'hover:bg-white/[0.04] active:bg-white/[0.08]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span
+                            dir="ltr"
+                            className="w-5 text-center font-mono-num text-[13.5px] font-bold text-white/95 shrink-0"
                           >
-                            {entry.name}
-                          </div>
-                          <div className="flex items-center gap-1 mt-0.5">
-                            <span
-                              className={`text-[9.5px] font-bold px-1.5 py-0.2 rounded ${
-                                frameSpec.tier === 'epic'
-                                  ? 'bg-rose-500/20 text-rose-200 border border-rose-400/30'
-                                  : frameSpec.tier === 'premium'
-                                  ? 'bg-amber-500/20 text-amber-200 border border-amber-400/30'
-                                  : 'bg-sky-500/15 text-sky-200 border border-sky-400/25'
+                            {entry.rank}
+                          </span>
+
+                          <FramedAvatarBox
+                            frameId={entry.frameId}
+                            avatarSrc={entry.avatarUrl}
+                            alt={entry.name}
+                            sizePx={44}
+                            roundedClassName="rounded-[12px]"
+                            bgClassName={`bg-gradient-to-b ${entry.bgTint}`}
+                          />
+
+                          <div className="min-w-0 text-start">
+                            <div
+                              dir="auto"
+                              className={`text-[13.5px] font-bold truncate max-w-[165px] sm:max-w-[195px] ${
+                                entry.isCurrentUser ? 'text-amber-300 font-black' : 'text-white'
                               }`}
                             >
-                              {lang === 'fa' ? frameSpec.title_fa : frameSpec.title_en}
-                            </span>
+                              {entry.name}
+                            </div>
+                            <div className="flex items-center gap-1 mt-0.5">
+                              <span
+                                className={`text-[9.5px] font-bold px-1.5 py-0.2 rounded ${
+                                  frameSpec.tier === 'epic'
+                                    ? 'bg-rose-500/20 text-rose-200 border border-rose-400/30'
+                                    : frameSpec.tier === 'premium'
+                                    ? 'bg-amber-500/20 text-amber-200 border border-amber-400/30'
+                                    : 'bg-sky-500/15 text-sky-200 border border-sky-400/25'
+                                }`}
+                              >
+                                {lang === 'fa' ? frameSpec.title_fa : frameSpec.title_en}
+                              </span>
+                            </div>
                           </div>
                         </div>
-                      </div>
 
-                      <div dir="ltr" className="flex items-center gap-1.5 shrink-0">
-                        <span className="text-[14px] font-extrabold text-white font-mono-num tracking-tight">
-                          {formatXEmpireNumber(metricValue)}
-                        </span>
-                        <GoldCoinIcon
-                          className="w-[20px] h-[20px]"
-                          withUpArrow={rankingMode === 'pph'}
-                        />
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+                        <div dir="ltr" className="flex items-center gap-1.5 shrink-0">
+                          <span className="text-[14px] font-extrabold text-white font-mono-num tracking-tight">
+                            {formatXEmpireNumber(metricValue)}
+                          </span>
+                          <GoldCoinIcon
+                            className="w-[20px] h-[20px]"
+                            withUpArrow={rankingMode === 'pph'}
+                          />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
-              {visibleTopCount < 100 && (
+              {visibleTopCount < selectedLeagueTotalCount && (
                 <div className="p-2.5 bg-[#232D43] border-t border-white/[0.08] text-center">
                   <button
                     type="button"
                     data-testid="leaderboard-load-more"
-                    onClick={() => setVisibleTopCount((prev) => Math.min(100, prev + 20))}
+                    onClick={() =>
+                      setVisibleTopCount((prev) => Math.min(selectedLeagueTotalCount, prev + 20))
+                    }
                     className="w-full py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] active:scale-[0.99] text-[12px] font-bold text-slate-200 transition"
                   >
-                    {subT.leaderboard_load_more_btn} ({Math.min(100, visibleTopCount + 20)})
+                    {subT.leaderboard_load_more_btn} (
+                    {Math.min(selectedLeagueTotalCount, visibleTopCount + 20)})
                   </button>
                 </div>
               )}
@@ -723,7 +804,8 @@ export const LeaderboardLeaguesPage: React.FC = () => {
             <div data-testid="user-neighborhood-section">
               <div className="bg-[#212B40] px-3.5 py-2.5 border-b border-white/10 flex items-center justify-between text-[11.5px] text-slate-200">
                 <span className="font-mono-num text-amber-300 font-bold">
-                  {selectedMeta.population.toLocaleString('en-US')}
+                  {fullMyLeagueEntries.length.toLocaleString('en-US')}{' '}
+                  {lang === 'fa' ? 'نفر در لیگ شما' : 'in your league'}
                 </span>
                 <button
                   type="button"

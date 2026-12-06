@@ -1,12 +1,12 @@
-# 🐀 دایره‌المعارف و سند جامع مهندسی، گیمیفیکیشن و معماری JustRats (نسخه نهایی و بدون نقص — v2.0 Enterprise Edition)
+# 🐀 دایره‌المعارف و سند جامع مهندسی، گیمیفیکیشن و معماری RatsRace (نسخه نهایی و بدون نقص — v2.0 Enterprise Edition)
 
-این سند نسخه یکپارچه، اصلاح‌شده و ارتقایافته پروژه **JustRats** است که تمام ۱۲ تناقض ساختاری، ۸ شکاف مستنداتی و ۶ آسیب‌پذیری مقیاس‌پذیری نسخه اولیه را برطرف کرده و مکانیک‌های وایرال و اثبات‌شده دو غول مینی‌اپ تلگرام یعنی [X Empire (Musk Empire)](https://www.google.com/search?q=https%3A%2F%2Fweb3.okx.com%2Flearn%2Fwhat-is-x-empire) و [Hamster Kombat](https://www.google.com/search?q=https%3A%2F%2Fwww.bitdegree.org%2Fcrypto%2Ftutorials%2Fwhat-is-hamster-kombat) را به همراه کالبدشکافی مخازن گیتهاب ([کلاینت اوپن‌سورس ری‌اکت و تایپ‌اسکریپت](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Fnikandr-surkov%2FHamster-Kombat-Telegram-Mini-App-Clone) و [اسکریپت‌های اتومیشن X Empire](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FAlexell%2FXEmpireBot)) در یک مرجع واحد تجمیع کرده است.
+این سند نسخه یکپارچه، اصلاح‌شده و ارتقایافته پروژه **RatsRace** است که تمام ۱۲ تناقض ساختاری، ۸ شکاف مستنداتی و ۶ آسیب‌پذیری مقیاس‌پذیری نسخه اولیه را برطرف کرده و مکانیک‌های وایرال و اثبات‌شده دو غول مینی‌اپ تلگرام یعنی [X Empire (Musk Empire)](https://www.google.com/search?q=https%3A%2F%2Fweb3.okx.com%2Flearn%2Fwhat-is-x-empire) و [Hamster Kombat](https://www.google.com/search?q=https%3A%2F%2Fwww.bitdegree.org%2Fcrypto%2Ftutorials%2Fwhat-is-hamster-kombat) را به همراه کالبدشکافی مخازن گیتهاب ([کلاینت اوپن‌سورس ری‌اکت و تایپ‌اسکریپت](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Fnikandr-surkov%2FHamster-Kombat-Telegram-Mini-App-Clone) و [اسکریپت‌های اتومیشن X Empire](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FAlexell%2FXEmpireBot)) در یک مرجع واحد تجمیع کرده است.
 
-## ۱. کالبدشکافی مهندسی X Empire و Hamster Kombat و چگونگی پیاده‌سازی در JustRats
+## ۱. کالبدشکافی مهندسی X Empire و Hamster Kombat و چگونگی پیاده‌سازی در RatsRace
 
-بررسی سورس‌کدهای گیتهاب (از جمله [مخزن کلون ری‌اکت/تایپ‌اسکریپت نیکاندر سورکوف](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Fnikandr-surkov%2FHamster-Kombat-Telegram-Mini-App-Clone)، [ربات پایتون XEmpireBot](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FAlexell%2FXEmpireBot) و [مجموعه اتومیشن لاراول مینی‌اپ‌ها](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FNimaN2D%2Ftelegram-mini-app-games-automation%2Fblob%2Fmaster%2FREADME.md)) نشان می‌دهد که موفقیت انفجاری این دو بازی حاصل ترکیب **۱۱ حلقه گیمیفیکیشن (Viral & Retention Loops)** بوده است که در جدول زیر نحوه بومی‌سازی آن‌ها در **JustRats** مشخص شده است:
+بررسی سورس‌کدهای گیتهاب (از جمله [مخزن کلون ری‌اکت/تایپ‌اسکریپت نیکاندر سورکوف](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2Fnikandr-surkov%2FHamster-Kombat-Telegram-Mini-App-Clone)، [ربات پایتون XEmpireBot](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FAlexell%2FXEmpireBot) و [مجموعه اتومیشن لاراول مینی‌اپ‌ها](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FNimaN2D%2Ftelegram-mini-app-games-automation%2Fblob%2Fmaster%2FREADME.md)) نشان می‌دهد که موفقیت انفجاری این دو بازی حاصل ترکیب **۱۱ حلقه گیمیفیکیشن (Viral & Retention Loops)** بوده است که در جدول زیر نحوه بومی‌سازی آن‌ها در **RatsRace** مشخص شده است:
 
-| مکانیک گیمیفیکیشن | منشأ اصلی | راز روان‌شناختی و وایرال شدن | پیاده‌سازی ارتقایافته در JustRats v2.0 |
+| مکانیک گیمیفیکیشن | منشأ اصلی | راز روان‌شناختی و وایرال شدن | پیاده‌سازی ارتقایافته در RatsRace v2.0 |
 | :--- | :--- | :--- | :--- |
 | **۱. موتور تولید محتوای مردمی (Hype Zone)** | [X Empire Hype Zone](https://www.google.com/search?q=https%3A%2F%2Fweb3.okx.com%2Flearn%2Fwhat-is-x-empire) | تبدیل بازیکنان به ارتش بازاریابی رایگان در TikTok، YouTube Shorts و Instagram Reels با پاداش تا ۱ میلیارد سکه بر اساس بازدید | **استودیو هایپ موش‌ها (Rat Hype Studio):** کاربر لینک ویدیوی یوتیوب شورتس، ریلز یا تیک‌تاک خود را ثبت کرده و کد تایید اختصاصی را در کپشن می‌گذارد و از ۲.۴ میلیون تا ۱ میلیارد پنیر پاداش می‌گیرد |
 | **۲. کد مورس روزانه (Daily Cipher)** | [Hamster Kombat Daily Cipher](https://www.google.com/search?q=https%3A%2F%2Fwww.bitdegree.org%2Fcrypto%2Ftutorials%2Fwhat-is-hamster-kombat) | ایجاد موج روزانه جستجو در یوتیوب و تلگرام؛ حس هکر بودن با ضربه کوتاه (`.`) و نگه‌داشتن طولانی (`-`) روی کاراکتر | **فرکانس رادیویی زیرزمین (Sewer Morse Cipher):** با ۳ بار لمس نوار هدر، پس‌زمینه موش قرمز نئونی شده و کاربر کلمه رمز ۵ حرفی روز را با کد مورس روی موش وارد می‌کند (جایزه: ۱,۰۰۰,۰۰۰ پنیر) |
@@ -18,7 +18,7 @@
 | **۸. جعبه‌های شانس روزانه (Daily Lucky Boxes)** | [X Empire Lucky Boxes](https://www.google.com/search?q=https%3A%2F%2Fwww.kucoin.com%2Fnews%2Farticles%2Fx-empire-daily-combo-riddle-and-rebus-of-the-day-solutions-for-august-26-2024) | پاداش متغیر (Variable Ratio Reinforcement) در ازای تکمیل تسک‌های روزانه (دیدن ۲ ویدیو، زدن تپ روزانه، ارتقای ۵ کارت) | **گاوصندوق پنیری روزانه + گردونه شانس:** تکمیل ۵ ماموریت روزانه در تب Quests یک جعبه شانسی حاوی پنیر، بلیت گردونه و کلید طلایی باز می‌کند |
 | **۹. پیش‌بازار ووچرهای ان‌اف‌تی (Pre-Market NFT Vouchers)** | [X Empire Getgems Pre-Market](https://www.google.com/search?q=https%3A%2F%2Fgetgems.io%2Fx-empire) | کشف قیمت واقعی توکن قبل از لیستینگ در صرافی و ایجاد نقدینگی زودهنگام برای کاربران وفادار | **ووچرهای رسمی `$JRAT` روی Getgems:** تبدیل امتیازات تاییدشده به ووچرهای استاندارد [cNFT شبکه TON](https://www.google.com/search?q=https%3A%2F%2Fdocs.ton.org%2Fcontracts%2Fstandard%2Ftokens%2Fnft%2Fcomparison) قابل معامله در مارکت‌پلیس |
 | **۱۰. پنج شاخه مهارت کاراکتر (5-Branch Skill Tree)** | [X Empire 5 Skill Categories](https://www.google.com/search?q=https%3A%2F%2Fweb3.okx.com%2Flearn%2Fwhat-is-x-empire) | تقسیم کارت‌ها به ۵ شاخه ملموس (Body, Personal, Social, Management, Business) به همراه کارت‌های زمان‌دار ویژه (Specials) | **۵ شاخه استاندارد Improve + تب ششم Specials:** شامل `Personal`، `Office`، `Mining`، `Team`، `Security & Alpha` و تب کارت‌های ۲۴ ساعته `Specials` |
-| **۱۱. آزمون‌های پویا با پارامترهای متغیر (Dynamic Learn-to-Earn)** | نوآوری اختصاصی JustRats | جلوگیری از تقلب دیکشنری ثابت توسط ربات‌ها و آموزش واقعی مفاهیم مدیریت ریسک و ترید | **موتور سوالات پارامتریک سرور:** اعداد و سناریوی هر سوال در لحظه با متغیرهای تصادفی ساخته می‌شود تا هیچ اسکریپتی نتواند با تطبیق متن ثابت تقلب کند |
+| **۱۱. آزمون‌های پویا با پارامترهای متغیر (Dynamic Learn-to-Earn)** | نوآوری اختصاصی RatsRace | جلوگیری از تقلب دیکشنری ثابت توسط ربات‌ها و آموزش واقعی مفاهیم مدیریت ریسک و ترید | **موتور سوالات پارامتریک سرور:** اعداد و سناریوی هر سوال در لحظه با متغیرهای تصادفی ساخته می‌شود تا هیچ اسکریپتی نتواند با تطبیق متن ثابت تقلب کند |
 
 ## ۲. معماری کلان و ساختار یکپارچه صفحات (Unified 5-Tab + Header Architecture)
 
@@ -564,10 +564,10 @@ export const useUserStore = create<UserGameState>((set, get) => ({
 ### ۸.۱. نحوه کارکرد ایردراپ بدون هزینه گس سرور (Merkle Root Airdrop)
 1. **تولید درخت مرکل در پایان فصل:** سرور امتیاز نهایی تمام کاربران واجد شرایط را طبق فرمول ۵ وزنی محاسبه می‌کند:
    $$UserScore = (0.45 	imes S_{PPH}) + (0.20 	imes S_{Academy}) + (0.15 	imes S_{GoldenKeys}) + (0.10 	imes S_{Referral}) + (0.10 	imes S_{HypeAndQuests})$$
-2. **ثبت یک هش واحد روی بلاکچین:** به جای ارسال ۱ میلیون تراکنش، ادمین فقط **ریشه درخت مرکل (`merkle_root`)** را در قرارداد هوشمند `JustRatsJettonMaster` ثبت می‌کند (هزینه گس برای صاحب پروژه: **کمتر از ۰.۱ TON**!).
+2. **ثبت یک هش واحد روی بلاکچین:** به جای ارسال ۱ میلیون تراکنش، ادمین فقط **ریشه درخت مرکل (`merkle_root`)** را در قرارداد هوشمند `RatsRaceJettonMaster` ثبت می‌کند (هزینه گس برای صاحب پروژه: **کمتر از ۰.۱ TON**!).
 3. **کلیم مستقیم توسط کاربر (User-Paid Claim):** هر کاربر در صفحه `Airdrop Hub` دکمه `[ Claim $JRAT to Wallet ]` را می‌زند، اثبات مرکل (`merkle_proof`) خود را از API گرفته و با پرداخت حدود `0.05 TON` از کیف پول خودش، توکن‌های `$JRAT` را مستقیماً در کیف پول خود مینت می‌کند.
 
-### ۸.۲. کد قرارداد هوشمند قفل ۱۰ ساله و کلیم مرکل به زبان Tact (`JustRatsAirdropVault.tact`)
+### ۸.۲. کد قرارداد هوشمند قفل ۱۰ ساله و کلیم مرکل به زبان Tact (`RatsRaceAirdropVault.tact`)
 
 ```tact
 import "@stdlib/deploy";
@@ -581,7 +581,7 @@ message ReleaseAnnualAllocation {
     destination: Address;
 }
 
-contract JustRatsTreasuryVault with Deployable {
+contract RatsRaceTreasuryVault with Deployable {
     owner: Address;
     jettonMaster: Address;
     releasedYears: Int as uint8;
@@ -646,8 +646,8 @@ services:
     image: postgres:17-alpine
     restart: always
     environment:
-      POSTGRES_DB: justrats_db
-      POSTGRES_USER: justrats_admin
+      POSTGRES_DB: ratsrace_db
+      POSTGRES_USER: ratsrace_admin
       POSTGRES_PASSWORD: ${DB_STRONG_PASSWORD}
     command: >
       postgres -c max_connections=250
@@ -659,7 +659,7 @@ services:
     image: edoburu/pgbouncer:latest
     restart: always
     environment:
-      DATABASE_URL: postgres://justrats_admin:${DB_STRONG_PASSWORD}@postgres:5432/justrats_db
+      DATABASE_URL: postgres://ratsrace_admin:${DB_STRONG_PASSWORD}@postgres:5432/ratsrace_db
       POOL_MODE: transaction
       MAX_CLIENT_CONN: 10000
       DEFAULT_POOL_SIZE: 80
@@ -728,7 +728,7 @@ ight)$$
 **وابستگی‌ها:** [[Index]] | [[AirdropAllocationFormula]] | [[AdminPanelSpecs]]
 
 ## ۱. چرا و چگونه کاربران در X Empire و Catizen میلیون‌ها دلار استارز خرج کردند؟
-کاربران زمانی در یک بازی تلگرامی پول خرج می‌کنند که بداند **«هر ۱ استارز پرداختی = هم راحتی فوری در بازی + هم ضریب مستقیم و تضمین‌شده در ایردراپ نهایی»** است. در JustRats v3.0، دوازده جریان درآمدی (`12 Stars Sinks`) طراحی شده است تا از کاربران خرد (۵۰ استارز) تا نهنگ‌ها (۱۰,۰۰۰+ استارز) حداکثر درآمد را برای صاحب بات ایجاد کند:
+کاربران زمانی در یک بازی تلگرامی پول خرج می‌کنند که بداند **«هر ۱ استارز پرداختی = هم راحتی فوری در بازی + هم ضریب مستقیم و تضمین‌شده در ایردراپ نهایی»** است. در RatsRace v3.0، دوازده جریان درآمدی (`12 Stars Sinks`) طراحی شده است تا از کاربران خرد (۵۰ استارز) تا نهنگ‌ها (۱۰,۰۰۰+ استارز) حداکثر درآمد را برای صاحب بات ایجاد کند:
 
 | کد کالا (`item_sku`) | عنوان آیتم در فروشگاه استارز | قیمت (`Telegram Stars`) | چرا کاربران به شدت آن را می‌خرند؟ |
 | :--- | :--- | :---: | :--- |
@@ -753,9 +753,9 @@ ight)$$
 **وضعیت:** ✅ نهایی و کامل (۱۰۰ کارت در ۱۰ دانشکده تخصصی و ۶ تب اجرایی بازی، از امنیت مقدماتی BIP-39 تا ریاضیات کلی، پرایس اکشن، ویکوف، اسمارت مانی ICT، اوردرفلو و فوت‌پرینت، اختیار معامله و گریک‌ها، اقتصاد کلان و شکار آلفای آن‌چین با هوش مصنوعی)
 **وابستگی‌ها:** [[Index]] | [[Screen_02_Improve_Upgrades]] | [[DatabaseSchema]]
 
-این دایره‌المعارف شامل تمامی **۱۰۰ کارت آموزشی بازی JustRats** است که کاربر را قدم‌به‌قدم از یک تازه‌کار صفر مطلق به یک معامله‌گر الگوریتمی و نهادی (Institutional Quant & Smart Money Trader) تبدیل می‌کند.
+این دایره‌المعارف شامل تمامی **۱۰۰ کارت آموزشی بازی RatsRace** است که کاربر را قدم‌به‌قدم از یک تازه‌کار صفر مطلق به یک معامله‌گر الگوریتمی و نهادی (Institutional Quant & Smart Money Trader) تبدیل می‌کند.
 
-## 🏛️ ساختار ۱۰ دانشکده تخصصی ترید در JustRats
+## 🏛️ ساختار ۱۰ دانشکده تخصصی ترید در RatsRace
 
 | کد ماژول | نام دانشکده تخصصی (۱۰ سطح علمی از صفر تا وال‌استریت) | کارت‌ها | سطح دشواری |
 | :---: | :--- | :---: | :--- |
@@ -1656,7 +1656,7 @@ $$\text{Delta} = \text{Volume}_{\text{Ask (Market Buy)}} - \text{Volume}_{\text{
 
 ### ۸۸. مهندسی ضدتورم: مکانیزم EIP-1559، بازخرید و سوزاندن (Buyback & Burn) و سینک‌های بازی (`c088_deflationary_burn_mechanics`)
 * **شاخه بازی:** `team` | **دانشکده:** دانشکده ۹: مهندسی مشتقات، فیوچرز، اختیار معامله (Options Greeks) و هجینگ | **هزینه لول ۱:** `5,000,000,000 پنیر` | **سود لول ۱:** `+188,000,000 پنیر در ساعت`
-* **درسنامه جامع و تخصصی:** 📘 مفهوم تخصصی: هر اقتصادی که فقط توکن چاپ کند (Faucet) و هیچ دریچه خروجی و سوزاندنی (Sink) نداشته باشد محکوم به مرگ تورمی است (مثل سقوط SLP در بازی Axie Infinity). در JustRats، سوزاندن ۵٪ در هر نبرد PvP، کپک زدن پنیر حساب‌های غیرفعال و قفل شدن ۱۰ ساله ۹۰٪ توکن‌ها، عرضه در گردش را مهار می‌کند.
+* **درسنامه جامع و تخصصی:** 📘 مفهوم تخصصی: هر اقتصادی که فقط توکن چاپ کند (Faucet) و هیچ دریچه خروجی و سوزاندنی (Sink) نداشته باشد محکوم به مرگ تورمی است (مثل سقوط SLP در بازی Axie Infinity). در RatsRace، سوزاندن ۵٪ در هر نبرد PvP، کپک زدن پنیر حساب‌های غیرفعال و قفل شدن ۱۰ ساله ۹۰٪ توکن‌ها، عرضه در گردش را مهار می‌کند.
 * **سوال آزمون ارتقا:** *چرا اقتصاد بازی‌های نسل اول Play-to-Earn پس از چند ماه دچار ابرتورم و سقوط ۹۹ درصدی قیمت توکن شد؟*
   * **گزینه الف (پاسخ صحیح ✅):** چون شیرهای تولید توکن (Faucets) نامحدود بودند اما هیچ مکانیزم توکن‌سوزی واقعی (Sinks) و درآمد خارجی برای جذب عرضه وجود نداشت
   * **گزینه ب:** چون تعداد بازیکنان آن‌ها خیلی کم بود
@@ -1778,13 +1778,13 @@ $$\text{Delta} = \text{Volume}_{\text{Ask (Market Buy)}} - \text{Volume}_{\text{
 
 ### ۱۰۰. 👑 دکترین نهایی پدرخوانده (The Godrat Master Manifesto — کارت ویژه دراپ یوتیوب) (`c100_godrat_master_manifesto`)
 * **شاخه بازی:** `specials` | **دانشکده:** دانشکده ۱۰: اقتصاد کلان فدرال رزرو، توکنومیکس، امنیت قرارداد و شکار آلفای آن‌چین | **هزینه لول ۱:** `50,000 پنیر` | **سود لول ۱:** `+50,000 پنیر در ساعت`
-* **درسنامه جامع و تخصصی:** 👑 مانیفست نهایی تریدر امپراتوری JustRats (چک‌لیست ۵ ستونی قبل از هر کلیک):
+* **درسنامه جامع و تخصصی:** 👑 مانیفست نهایی تریدر امپراتوری RatsRace (چک‌لیست ۵ ستونی قبل از هر کلیک):
 ۱) **اقتصاد کلان و آن‌چین (Macro & On-Chain):** آیا جریان نقدینگی (ETF Flows, Stablecoin Inflow) صعودی است؟
 ۲) **ساختار و زمان (HTF Structure & Killzone):** آیا در ناحیه Discount تایم‌فریم مادر و در ساعت Killzone نیویورک/لندن هستیم؟
 ۳) **نقدینگی (Second Mouse Sweep):** آیا استاپ‌لاسِ موش‌های عجول (BSL/SSL) جارو شده است؟
 ۴) **تاییدیه اوردرفلو (Trigger):** آیا MSS + FVG یا جذب CVD دیده شد؟
 ۵) **ریاضیات بقا (1% Risk Rule):** آیا حجم پوزیشن بر اساس فرمول ۱٪ ریسک و R/R حداقل ۱:۳ تنظیم شده است؟
-* **سوال آزمون ارتقا:** *بر اساس دکترین نهایی پدرخوانده (کارت ۱۰۰ آکادمی JustRats)، راز بقای دائمی و ثروت‌سازی در بازارهای مالی چیست؟*
+* **سوال آزمون ارتقا:** *بر اساس دکترین نهایی پدرخوانده (کارت ۱۰۰ آکادمی RatsRace)، راز بقای دائمی و ثروت‌سازی در بازارهای مالی چیست؟*
   * **گزینه الف (پاسخ صحیح ✅):** اجرای منظم یک سیستم معاملاتی دارای برتری آماری (همگام‌سازی ساختار، نقدینگی و آن‌چین) در کنار انضباط آهنین مدیریت ریسک ۱ تا ۲ درصد
   * **گزینه ب:** پیدا کردن یک اندیکاتور جادویی با وین‌ریت ۱۰۰ درصد بدون حد ضرر
   * **گزینه ج:** معامله بر اساس هیجانات توییتر و سیگنال‌های شانسی

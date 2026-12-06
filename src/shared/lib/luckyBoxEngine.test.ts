@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_LUCKY_BOX_INVENTORY,
   LUCKY_BOXES_CATALOG,
   calculatePackStarCost,
+  findLuckyBoxesContainingItem,
   getBoxCategoryOddsSummary,
   rollLuckyBoxItem,
 } from './luckyBoxEngine';
@@ -24,7 +26,8 @@ test('All 10 Lucky Boxes have dropChancePct summing to exactly 100.0%', () => {
   }
 });
 
-test('Every single one of the 113 Characters, 30 Frames, and 60 Backgrounds is present in LUCKY_BOXES_CATALOG', () => {
+test('Every single one of the 113 Characters, 45 Frames, and 60 Backgrounds is present in LUCKY_BOXES_CATALOG', () => {
+  assert.equal(AVATAR_FRAMES_CATALOG.length, 45);
   const skinIdsInBoxes = new Set<string>();
   const bgIdsInBoxes = new Set<string>();
   const frameIdsInBoxes = new Set<string>();
@@ -58,6 +61,11 @@ test('Every single one of the 113 Characters, 30 Frames, and 60 Backgrounds is p
       frameIdsInBoxes.has(frame.id),
       `Expected frame ${frame.id} (${frame.title_fa}) to be in Lucky Boxes`
     );
+    const matchingBoxes = findLuckyBoxesContainingItem({ frameId: frame.id });
+    assert.ok(
+      matchingBoxes.length >= 1,
+      `findLuckyBoxesContainingItem should resolve box for frame ${frame.id}`
+    );
   }
   assert.equal(frameIdsInBoxes.size, AVATAR_FRAMES_CATALOG.length);
 });
@@ -84,6 +92,18 @@ test('rollLuckyBoxItem deterministically selects items across probability thresh
 
   const last = rollLuckyBoxItem('daily', 0.99);
   assert.equal(last.rewardType, 'cheese');
+});
+
+test('All 10 Paid Lucky Boxes start with 0 free inventory by default (only free_daily = 1)', () => {
+  assert.equal(DEFAULT_LUCKY_BOX_INVENTORY.free_daily, 1);
+  for (const box of LUCKY_BOXES_CATALOG) {
+    assert.equal(box.initialFreeCount, 0, `Paid box ${box.id} must have 0 initialFreeCount`);
+    assert.equal(
+      DEFAULT_LUCKY_BOX_INVENTORY[box.id],
+      0,
+      `Paid box ${box.id} must have 0 in DEFAULT_LUCKY_BOX_INVENTORY`
+    );
+  }
 });
 
 test('calculatePackStarCost applies bundle discounts on 5x and 10x packs', () => {

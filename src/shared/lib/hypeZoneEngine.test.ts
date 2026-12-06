@@ -48,7 +48,7 @@ test('validateHypeContentUrl validates and normalizes links', () => {
 });
 
 test('generateHypeVerificationCode returns heroXXXXXXXX format matching X Empire', () => {
-  const defaultCode = generateHypeVerificationCode(918273645, 1);
+  const defaultCode = generateHypeVerificationCode(0, 1);
   assert.equal(defaultCode, 'hero93288525');
   const customCode = generateHypeVerificationCode(12345678, 5);
   assert.match(customCode, /^hero\d{8}$/);

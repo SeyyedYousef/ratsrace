@@ -47,7 +47,22 @@ export interface AvatarFrameSpec {
     | 'pharaoh_nemes'
     | 'cyber_overlord'
     | 'infinity_gems'
-    | 'king_of_rats';
+    | 'king_of_rats'
+    | 'carbon_stealth'
+    | 'amber_honeycomb'
+    | 'frost_crystal'
+    | 'sakura_petal'
+    | 'retro_arcade'
+    | 'eclipse_solar'
+    | 'thunder_volt'
+    | 'emerald_serpent'
+    | 'celestial_astrolabe'
+    | 'crimson_katana'
+    | 'phoenix_inferno'
+    | 'prism_hologram'
+    | 'aurora_borealis'
+    | 'obsidian_crown'
+    | 'chronos_clockwork';
 }
 
 export const AVATAR_FRAMES_CATALOG: AvatarFrameSpec[] = [
@@ -573,6 +588,265 @@ export const AVATAR_FRAMES_CATALOG: AvatarFrameSpec[] = [
     glowColor: 'rgba(253,224,71,0.85)',
     ornamentStyle: 'king_of_rats',
   },
+
+  // ===========================================================================
+  // NEW SPECIAL COLLECTION (+15 UNIQUE SIGNATURE FRAMES — TOTAL 45 FRAMES)
+  // ===========================================================================
+  {
+    id: 'frame_basic_carbon_stealth',
+    tier: 'basic',
+    title_fa: 'فریم کربن فرمول ۱',
+    title_en: 'Formula-1 Carbon Stealth',
+    subtitle_fa: 'فیبر کربن مات با نوار مسابقه‌ای قرمز',
+    story_fa: 'طراحی‌شده برای اسکالپرهایی که در کسری از ثانیه وارد پوزیشن می‌شوند و سود می‌گیرند.',
+    bonus_fa: '+۶٪ سود ساعتی دائمی / +۳٪ قدرت ضربه',
+    pphBonusPct: 6,
+    tapBonusPct: 3,
+    unlockType: 'lucky_box',
+    primaryColor: '#EF4444',
+    secondaryColor: '#1E293B',
+    accentColor: '#FCA5A5',
+    glowColor: 'rgba(239,68,68,0.45)',
+    ornamentStyle: 'carbon_stealth',
+  },
+  {
+    id: 'frame_basic_amber_honeycomb',
+    tier: 'basic',
+    title_fa: 'کندوی طلایی پنیر',
+    title_en: 'Golden Cheese Honeycomb',
+    subtitle_fa: 'شبکه شش‌ضلعی طلای عسلی با تراش الماس',
+    story_fa: 'الهام‌گرفته از انبار طلایی خزانه RatsRace که سکه‌ها را قطره قطره به ثروت تبدیل می‌کند.',
+    bonus_fa: '+۶٪ سود ساعتی دائمی / +۴٪ قدرت ضربه',
+    pphBonusPct: 6,
+    tapBonusPct: 4,
+    unlockType: 'lucky_box',
+    primaryColor: '#F59E0B',
+    secondaryColor: '#92400E',
+    accentColor: '#FEF08A',
+    glowColor: 'rgba(245,158,11,0.48)',
+    ornamentStyle: 'amber_honeycomb',
+  },
+  {
+    id: 'frame_basic_frost_crystal',
+    tier: 'basic',
+    title_fa: 'کریستال یخ‌بندان قطبی',
+    title_en: 'Arctic Frost Crystal',
+    subtitle_fa: 'بلورهای یخی تیز با درخشش آبی یخچالی',
+    story_fa: 'مخصوص معامله‌گران خونسردی که در وسط ریزش شدید بازار هم آرامش خود را حفظ می‌کنند.',
+    bonus_fa: '+۷٪ سود ساعتی دائمی / +۴٪ قدرت ضربه',
+    pphBonusPct: 7,
+    tapBonusPct: 4,
+    unlockType: 'lucky_box',
+    primaryColor: '#38BDF8',
+    secondaryColor: '#0C4A6E',
+    accentColor: '#E0F2FE',
+    glowColor: 'rgba(56,189,248,0.52)',
+    ornamentStyle: 'frost_crystal',
+  },
+  {
+    id: 'frame_basic_sakura_petal',
+    tier: 'basic',
+    title_fa: 'شکوفه ساکورای توکیو',
+    title_en: 'Tokyo Sakura Blossom',
+    subtitle_fa: 'گلبرگ‌های درخشان ساکورا با قاب طلای سفید',
+    story_fa: 'الهام‌گرفته از سشن معاملاتی توکیو؛ ترکیبی خاص از ظرافت شرقی و نظم آهنین.',
+    bonus_fa: '+۷٪ سود ساعتی دائمی / +۵٪ قدرت ضربه',
+    pphBonusPct: 7,
+    tapBonusPct: 5,
+    unlockType: 'lucky_box',
+    primaryColor: '#F472B6',
+    secondaryColor: '#9D174D',
+    accentColor: '#FCE7F3',
+    glowColor: 'rgba(244,114,182,0.52)',
+    ornamentStyle: 'sakura_petal',
+  },
+  {
+    id: 'frame_basic_retro_arcade',
+    tier: 'basic',
+    title_fa: 'نئون سینت‌ویو ۸۰',
+    title_en: 'Synthwave Retro Neon',
+    subtitle_fa: 'دوقاب لیزری فیروزه‌ای و سرخابی',
+    story_fa: 'حس و حال کلاسیک آرکید و سایبرپانک برای تریدرهای نسل جدید کریپتو.',
+    bonus_fa: '+۸٪ سود ساعتی دائمی / +۵٪ قدرت ضربه',
+    pphBonusPct: 8,
+    tapBonusPct: 5,
+    unlockType: 'lucky_box',
+    primaryColor: '#EC4899',
+    secondaryColor: '#06B6D4',
+    accentColor: '#67E8F9',
+    glowColor: 'rgba(236,72,153,0.55)',
+    ornamentStyle: 'retro_arcade',
+  },
+  {
+    id: 'frame_prem_eclipse_solar',
+    tier: 'premium',
+    title_fa: 'هاله کسوف خورشیدی',
+    title_en: 'Solar Eclipse Corona',
+    subtitle_fa: 'اشعه‌های فروزان تاج خورشید پیرامون پروفایل',
+    story_fa: 'درخشش خیره‌کننده لحظه کسوف کامل؛ وقتی یک نهنگ جهت کل بازار را تغییر می‌دهد.',
+    bonus_fa: '+۱۶٪ سود ساعتی دائمی / +۱۴٪ قدرت ضربه',
+    pphBonusPct: 16,
+    tapBonusPct: 14,
+    unlockType: 'lucky_box',
+    primaryColor: '#FB923C',
+    secondaryColor: '#7C2D12',
+    accentColor: '#FEF08A',
+    glowColor: 'rgba(251,146,60,0.68)',
+    ornamentStyle: 'eclipse_solar',
+  },
+  {
+    id: 'frame_prem_thunder_volt',
+    tier: 'premium',
+    title_fa: 'صاعقه ولتاژ بالا',
+    title_en: 'High-Voltage Lightning',
+    subtitle_fa: 'جرقه‌های الکتریکی زنده در چهار ضلع قاب',
+    story_fa: 'سرعت اجرای سفارش در حد رعدوبرق؛ نماد تریدرهایی که قبل از همه پامپ را شکار می‌کنند.',
+    bonus_fa: '+۱۷٪ سود ساعتی دائمی / +۱۵٪ قدرت ضربه',
+    pphBonusPct: 17,
+    tapBonusPct: 15,
+    unlockType: 'lucky_box',
+    primaryColor: '#38BDF8',
+    secondaryColor: '#1D4ED8',
+    accentColor: '#FEF08A',
+    glowColor: 'rgba(56,189,248,0.7)',
+    ornamentStyle: 'thunder_volt',
+  },
+  {
+    id: 'frame_prem_emerald_serpent',
+    tier: 'premium',
+    title_fa: 'افعی زمردین خزانه',
+    title_en: 'Emerald Vault Serpent',
+    subtitle_fa: 'نگهبان زمردین با فلس‌های طلایی و نیش الماس',
+    story_fa: 'نگهبان خاموش گنجینه‌های زیرزمینی که هیچ معامله‌ای را بدون سود ترک نمی‌کند.',
+    bonus_fa: '+۱۸٪ سود ساعتی دائمی / +۱۶٪ قدرت ضربه',
+    pphBonusPct: 18,
+    tapBonusPct: 16,
+    unlockType: 'lucky_box',
+    primaryColor: '#10B981',
+    secondaryColor: '#064E3B',
+    accentColor: '#A7F3D0',
+    glowColor: 'rgba(16,185,129,0.68)',
+    ornamentStyle: 'emerald_serpent',
+  },
+  {
+    id: 'frame_prem_celestial_astrolabe',
+    tier: 'premium',
+    title_fa: 'اسطرلاب کیهانی طلا',
+    title_en: 'Celestial Gold Astrolabe',
+    subtitle_fa: 'مدارهای نجومی، ستاره‌قطبی و قطب‌نمای ثروت',
+    story_fa: 'ابزار اسرارآمیز پیش‌بینی چرخه‌های بازار؛ مخصوص تحلیل‌گران چرخه‌های زمانی.',
+    bonus_fa: '+۱۹٪ سود ساعتی دائمی / +۱۶٪ قدرت ضربه',
+    pphBonusPct: 19,
+    tapBonusPct: 16,
+    unlockType: 'lucky_box',
+    primaryColor: '#EAB308',
+    secondaryColor: '#312E81',
+    accentColor: '#E0E7FF',
+    glowColor: 'rgba(234,179,8,0.65)',
+    ornamentStyle: 'celestial_astrolabe',
+  },
+  {
+    id: 'frame_prem_crimson_katana',
+    tier: 'premium',
+    title_fa: 'کاتانای شکارچی نهنگ',
+    title_en: 'Crimson Katana Edge',
+    subtitle_fa: 'دو تیغه کاتانای متقاطع با هاله یاقوت سرخ',
+    story_fa: 'تیزی بی‌رحمانه در قطع ضرر و صبر سامورایی در نگه‌داری پوزیشن‌های برنده.',
+    bonus_fa: '+۲۰٪ سود ساعتی دائمی / +۱۸٪ قدرت ضربه',
+    pphBonusPct: 20,
+    tapBonusPct: 18,
+    unlockType: 'lucky_box',
+    primaryColor: '#F43F5E',
+    secondaryColor: '#4C0519',
+    accentColor: '#FECDD3',
+    glowColor: 'rgba(244,63,94,0.7)',
+    ornamentStyle: 'crimson_katana',
+  },
+  {
+    id: 'frame_epic_phoenix_inferno',
+    tier: 'epic',
+    title_fa: 'ققنوس شعله‌ور جاودان',
+    title_en: 'Immortal Phoenix Inferno',
+    subtitle_fa: 'تاج آتشین چندلایه با بال‌های گداخته ققنوس',
+    story_fa: 'از خاکستر هر ریزش بازار قدرتمندتر برمی‌خیزد؛ یکی از خاص‌ترین فریم‌های حماسی RatsRace.',
+    bonus_fa: '+۳۳٪ سود ساعتی دائمی / +۳۰٪ قدرت ضربه',
+    pphBonusPct: 33,
+    tapBonusPct: 30,
+    unlockType: 'lucky_box',
+    primaryColor: '#F97316',
+    secondaryColor: '#991B1B',
+    accentColor: '#FEF08A',
+    glowColor: 'rgba(249,115,22,0.85)',
+    ornamentStyle: 'phoenix_inferno',
+  },
+  {
+    id: 'frame_epic_prism_hologram',
+    tier: 'epic',
+    title_fa: 'منشور هولوگرافیک ۷ رنگ',
+    title_en: 'Prismatic Holo Diamond',
+    subtitle_fa: 'تراش الماس رنگین‌کمانی با بازتاب لیزری طیف نور',
+    story_fa: 'قاب کریستالی کمیاب که زیر نور هر زاویه رنگ عوض می‌کند؛ نشان کلکسیونرهای واقعی.',
+    bonus_fa: '+۳۴٪ سود ساعتی دائمی / +۳۱٪ قدرت ضربه',
+    pphBonusPct: 34,
+    tapBonusPct: 31,
+    unlockType: 'lucky_box',
+    primaryColor: '#A855F7',
+    secondaryColor: '#06B6D4',
+    accentColor: '#FDE047',
+    glowColor: 'rgba(168,85,247,0.82)',
+    ornamentStyle: 'prism_hologram',
+  },
+  {
+    id: 'frame_epic_aurora_borealis',
+    tier: 'epic',
+    title_fa: 'شفق قطبی کیهانی',
+    title_en: 'Cosmic Aurora Borealis',
+    subtitle_fa: 'امواج نورانی زمردی و بنفش با ستاره‌های درخشان',
+    story_fa: 'جادوی آسمان شب قطب شمال در قاب پروفایل تو؛ آرامش مطلق در اوج قدرت مالی.',
+    bonus_fa: '+۳۵٪ سود ساعتی دائمی / +۳۲٪ قدرت ضربه',
+    pphBonusPct: 35,
+    tapBonusPct: 32,
+    unlockType: 'lucky_box',
+    primaryColor: '#2DD4BF',
+    secondaryColor: '#6D28D9',
+    accentColor: '#C4B5FD',
+    glowColor: 'rgba(45,212,191,0.8)',
+    ornamentStyle: 'aurora_borealis',
+  },
+  {
+    id: 'frame_epic_obsidian_crown',
+    tier: 'epic',
+    title_fa: 'تاج ابسیدین پادشاه سایه',
+    title_en: 'Shadow Obsidian Sovereign',
+    subtitle_fa: 'مناره‌های گوتیک ابسیدین سیاه با رگه‌های طلای مذاب',
+    story_fa: 'هیبت تاریک و سلطنتی فرمانروایان پشت‌پرده وال‌استریت؛ مخصوص برترین‌های لیگ بالا.',
+    bonus_fa: '+۳۶٪ سود ساعتی دائمی / +۳۴٪ قدرت ضربه',
+    pphBonusPct: 36,
+    tapBonusPct: 34,
+    unlockType: 'lucky_box',
+    primaryColor: '#F59E0B',
+    secondaryColor: '#090D16',
+    accentColor: '#FDE68A',
+    glowColor: 'rgba(245,158,11,0.82)',
+    ornamentStyle: 'obsidian_crown',
+  },
+  {
+    id: 'frame_epic_chronos_clockwork',
+    tier: 'epic',
+    title_fa: 'چرخ‌دنده زمان کرونوس',
+    title_en: 'Chronos Royal Clockwork',
+    subtitle_fa: 'چرخ‌دنده‌های طلایی ساعت‌سازی سوئیس با عقربه زمان',
+    story_fa: 'زمان ارزشمندترین دارایی جهان است؛ این فریم افسانه‌ای مخصوص اربابان زمان و سود مرکب است.',
+    bonus_fa: '+۳۸٪ سود ساعتی دائمی / +۳۵٪ قدرت ضربه',
+    pphBonusPct: 38,
+    tapBonusPct: 35,
+    unlockType: 'lucky_box',
+    primaryColor: '#FBBF24',
+    secondaryColor: '#451A03',
+    accentColor: '#38BDF8',
+    glowColor: 'rgba(251,191,36,0.88)',
+    ornamentStyle: 'chronos_clockwork',
+  },
 ];
 
 export function getAvatarFrameById(frameId?: string | null): AvatarFrameSpec {
@@ -637,48 +911,223 @@ export const AvatarFrameOrnamentSvg: React.FC<{
           <stop offset="40%" stopColor={accentColor} />
           <stop offset="100%" stopColor={primaryColor} />
         </radialGradient>
+        <linearGradient id={`frm_prism_${uid}`} x1="0" y1="0" x2="120" y2="120" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#F43F5E" />
+          <stop offset="25%" stopColor="#FACC15" />
+          <stop offset="50%" stopColor="#10B981" />
+          <stop offset="75%" stopColor="#38BDF8" />
+          <stop offset="100%" stopColor="#A855F7" />
+        </linearGradient>
       </defs>
 
       {/* =====================================================================
-          LAYER 1: EPIC / PREMIUM SIDE WINGS, LAURELS, OR HALO RAYS
+          LAYER 1: BESPOKE SILHOUETTES — WINGS, CORONA RAYS, LIGHTNING, FLAMES,
+                   CLOCKWORK GEARS, ASTROLABE, SAKURA, FROST, AURORA
           ===================================================================== */}
       {(ornamentStyle === 'phoenix_wings' ||
         ornamentStyle === 'persepolis_wings' ||
         ornamentStyle === 'archangel_seraph' ||
         ornamentStyle === 'cyber_overlord' ||
-        ornamentStyle === 'valhalla_thor') && (
+        ornamentStyle === 'valhalla_thor' ||
+        ornamentStyle === 'phoenix_inferno') && (
         <g>
-          {/* Left Wing */}
           <path
             d="M14 68 C2 58, 0 40, 8 24 C12 34, 15 38, 18 42 C8 32, 8 18, 18 10 C19 22, 22 29, 25 34"
             stroke={`url(#frm_main_${uid})`}
             strokeWidth="4.5"
             strokeLinecap="round"
             fill={primaryColor}
-            fillOpacity="0.28"
+            fillOpacity="0.32"
           />
-          <path
-            d="M14 82 C4 74, 2 60, 10 48"
-            stroke={accentColor}
-            strokeWidth="3"
-            strokeLinecap="round"
-          />
-          {/* Right Wing */}
+          <path d="M14 82 C4 74, 2 60, 10 48" stroke={accentColor} strokeWidth="3" strokeLinecap="round" />
           <path
             d="M106 68 C118 58, 120 40, 112 24 C108 34, 105 38, 102 42 C112 32, 112 18, 102 10 C101 22, 98 29, 95 34"
             stroke={`url(#frm_main_${uid})`}
             strokeWidth="4.5"
             strokeLinecap="round"
             fill={primaryColor}
-            fillOpacity="0.28"
+            fillOpacity="0.32"
+          />
+          <path d="M106 82 C116 74, 118 60, 110 48" stroke={accentColor} strokeWidth="3" strokeLinecap="round" />
+        </g>
+      )}
+
+      {ornamentStyle === 'phoenix_inferno' && (
+        <g>
+          {/* Living Flame Crown Crest */}
+          <path
+            d="M42 13 C44 2, 50 5, 53 0 C56 6, 60 -6, 63 -6 C66 1, 69 5, 72 0 C74 6, 78 4, 79 13 Z"
+            fill="#F97316"
+            stroke="#FEF08A"
+            strokeWidth="1.5"
           />
           <path
-            d="M106 82 C116 74, 118 60, 110 48"
-            stroke={accentColor}
-            strokeWidth="3"
-            strokeLinecap="round"
+            d="M52 12 C55 4, 59 -1, 61 4 C64 -1, 66 5, 68 12 Z"
+            fill="#FEF08A"
           />
         </g>
+      )}
+
+      {ornamentStyle === 'eclipse_solar' && (
+        <g stroke={`url(#frm_main_${uid})`} strokeLinecap="round">
+          {[0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330].map((deg) => (
+            <line
+              key={deg}
+              x1="60"
+              y1="5"
+              x2="60"
+              y2={deg % 60 === 0 ? '-4' : '0'}
+              stroke={deg % 60 === 0 ? '#FEF08A' : primaryColor}
+              strokeWidth={deg % 60 === 0 ? '3' : '2'}
+              transform={`rotate(${deg} 60 60)`}
+            />
+          ))}
+        </g>
+      )}
+
+      {ornamentStyle === 'thunder_volt' && (
+        <g stroke="#FEF08A" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" fill="none">
+          <polyline points="8,36 3,48 11,53 5,68 12,74" />
+          <polyline points="112,36 117,48 109,53 115,68 108,74" />
+          <polyline points="42,8 50,2 54,10 64,1 69,10 78,5" />
+        </g>
+      )}
+
+      {ornamentStyle === 'frost_crystal' && (
+        <g stroke="#E0F2FE" strokeWidth="2" strokeLinecap="round">
+          {[
+            [14, 14],
+            [106, 14],
+            [14, 106],
+            [106, 106],
+          ].map(([cx, cy], i) => (
+            <g key={i} transform={`translate(${cx},${cy})`}>
+              <line x1="-8" y1="0" x2="8" y2="0" />
+              <line x1="0" y1="-8" x2="0" y2="8" />
+              <line x1="-5.5" y1="-5.5" x2="5.5" y2="5.5" />
+              <line x1="-5.5" y1="5.5" x2="5.5" y2="-5.5" />
+              <circle cx="0" cy="0" r="2.5" fill="#38BDF8" />
+            </g>
+          ))}
+        </g>
+      )}
+
+      {ornamentStyle === 'sakura_petal' && (
+        <g>
+          {[
+            { cx: 18, cy: 18, rot: -20 },
+            { cx: 102, cy: 18, rot: 20 },
+            { cx: 18, cy: 102, rot: 35 },
+            { cx: 102, cy: 102, rot: -35 },
+            { cx: 60, cy: 10, rot: 0 },
+          ].map((p, idx) => (
+            <g key={idx} transform={`translate(${p.cx},${p.cy}) rotate(${p.rot})`}>
+              {[0, 72, 144, 216, 288].map((a) => (
+                <ellipse
+                  key={a}
+                  cx="0"
+                  cy="-5"
+                  rx="2.6"
+                  ry="4.2"
+                  fill="#F9A8D4"
+                  stroke="#F472B6"
+                  strokeWidth="0.7"
+                  transform={`rotate(${a})`}
+                />
+              ))}
+              <circle cx="0" cy="0" r="2" fill="#FEF08A" />
+            </g>
+          ))}
+        </g>
+      )}
+
+      {ornamentStyle === 'celestial_astrolabe' && (
+        <g>
+          <circle
+            cx="60"
+            cy="60"
+            r="56"
+            stroke="#EAB308"
+            strokeOpacity="0.65"
+            strokeWidth="1.8"
+            strokeDasharray="3 5"
+          />
+          <polygon points="60,-4 63,6 73,9 63,12 60,22 57,12 47,9 57,6" fill="#FEF08A" />
+          <circle cx="6" cy="60" r="3" fill="#E0E7FF" />
+          <circle cx="114" cy="60" r="3" fill="#E0E7FF" />
+        </g>
+      )}
+
+      {ornamentStyle === 'crimson_katana' && (
+        <g>
+          <line x1="24" y1="-2" x2="96" y2="18" stroke="#E2E8F0" strokeWidth="3.2" strokeLinecap="round" />
+          <line x1="96" y1="-2" x2="24" y2="18" stroke="#F43F5E" strokeWidth="3.2" strokeLinecap="round" />
+          <circle cx="60" cy="8" r="5" fill="#9F1239" stroke="#FECDD3" strokeWidth="1.5" />
+        </g>
+      )}
+
+      {ornamentStyle === 'emerald_serpent' && (
+        <g fill="none" stroke={`url(#frm_main_${uid})`} strokeWidth="3.4" strokeLinecap="round">
+          <path d="M10 85 C3 68, 17 56, 8 40 C2 28, 16 14, 34 10" />
+          <path d="M110 85 C117 68, 103 56, 112 40 C118 28, 104 14, 86 10" />
+          <circle cx="34" cy="10" r="3.2" fill="#A7F3D0" />
+          <circle cx="86" cy="10" r="3.2" fill="#A7F3D0" />
+        </g>
+      )}
+
+      {ornamentStyle === 'aurora_borealis' && (
+        <g fill="none" strokeLinecap="round">
+          <path d="M6 34 C24 2, 96 2, 114 34" stroke="#2DD4BF" strokeWidth="3.5" strokeOpacity="0.8" />
+          <path d="M8 26 C30 -4, 90 -4, 112 26" stroke="#A855F7" strokeWidth="2.5" strokeOpacity="0.75" />
+          <circle cx="26" cy="6" r="2" fill="#FFFFFF" />
+          <circle cx="94" cy="6" r="2" fill="#FFFFFF" />
+          <circle cx="60" cy="-2" r="2.8" fill="#5EEAD4" />
+        </g>
+      )}
+
+      {ornamentStyle === 'obsidian_crown' && (
+        <g>
+          <path
+            d="M32 14 L38 -2 L48 9 L60 -7 L72 9 L82 -2 L88 14 Z"
+            fill="#0F172A"
+            stroke="#F59E0B"
+            strokeWidth="2"
+            strokeLinejoin="round"
+          />
+          <polygon points="60,-3 63,5 60,11 57,5" fill="#FDE68A" />
+        </g>
+      )}
+
+      {ornamentStyle === 'chronos_clockwork' && (
+        <g>
+          {/* Left & Right Mechanical Gears */}
+          {[
+            { cx: 10, cy: 60 },
+            { cx: 110, cy: 60 },
+          ].map((gPos, i) => (
+            <g key={i} transform={`translate(${gPos.cx},${gPos.cy})`}>
+              <circle r="8" fill="#451A03" stroke="#FBBF24" strokeWidth="2.4" strokeDasharray="3 2.2" />
+              <circle r="3.2" fill="#38BDF8" />
+            </g>
+          ))}
+          <circle cx="60" cy="8" r="7.5" fill="#1E1B4B" stroke="#FBBF24" strokeWidth="2" />
+          <line x1="60" y1="8" x2="60" y2="3.5" stroke="#FEF08A" strokeWidth="1.6" strokeLinecap="round" />
+          <line x1="60" y1="8" x2="64" y2="9.5" stroke="#38BDF8" strokeWidth="1.4" strokeLinecap="round" />
+        </g>
+      )}
+
+      {ornamentStyle === 'retro_arcade' && (
+        <rect
+          x="8"
+          y="8"
+          width="104"
+          height="104"
+          rx="27"
+          stroke="#06B6D4"
+          strokeWidth="2.2"
+          strokeOpacity="0.8"
+          strokeDasharray="12 4"
+        />
       )}
 
       {ornamentStyle === 'royal_laurel' && (
@@ -722,31 +1171,43 @@ export const AvatarFrameOrnamentSvg: React.FC<{
       )}
 
       {/* =====================================================================
-          LAYER 2: MAIN ROUNDED-SQUARE LUXURY BEZEL & INNER METALLIC TRIM
+          LAYER 2: MAIN LUXURY BEZEL (CUSTOM SHAPE FOR PRISM / HONEYCOMB / CARBON)
           ===================================================================== */}
-      <rect
-        x="12"
-        y="12"
-        width="96"
-        height="96"
-        rx="24"
-        stroke={`url(#frm_main_${uid})`}
-        strokeWidth={isEpic ? '6.5' : isPremium ? '5.5' : '4.5'}
-      />
+      {ornamentStyle === 'amber_honeycomb' || ornamentStyle === 'prism_hologram' ? (
+        <polygon
+          points="32,11 88,11 109,32 109,88 88,109 32,109 11,88 11,32"
+          stroke={ornamentStyle === 'prism_hologram' ? `url(#frm_prism_${uid})` : `url(#frm_main_${uid})`}
+          strokeWidth={isEpic ? '6.8' : '5'}
+          strokeLinejoin="round"
+        />
+      ) : (
+        <rect
+          x="12"
+          y="12"
+          width="96"
+          height="96"
+          rx={ornamentStyle === 'carbon_stealth' ? '14' : '24'}
+          stroke={`url(#frm_main_${uid})`}
+          strokeWidth={isEpic ? '6.5' : isPremium ? '5.5' : '4.5'}
+        />
+      )}
 
       <rect
         x="16.5"
         y="16.5"
         width="87"
         height="87"
-        rx="20"
-        stroke={`url(#frm_inner_${uid})`}
+        rx={ornamentStyle === 'carbon_stealth' ? '11' : '20'}
+        stroke={ornamentStyle === 'prism_hologram' ? `url(#frm_prism_${uid})` : `url(#frm_inner_${uid})`}
         strokeWidth="1.6"
         strokeOpacity="0.85"
         strokeDasharray={
-          ornamentStyle === 'titanium_gear' || ornamentStyle === 'cyber_hex'
+          ornamentStyle === 'titanium_gear' ||
+          ornamentStyle === 'cyber_hex' ||
+          ornamentStyle === 'carbon_stealth' ||
+          ornamentStyle === 'chronos_clockwork'
             ? '5 3'
-            : ornamentStyle === 'diamond_halo'
+            : ornamentStyle === 'diamond_halo' || ornamentStyle === 'celestial_astrolabe'
             ? '2 3'
             : undefined
         }
@@ -884,7 +1345,7 @@ export const FramedAvatarBox: React.FC<{
   const normalizedAvatarSrc = React.useMemo(() => {
     if (!avatarSrc || avatarSrc.startsWith('data:')) return avatarSrc;
     const base = avatarSrc.split('?')[0];
-    return base.startsWith('/assets/mice/') ? `${base}?v=42` : avatarSrc;
+    return base.startsWith('/assets/mice/') ? `${base}?v=75` : avatarSrc;
   }, [avatarSrc]);
 
   return (

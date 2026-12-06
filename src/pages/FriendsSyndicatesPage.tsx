@@ -23,8 +23,8 @@ interface InvitedFriend {
 }
 
 /**
- * Level-up referral bonus table adapted to JustRats 10-Level Progression
- * Matches the X Empire "When your friend levels up" table + JustRats LEVEL_SPECS
+ * Level-up referral bonus table adapted to RatsRace 10-Level Progression
+ * Matches the X Empire "When your friend levels up" table + RatsRace LEVEL_SPECS
  */
 const cleanGameLevelTitle = (rawTitle: string): string => {
   const withoutParens = rawTitle.replace(/\s*\([^)]*\)/g, '').trim();
@@ -178,6 +178,7 @@ export const FriendsSyndicatesPage: React.FC = () => {
     characterLevel,
     ownedSkins,
     referralsCount,
+    teddyFriendsCount,
     unclaimedReferralCheese,
     referredFriendsStarsSpentTotal,
     botOwnerConfig,
@@ -189,6 +190,8 @@ export const FriendsSyndicatesPage: React.FC = () => {
     pingInactiveFriend,
     executeFriendVaultHeist,
     claimReferralCommission,
+    syncReferralsFromServer,
+    markFriendsTabViewed,
     setTab,
     setCitySubScreen,
     addToast,
@@ -206,49 +209,59 @@ export const FriendsSyndicatesPage: React.FC = () => {
 
   const localTeddyFriends = useMemo<InvitedFriend[]>(() => {
     const skins = ownedSkins || [];
-    const count =
+    const legacyCount =
       (skins.includes('teddy_friend_1') ? 1 : 0) +
       (skins.includes('teddy_friend_5') ? 5 : 0);
+    const count = Math.max(teddyFriendsCount || 0, legacyCount);
     const list: InvitedFriend[] = [];
     for (let i = 1; i <= count; i++) {
       list.push({
-        id: `teddy_${telegramId || 918273645}_${i}`,
+        id: `teddy_${telegramId || 0}_${i}`,
         name: lang === 'fa' ? `دوست تدی وفادار #${i}` : `Teddy Friend #${i}`,
         handle: `@TeddyFriend_${i}`,
         isPremium: true,
-        level: Math.max(2, Math.min(10, characterLevel)),
-        earnedForYou: 100_000 * i,
+        level: Math.max(1, Math.min(10, characterLevel)),
+        earnedForYou: 15_000 * i,
         unclaimedBonus: 0,
         isTeddyFriend: true,
       });
     }
     return list;
-  }, [ownedSkins, telegramId, characterLevel, lang]);
+  }, [ownedSkins, teddyFriendsCount, telegramId, characterLevel, lang]);
 
   const [serverReferrals, setServerReferrals] = useState<InvitedFriend[]>([]);
   const [showLearnMoreModal, setShowLearnMoreModal] = useState(false);
   const [showInviteSheet, setShowInviteSheet] = useState(false);
 
   useEffect(() => {
-    const tid = telegramId || 918273645;
+    markFriendsTabViewed();
+  }, [markFriendsTabViewed]);
+
+  useEffect(() => {
+    const tid = telegramId || 0;
+    if (!tid) return;
     fetch(`/api/referrals?telegramId=${encodeURIComponent(String(tid))}`)
       .then((r) => r.json())
       .then((data) => {
         if (data?.ok && Array.isArray(data.referrals)) {
           setServerReferrals(data.referrals);
+          syncReferralsFromServer(data.referrals);
           const serverUnclaimed = (data.referrals as InvitedFriend[]).reduce(
             (sum, item) => sum + Math.max(0, Number(item.unclaimedBonus) || 0),
             0
           );
           useGameStore.setState((prev) => ({
-            referralsCount: Math.max(localTeddyFriends.length, data.referrals.length),
+            referralsCount: Math.max(
+              prev.referralsCount,
+              localTeddyFriends.length + data.referrals.length
+            ),
             unclaimedReferralCheese:
               serverUnclaimed > 0 ? serverUnclaimed : prev.unclaimedReferralCheese,
           }));
         }
       })
       .catch(() => {});
-  }, [telegramId, referralsCount, ownedSkins, localTeddyFriends.length]);
+  }, [telegramId, referralsCount, ownedSkins, localTeddyFriends.length, syncReferralsFromServer]);
 
   const friendsList = useMemo(() => {
     const byId = new Map<string, InvitedFriend>();
@@ -261,8 +274,10 @@ export const FriendsSyndicatesPage: React.FC = () => {
     return Array.from(byId.values());
   }, [localTeddyFriends, serverReferrals]);
 
-  const cleanBotSlug = (botOwnerConfig?.botUsername || '@JustRatsBot').replace(/^@/, '');
-  const inviteLink = `https://t.me/${cleanBotSlug}?start=ref_${telegramId || 918273645}`;
+  const cleanBotSlug = (botOwnerConfig?.botUsername || '@RatsRaceBot').replace(/^@/, '');
+  const inviteLink = telegramId
+    ? `https://t.me/${cleanBotSlug}?start=ref_${telegramId}`
+    : `https://t.me/${cleanBotSlug}`;
   const referralStarsBonus = Math.round((referredFriendsStarsSpentTotal || 0) * 0.05);
 
   const displayedTotalFriends = friendsList.length;
@@ -286,6 +301,7 @@ export const FriendsSyndicatesPage: React.FC = () => {
     useGameStore.setState((s) => ({
       balanceCheese: s.balanceCheese + bonusAmount,
       lifetimeMinedCheese: s.lifetimeMinedCheese + bonusAmount,
+      unclaimedReferralCheese: Math.max(0, (s.unclaimedReferralCheese || 0) - bonusAmount),
     }));
 
     setServerReferrals((prev) =>
@@ -304,7 +320,7 @@ export const FriendsSyndicatesPage: React.FC = () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        telegramId: telegramId || 918273645,
+        telegramId: telegramId || 0,
         friendId,
       }),
     }).catch(() => {});
@@ -793,7 +809,7 @@ export const FriendsSyndicatesPage: React.FC = () => {
                 type="button"
                 data-testid="telegram-native-share-invite-btn"
                 onClick={() => {
-                  const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(inviteLink)}&text=${encodeURIComponent('JustRats 🐭🚀')}`;
+                  const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(inviteLink)}&text=${encodeURIComponent('RatsRace 🐭🏁🚀')}`;
                   const tg = getTelegramWebAppClient();
                   if (tg?.openTelegramLink) {
                     tg.openTelegramLink(shareUrl);
@@ -813,9 +829,10 @@ export const FriendsSyndicatesPage: React.FC = () => {
                 onClick={() => {
                   const state = useGameStore.getState();
                   shareEmpireToTelegramStory({
-                    telegramId: state.telegramId || 918273645,
+                    telegramId: state.telegramId || 0,
                     characterLevel: state.characterLevel || 1,
                     profitPerHour: state.profitPerHour || 0,
+                    botUsername: state.botOwnerConfig?.botUsername || '@RatsRaceBot',
                     lang,
                   });
                   setShowInviteSheet(false);

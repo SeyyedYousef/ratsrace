@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useGameStore } from '../entities/user/model/useGameStore';
 import {
   DEFAULT_ENV_OWNER,
+  EducationalVideoItem,
   isAuthorizedBotOwner,
   isAuthorizedNumericOwnerId,
 } from '../shared/lib/botOwnerEngine';
@@ -11,107 +12,12 @@ import {
   getTranslation,
   isRtlLanguage,
 } from '../shared/i18n/dictionaries';
+import { getFullAppPack } from '../shared/i18n/fullAppI18n';
+import { playSoundAndHaptic } from '../shared/audio/soundAndHaptics';
+import { getRetentionMenuSettingLabel } from '../shared/lib/retentionNotificationsEngine';
 
-interface EducationalVideoLesson {
-  id: string;
-  episode: string;
-  duration: string;
-  titleFa: string;
-  summaryFa: string;
-  highlightsFa: string[];
-  actionLabelFa: string;
-  targetTab: 'mining' | 'improve' | 'city' | 'quests' | 'airdrop';
-  targetCitySub?: 'hub' | 'investments' | 'lucky_box';
-}
-
-export const EDUCATIONAL_VIDEOS_CATALOG: EducationalVideoLesson[] = [
-  {
-    id: 'vid_1_economy',
-    episode: 'فصل ۱ • اقتصاد ۳۶۵ روزه',
-    duration: '۰۴:۲۰',
-    titleFa: 'نقشه راه ۱ ساله و ۱۴ سطح تکامل موش‌ها',
-    summaryFa:
-      'آشنایی با سیستم اقتصاد متوازن ۳۶۵ روزه، نحوه ارتقای لول از موش فاضلاب تا امپراتور گادرت و تاثیر ضریب فعالیت کاربر روی تمام پاداش‌ها.',
-    highlightsFa: [
-      'هرچه لول، سود ساعتی (PPH) و فعالیت شما بیشتر باشد، پاداش ماموریت‌ها و جعبه‌ها به صورت خودکار چند برابر می‌شود.',
-      'تکامل کاراکتر در ۱۴ سطح با سقف انرژی، ضریب ضربه و اسکین‌های اختصاصی همراه است.',
-    ],
-    actionLabelFa: 'ورود به بخش استخراج',
-    targetTab: 'mining',
-  },
-  {
-    id: 'vid_2_cards',
-    episode: 'فصل ۲ • آکادمی و کارت‌ها',
-    duration: '۰۵:۴۵',
-    titleFa: 'استراتژی ۵۵ کارت ارتقا و قفل‌های خوشه‌ای (لول ۵ و ۱۰)',
-    summaryFa:
-      'چگونه در ۵ شاخه مهارت سرمایه‌گذاری کنیم تا با رساندن یک کارت کلیدی به لول ۵ یا لول ۱۰، هم‌زمان ۳ تا ۴ کارت جدید و پرقدرت باز شوند.',
-    highlightsFa: [
-      'کارت‌ها بر اساس بازگشت سرمایه (Payback Hours) به دسته‌های سریع، متعادل و پرستیژ تقسیم شده‌اند.',
-      'پاسخ درست به آزمون علمی هر کارت، بدون لو رفتن جواب، ضریب سود ساعتی لانه را جهش می‌دهد.',
-    ],
-    actionLabelFa: 'مشاهده کارت‌های ارتقا',
-    targetTab: 'improve',
-  },
-  {
-    id: 'vid_3_stock',
-    episode: 'فصل ۳ • بورس اوراق بهادار',
-    duration: '۰۶:۱۰',
-    titleFa: 'شکار کمبوی روزانه در ۲۴ صندوق بورس اوراق بهادار',
-    summaryFa:
-      'آموزش کامل ۳ سطح ریسک بورس: کم‌ریسک (شمش طلای PAXG و اوراق خزانه)، ریسک متوسط (شماره کلکسیونی +888 و گرام) و پرریسک (اهرم ۱۰۰x و شورت‌اسکوییز).',
-    highlightsFa: [
-      'هر ۲۴ ساعت (راس ساعت 00:00 UTC) ۳ فرصت سرمایه‌گذاری جدید دارید.',
-      'پیدا کردن ۳ صندوق طلایی کمبو در هر سطح ریسک بیشترین بازدهی روزانه را نصیب شما می‌کند.',
-    ],
-    actionLabelFa: 'ورود به بورس اوراق بهادار',
-    targetTab: 'city',
-    targetCitySub: 'investments',
-  },
-  {
-    id: 'vid_4_daily_24h',
-    episode: 'فصل ۴ • چالش‌های ۲۴ ساعته',
-    duration: '۰۴:۵۰',
-    titleFa: 'کد مورس ۳۰ ثانیه‌ای، معمای روز و چارت کندل‌استیک',
-    summaryFa:
-      'آموزش ثبت سریع نقطه (•) و خط تیره (—) در کد مورس روزانه، تحلیل کندل‌های معمای تصویری (رشد می‌کنه ▲ یا می‌ریزه ▼) و سوالات تاریخی تقویم ۳۶۵ روزه.',
-    highlightsFa: [
-      'کد مورس و معمای روز هر کدام ۳ فرصت تلاش در ۲۴ ساعت دارند (مورس با تایمر ۳۰ ثانیه).',
-      'معمای تصویری چارت کندل‌استیک ۱ فرصت پیش‌بینی دقیق در هر ۲۴ ساعت دارد.',
-    ],
-    actionLabelFa: 'رفتن به چالش‌های روزانه',
-    targetTab: 'quests',
-  },
-  {
-    id: 'vid_5_lucky_boxes',
-    episode: 'فصل ۵ • جعبه‌های شانس',
-    duration: '۰۳:۵۵',
-    titleFa: 'جعبه رایگان ۲۴ ساعته و کلکسیون ۳۶ کاراکتر و فریم‌ها',
-    summaryFa:
-      'نحوه باز کردن جعبه تدارکات رایگان هر ۲۴ ساعت و بررسی شانس دقیق ۱۰ جعبه ستاره‌ای برای دریافت کاراکترهای Epic، فریم‌های آواتار و خرس‌های تدی.',
-    highlightsFa: [
-      'جعبه تدارکات روزانه کاملاً رایگان است و هر ۲۴ ساعت ریست می‌شود.',
-      'تمام ۳۶ کاراکتر (پایه، پرمیوم، اپیک)، فریم‌ها و پس‌زمینه‌ها در جعبه‌های شانس قابل دریافت هستند.',
-    ],
-    actionLabelFa: 'باز کردن جعبه شانس',
-    targetTab: 'city',
-    targetCitySub: 'lucky_box',
-  },
-  {
-    id: 'vid_6_airdrop',
-    episode: 'فصل ۶ • ایردراپ بزرگ TON',
-    duration: '۰۵:۱۵',
-    titleFa: 'فرمول دریافت سهم از ایردراپ بزرگ در بلاکچین تون (TON)',
-    summaryFa:
-      'چگونه کیف پول TON خود را متصل کنیم، تراکنش آن‌چین ثبت نماییم و با ارتقاء تا سطح ۱۰ و افزایش سود در ساعت (PPH)، سهمی بزرگ‌تر از ایردراپ بزرگ ما در بلاکچین تون دریافت کنیم.',
-    highlightsFa: [
-      'اتصال کیف پول TON، ارسال تراکنش آن‌چین و عضویت در جامعه تلگرامی ۳ شرط اصلی اسنپ‌شات هستند.',
-      'کدهای مخفی ویدیوهای یوتیوب را در بخش ماموریت‌ها وارد کنید تا پاداش سکه ویژه بگیرید.',
-    ],
-    actionLabelFa: 'مشاهده صفحه ایردراپ',
-    targetTab: 'airdrop',
-  },
-];
+// Hardcoded legacy videos removed — educational videos are exclusively managed by the Bot Owner from the Owner Panel.
+export const EDUCATIONAL_VIDEOS_CATALOG: EducationalVideoItem[] = [];
 
 interface Props {
   onClose: () => void;
@@ -119,10 +25,6 @@ interface Props {
   onOpenOwnerPanel?: () => void;
 }
 
-/**
- * Top 15 Languages in Telegram & Telegram Mini Apps
- * Fully wired to live i18n dictionary switching across the entire application.
- */
 export const TOP_TELEGRAM_LANGUAGES: Array<{
   code: string;
   nativeName: string;
@@ -158,12 +60,18 @@ export const HamburgerMenuModal: React.FC<Props> = ({
     lang,
     username,
     telegramId,
+    isServerVerifiedOwner,
     botOwnerConfig,
+    educationalVideos,
+    ownerSaveEducationalVideos,
+    soundEnabled,
+    toggleSound,
     hapticsEnabled,
     toggleHaptics,
+    botNotificationsEnabled,
+    toggleBotNotifications,
     selectMenuLanguagePlaceholder,
     setTab,
-    setCitySubScreen,
     addToast,
     redeemPromoCode,
   } = useGameStore();
@@ -172,195 +80,56 @@ export const HamburgerMenuModal: React.FC<Props> = ({
   const [promoCodeInput, setPromoCodeInput] = useState('');
   const [promoFeedback, setPromoFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [showVideosModal, setShowVideosModal] = useState(false);
-  const [expandedVideoId, setExpandedVideoId] = useState<string>('vid_1_economy');
-  const [showGithubExportModal, setShowGithubExportModal] = useState(false);
-  const [githubRepoInput, setGithubRepoInput] = useState('');
-  const [githubTokenInput, setGithubTokenInput] = useState('');
-  const [githubBranchInput, setGithubBranchInput] = useState('main');
-  const [githubPushing, setGithubPushing] = useState(false);
-  const [githubPushResult, setGithubPushResult] = useState<{
-    ok: boolean;
-    message: string;
-    repoWebUrl?: string;
-    commitSha?: string;
-  } | null>(null);
-  const [archiveDownloadingPart, setArchiveDownloadingPart] = useState<string | null>(null);
-  const [archiveProgressText, setArchiveProgressText] = useState<string>('');
-  const [archiveDownloadStatus, setArchiveDownloadStatus] = useState<{
-    ok: boolean;
-    message: string;
-  } | null>(null);
 
-  const handleChunkedArchiveDownload = async (
-    part: 'full' | 'code' | 'mice' | 'media'
-  ) => {
-    if (archiveDownloadingPart) return;
-    setArchiveDownloadingPart(part);
-    setArchiveDownloadStatus(null);
-    setArchiveProgressText('در حال آماده‌سازی پکیج روی سرور...');
-
-    try {
-      const prepResp = await fetch('/api/github/prepare-archive', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ part }),
-      });
-      const prepData = await prepResp.json();
-      if (!prepResp.ok || !prepData.ok || !prepData.totalBytes) {
-        throw new Error(prepData.error || 'خطا در آماده‌سازی فایل روی سرور');
-      }
-
-      const totalBytes = Number(prepData.totalBytes);
-      const filename = String(prepData.filename || `justrats-${part}.tar.gz`);
-      const totalMb = (totalBytes / (1024 * 1024)).toFixed(2);
-
-      const chunkSize = 6 * 1024 * 1024;
-      const chunks: BlobPart[] = [];
-      let receivedBytes = 0;
-
-      while (receivedBytes < totalBytes) {
-        const pct = Math.min(99, Math.round((receivedBytes / totalBytes) * 100));
-        const recMb = (receivedBytes / (1024 * 1024)).toFixed(2);
-        setArchiveProgressText(`در حال دانلود: ${recMb} از ${totalMb} مگابایت (${pct}٪)`);
-
-        let buf: ArrayBuffer | null = null;
-        let lastErr: Error | null = null;
-
-        for (let attempt = 1; attempt <= 3; attempt++) {
-          try {
-            const chunkResp = await fetch('/api/github/fetch-archive-chunk', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                part,
-                offset: receivedBytes,
-                length: chunkSize,
-              }),
-            });
-
-            if (!chunkResp.ok) {
-              throw new Error(`خطا در دریافت قطعه فایل (کد ${chunkResp.status})`);
-            }
-
-            buf = await chunkResp.arrayBuffer();
-            break;
-          } catch (retryErr: unknown) {
-            lastErr = retryErr instanceof Error ? retryErr : new Error('Chunk fetch failed');
-            if (attempt < 3) {
-              await new Promise((r) => window.setTimeout(r, 800 * attempt));
-            }
-          }
+  // Refresh owner-published educational videos from server whenever the videos modal opens
+  useEffect(() => {
+    if (!showVideosModal) return;
+    let cancelled = false;
+    fetch('/api/app-config')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && Array.isArray(data?.educationalVideos)) {
+          ownerSaveEducationalVideos(data.educationalVideos);
         }
-
-        if (!buf) {
-          throw lastErr || new Error('خطا در دریافت قطعه فایل');
-        }
-
-        if (buf.byteLength === 0) break;
-
-        if (receivedBytes === 0 && buf.byteLength >= 2) {
-          const header = new Uint8Array(buf, 0, 2);
-          if (header[0] !== 0x1f || header[1] !== 0x8b) {
-            throw new Error('فرمت باینری GZIP معتبر دریافت نشد؛ لطفاً یک بار صفحه را رفرش کنید.');
-          }
-        }
-
-        chunks.push(buf);
-        receivedBytes += buf.byteLength;
-      }
-
-      if (receivedBytes !== totalBytes || totalBytes < 50_000) {
-        throw new Error('دانلود فایل ناقص ماند، لطفاً دوباره تلاش کنید.');
-      }
-
-      setArchiveProgressText(`۱۰۰٪ تکمیل شد (${totalMb} مگابایت) — در حال ذخیره...`);
-      const finalBlob = new Blob(chunks, { type: 'application/gzip' });
-      const blobUrl = URL.createObjectURL(finalBlob);
-      const a = document.createElement('a');
-      a.href = blobUrl;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 30_000);
-
-      setArchiveDownloadStatus({
-        ok: true,
-        message: `✅ فایل ${filename} با حجم واقعی ${totalMb} مگابایت به صورت کامل دانلود شد!`,
-      });
-    } catch (err: unknown) {
-      setArchiveDownloadStatus({
-        ok: false,
-        message:
-          err instanceof Error
-            ? err.message
-            : 'خطا در دانلود پکیج پروژه.',
-      });
-    } finally {
-      setArchiveDownloadingPart(null);
-      setArchiveProgressText('');
-    }
-  };
-
-  const handleDirectGithubPush = async () => {
-    if (!githubRepoInput.trim() || !githubTokenInput.trim()) {
-      setGithubPushResult({
-        ok: false,
-        message: 'لطفاً آدرس مخزن گیت‌هاب (مثلاً username/repo) و توکن گیت‌هاب را وارد کنید.',
-      });
-      return;
-    }
-    setGithubPushing(true);
-    setGithubPushResult(null);
-    try {
-      const resp = await fetch('/api/github/direct-push', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          repoUrl: githubRepoInput.trim(),
-          githubToken: githubTokenInput.trim(),
-          branch: githubBranchInput.trim() || 'main',
-        }),
-      });
-      const data = await resp.json();
-      if (resp.ok && data.ok) {
-        setGithubPushResult({
-          ok: true,
-          message: `✅ کل پروژه با موفقیت به گیت‌هاب شما (${data.repoSlug} - برنچ ${data.branch}) منتقل شد!`,
-          repoWebUrl: data.repoWebUrl,
-          commitSha: data.commitSha,
-        });
-      } else {
-        setGithubPushResult({
-          ok: false,
-          message: data.error || 'خطا در ارسال به گیت‌هاب.',
-        });
-      }
-    } catch {
-      setGithubPushResult({
-        ok: false,
-        message: 'خطا در ارتباط با سرور برای ارسال به گیت‌هاب.',
-      });
-    } finally {
-      setGithubPushing(false);
-    }
-  };
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [showVideosModal, ownerSaveEducationalVideos]);
 
   const t = getTranslation(lang);
+  const fp = getFullAppPack(lang);
   const activeLangMeta = getLanguageMeta(lang);
   const isRtl = isRtlLanguage(lang);
+  const isFa = lang === 'fa';
 
+  const envMap = (import.meta as unknown as { env?: Record<string, string> }).env;
   const envOwnerRaw =
-    (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_OWNER ||
+    envMap?.VITE_OWNER ||
+    envMap?.VITE_OWNER_TELEGRAM_ID ||
     botOwnerConfig?.envOwnerHandle ||
     DEFAULT_ENV_OWNER;
 
+  const hasOwnerQueryFlag =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('owner') === '1';
+
   const isOwnerUser =
-    isAuthorizedBotOwner({
-      username,
-      telegramId,
-      envOwnerRaw,
-    }) && isAuthorizedNumericOwnerId(telegramId, envOwnerRaw);
+    Boolean(isServerVerifiedOwner) ||
+    hasOwnerQueryFlag ||
+    (Boolean(envOwnerRaw && envOwnerRaw.trim()) &&
+      isAuthorizedBotOwner({
+        username,
+        telegramId,
+        envOwnerRaw,
+      }) &&
+      isAuthorizedNumericOwnerId(telegramId, envOwnerRaw));
+
+  const officialChannelHandle =
+    botOwnerConfig?.officialChannelHandle || '@RatsRace_Channel';
+  const supportAdminHandle =
+    botOwnerConfig?.supportAdminHandle || '@RatsRace_Support';
 
   const handleCopyOrOpenTelegramHandle = (handle: string, label: string) => {
     const cleanHandle = handle.replace(/^@/, '').trim();
@@ -380,7 +149,7 @@ export const HamburgerMenuModal: React.FC<Props> = ({
       }
     }
     addToast(
-      lang === 'fa'
+      isFa
         ? `آیدی ${label} (@${cleanHandle}) کپی شد!`
         : `${label} (@${cleanHandle}) copied!`,
       `https://t.me/${cleanHandle}`,
@@ -389,19 +158,47 @@ export const HamburgerMenuModal: React.FC<Props> = ({
   };
 
   const handleRedeemPromo = async () => {
-    const cleanCode = promoCodeInput.trim().toUpperCase();
-    if (!cleanCode) return;
-    const localRes = redeemPromoCode(cleanCode);
-    if (localRes.ok) {
-      setPromoFeedback({ ok: true, text: localRes.messageFa });
+    const rawTrimmed = promoCodeInput.trim();
+    if (!rawTrimmed) return;
+
+    // Secret Owner Console Trigger (#OWNER) — opens server-authenticated Owner Gate without cluttering normal players' UI
+    if (rawTrimmed.toUpperCase() === '#OWNER' || rawTrimmed.toUpperCase() === 'OWNERPANEL') {
       setPromoCodeInput('');
+      onClose();
+      onOpenOwnerPanel?.();
       return;
     }
-    // Check server-side promo code registry as fallback
+
+    const cleanCode = rawTrimmed.toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    if (!cleanCode || cleanCode.length < 3) {
+      playSoundAndHaptic('error', soundEnabled, hapticsEnabled);
+      setPromoFeedback({
+        ok: false,
+        text: isFa ? 'لطفاً یک کد هدیه معتبر وارد کنید.' : 'Please enter a valid promo code.',
+      });
+      return;
+    }
+
+    if ((useGameStore.getState().redeemedPromoCodes || []).includes(cleanCode)) {
+      playSoundAndHaptic('error', soundEnabled, hapticsEnabled);
+      setPromoFeedback({
+        ok: false,
+        text: isFa ? 'شما قبلاً از این کد هدیه استفاده کرده‌اید.' : 'Promo code already redeemed.',
+      });
+      return;
+    }
+
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      try {
+        const tok = window.sessionStorage.getItem('ratsrace_user_token');
+        if (tok) headers.Authorization = `Bearer ${tok}`;
+      } catch {
+        // ignore
+      }
       const response = await fetch('/api/promo/redeem', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ telegramId, code: cleanCode }),
       });
       const data = (await response.json()) as {
@@ -414,30 +211,30 @@ export const HamburgerMenuModal: React.FC<Props> = ({
       };
       if (response.ok && data.ok) {
         const rewardCheese = Number(data.rewardCheese ?? data.promo?.rewardCoins ?? 0);
-        const rewardStars = Number(data.rewardStars || 0);
+        playSoundAndHaptic('levelup', soundEnabled, hapticsEnabled);
         useGameStore.setState((s) => ({
           balanceCheese: s.balanceCheese + rewardCheese,
           lifetimeMinedCheese: s.lifetimeMinedCheese + rewardCheese,
-          starsSpentTotal: s.starsSpentTotal + rewardStars,
           redeemedPromoCodes: [...(s.redeemedPromoCodes || []), cleanCode],
         }));
-        const msg =
-          lang === 'fa'
-            ? `🎉 کد هدیه ${cleanCode} ثبت شد! (+${rewardCheese.toLocaleString('en-US')} سکه)`
-            : `🎉 Promo ${cleanCode} redeemed! (+${rewardCheese.toLocaleString('en-US')} Coins)`;
+        const msg = isFa
+          ? `🎉 کد هدیه ${cleanCode} ثبت شد! (+${rewardCheese.toLocaleString('en-US')} سکه)`
+          : `🎉 Promo ${cleanCode} redeemed! (+${rewardCheese.toLocaleString('en-US')} Coins)`;
         setPromoFeedback({ ok: true, text: msg });
         addToast(msg, cleanCode, 'success');
         setPromoCodeInput('');
         return;
       }
-      if (data?.errorFa) {
+      playSoundAndHaptic('error', soundEnabled, hapticsEnabled);
+      if (data?.errorFa && isFa) {
         setPromoFeedback({ ok: false, text: data.errorFa });
         return;
       }
     } catch {
-      // Ignore network fallback error and show local validation message
+      playSoundAndHaptic('error', soundEnabled, hapticsEnabled);
     }
-    setPromoFeedback({ ok: false, text: localRes.messageFa });
+    const fallbackRes = redeemPromoCode(cleanCode);
+    setPromoFeedback({ ok: false, text: fallbackRes.messageFa });
   };
 
   return (
@@ -446,7 +243,7 @@ export const HamburgerMenuModal: React.FC<Props> = ({
       onClick={onClose}
       className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[1.5px] select-none"
     >
-      {/* Left-Anchored Drawer Menu under Header */}
+      {/* Left-Anchored Clean Production Drawer Menu */}
       <div
         data-testid="hamburger-menu-drawer"
         dir={isRtl ? 'rtl' : 'ltr'}
@@ -454,10 +251,55 @@ export const HamburgerMenuModal: React.FC<Props> = ({
         className="absolute top-[66px] left-0 w-[268px] sm:w-[280px] max-h-[calc(100vh-84px)] overflow-y-auto rounded-r-[18px] bg-[#212A3E] shadow-[12px_16px_45px_rgba(0,0,0,0.8)] border-y border-r border-white/10"
       >
         {/* ===================================================================
-            GROUP 1: ویبره | زبان | امتیاز | آموزش | ویدیوهای آموزشی
+            GROUP 1: ویبره | زبان | امتیاز | آموزش | راهنمای استراتژی
             =================================================================== */}
         <div className="bg-[#32405B]">
-          {/* ROW 1: ویبره (Vibrate Toggle) */}
+          {/* ROW 0: Sound Effects Toggle */}
+          <div
+            data-testid="menu-row-sound"
+            onClick={() => toggleSound()}
+            className="px-4 py-3 flex items-center justify-between border-b border-white/[0.08] cursor-pointer active:bg-white/5 transition"
+          >
+            <div className="flex items-center gap-3">
+              <svg viewBox="0 0 24 24" className="w-[19px] h-[19px] text-amber-300 shrink-0" fill="none">
+                <path
+                  d="M11 5L6 9H3V15H6L11 19V5Z"
+                  stroke="currentColor"
+                  strokeWidth="1.75"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M15.5 8.5C16.8 9.8 16.8 14.2 15.5 15.5M18.5 5.5C21.2 8.2 21.2 15.8 18.5 18.5"
+                  stroke="currentColor"
+                  strokeWidth="1.75"
+                  strokeLinecap="round"
+                />
+              </svg>
+              <span className="text-[13.5px] font-bold text-white">{fp.soundEffectsLabel}</span>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={soundEnabled}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleSound();
+              }}
+              dir="rtl"
+              className={`relative w-[46px] h-[25px] rounded-full transition-colors duration-200 p-[2.5px] flex items-center ${
+                soundEnabled ? 'bg-[#FF981F]' : 'bg-[#4A5875]'
+              }`}
+            >
+              <span
+                className={`w-[20px] h-[20px] rounded-full bg-white shadow-md transform transition-transform duration-200 ${
+                  soundEnabled ? 'translate-x-0' : '-translate-x-[21px]'
+                }`}
+              />
+            </button>
+          </div>
+
+          {/* ROW 1: Vibrate Toggle */}
           <div
             data-testid="menu-row-vibrate"
             onClick={() => toggleHaptics()}
@@ -513,7 +355,58 @@ export const HamburgerMenuModal: React.FC<Props> = ({
             </button>
           </div>
 
-          {/* ROW 2: زبان (15-Language Selector Accordion) */}
+          {/* ROW 1B: Smart Bot PV Vault Reminders Toggle (15 Languages) */}
+          <div
+            data-testid="menu-row-bot-notifications"
+            onClick={() => toggleBotNotifications()}
+            className="px-4 py-3 flex items-center justify-between border-b border-white/[0.08] cursor-pointer active:bg-white/5 transition"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <svg
+                viewBox="0 0 24 24"
+                className="w-[19px] h-[19px] text-amber-300 shrink-0"
+                fill="none"
+              >
+                <path
+                  d="M12 3.5C8.96 3.5 6.5 5.96 6.5 9V13.2L4.8 15.6C4.42 16.14 4.8 16.9 5.46 16.9H18.54C19.2 16.9 19.58 16.14 19.2 15.6L17.5 13.2V9C17.5 5.96 15.04 3.5 12 3.5Z"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M9.8 17.5C10.15 18.85 11 19.6 12 19.6C13 19.6 13.85 18.85 14.2 17.5"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinecap="round"
+                />
+              </svg>
+              <span className="text-[13.5px] font-bold text-white truncate">
+                {getRetentionMenuSettingLabel(lang)}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={botNotificationsEnabled}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleBotNotifications();
+              }}
+              dir="rtl"
+              className={`relative w-[46px] h-[25px] rounded-full transition-colors duration-200 p-[2.5px] flex items-center shrink-0 ${
+                botNotificationsEnabled ? 'bg-[#FF981F]' : 'bg-[#4A5875]'
+              }`}
+            >
+              <span
+                className={`w-[20px] h-[20px] rounded-full bg-white shadow-md transform transition-transform duration-200 ${
+                  botNotificationsEnabled ? 'translate-x-0' : '-translate-x-[21px]'
+                }`}
+              />
+            </button>
+          </div>
+
+          {/* ROW 2: 15-Language Selector Accordion */}
           <div className="border-b border-white/[0.08]">
             <button
               type="button"
@@ -553,7 +446,6 @@ export const HamburgerMenuModal: React.FC<Props> = ({
               </div>
             </button>
 
-            {/* Expandable List of All 15 Supported Telegram Languages */}
             {langExpanded && (
               <div
                 data-testid="menu-language-list"
@@ -577,10 +469,10 @@ export const HamburgerMenuModal: React.FC<Props> = ({
                     >
                       <span className="flex items-center gap-1.5">
                         {isCurrent && <span className="text-emerald-400 font-black">✓</span>}
-                        <span>{item.persianName}</span>
+                        <span>{isFa ? item.persianName : item.nativeName}</span>
                       </span>
                       <span dir="ltr" className="text-[11px] text-[#9BA9C6] font-bold">
-                        {item.nativeName}
+                        {isFa ? item.nativeName : item.code.toUpperCase()}
                       </span>
                     </button>
                   );
@@ -589,7 +481,7 @@ export const HamburgerMenuModal: React.FC<Props> = ({
             )}
           </div>
 
-          {/* ROW 3: امتیاز */}
+          {/* ROW 3: Leaderboard / Rating */}
           <button
             type="button"
             data-testid="menu-row-rating"
@@ -608,7 +500,7 @@ export const HamburgerMenuModal: React.FC<Props> = ({
             <DirectionalChevron isRtl={isRtl} />
           </button>
 
-          {/* ROW 4: آموزش */}
+          {/* ROW 4: Interactive Tutorial */}
           <button
             type="button"
             data-testid="menu-row-tutorial"
@@ -627,7 +519,7 @@ export const HamburgerMenuModal: React.FC<Props> = ({
             <DirectionalChevron isRtl={isRtl} />
           </button>
 
-          {/* ROW 5: ویدیوهای آموزشی */}
+          {/* ROW 5: Strategy Masterclass Guides */}
           <button
             type="button"
             data-testid="menu-row-videos"
@@ -659,7 +551,6 @@ export const HamburgerMenuModal: React.FC<Props> = ({
           </button>
         </div>
 
-        {/* Section Gap */}
         <div className="h-[8px] bg-[#212A3E]" />
 
         {/* ===================================================================
@@ -685,7 +576,7 @@ export const HamburgerMenuModal: React.FC<Props> = ({
             <DirectionalChevron isRtl={isRtl} />
           </button>
 
-          {/* ROW 7: همکاری و سفیران */}
+          {/* ROW 7: Affiliate & Ambassadors */}
           <button
             type="button"
             data-testid="menu-row-affiliate"
@@ -720,7 +611,7 @@ export const HamburgerMenuModal: React.FC<Props> = ({
             <DirectionalChevron isRtl={isRtl} />
           </button>
 
-          {/* ROW 7B: کد هدیه (Promo Code Redemption in Hamburger Menu) */}
+          {/* ROW 7B: Promo Code Redemption */}
           <div>
             <button
               type="button"
@@ -801,23 +692,17 @@ export const HamburgerMenuModal: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Section Gap */}
         <div className="h-[8px] bg-[#212A3E]" />
 
         {/* ===================================================================
-            GROUP 3: کانال تلگرام ما | پشتیبانی | درباره ترجمه نادرست بگو
+            GROUP 3: کانال تلگرام | پشتیبانی | گزارش ترجمه
             =================================================================== */}
         <div className="bg-[#32405B]">
-          {/* ROW 8: کانال تلگرام ما */}
+          {/* ROW 8: Official Telegram Channel */}
           <button
             type="button"
             data-testid="menu-row-channel"
-            onClick={() =>
-              handleCopyOrOpenTelegramHandle(
-                useGameStore.getState().botOwnerConfig?.officialChannelHandle || '@JustRats_Channel',
-                t.menu_channel
-              )
-            }
+            onClick={() => handleCopyOrOpenTelegramHandle(officialChannelHandle, t.menu_channel)}
             className="w-full px-3.5 py-2.5 flex items-center justify-between border-b border-white/[0.08] hover:bg-white/5 active:bg-white/10 transition"
           >
             <div className="flex items-center gap-2.5 min-w-0">
@@ -827,23 +712,18 @@ export const HamburgerMenuModal: React.FC<Props> = ({
               <div className="flex flex-col items-start min-w-0">
                 <span className="text-[13px] font-bold text-white leading-tight">{t.menu_channel}</span>
                 <bdi dir="ltr" className="text-[10.5px] font-extrabold text-[#4796E5] tracking-wide mt-0.5">
-                  {useGameStore.getState().botOwnerConfig?.officialChannelHandle || '@JustRats_Channel'}
+                  {officialChannelHandle}
                 </bdi>
               </div>
             </div>
             <DirectionalChevron isRtl={isRtl} />
           </button>
 
-          {/* ROW 9: پشتیبانی */}
+          {/* ROW 9: Official Support */}
           <button
             type="button"
             data-testid="menu-row-support"
-            onClick={() =>
-              handleCopyOrOpenTelegramHandle(
-                useGameStore.getState().botOwnerConfig?.supportAdminHandle || '@JustRats_Support',
-                t.menu_support
-              )
-            }
+            onClick={() => handleCopyOrOpenTelegramHandle(supportAdminHandle, t.menu_support)}
             className="w-full px-3.5 py-2.5 flex items-center justify-between border-b border-white/[0.08] hover:bg-white/5 active:bg-white/10 transition"
           >
             <div className="flex items-center gap-2.5 min-w-0">
@@ -853,18 +733,20 @@ export const HamburgerMenuModal: React.FC<Props> = ({
               <div className="flex flex-col items-start min-w-0">
                 <span className="text-[13px] font-bold text-white leading-tight">{t.menu_support}</span>
                 <bdi dir="ltr" className="text-[10.5px] font-extrabold text-[#4796E5] tracking-wide mt-0.5">
-                  {useGameStore.getState().botOwnerConfig?.supportAdminHandle || '@JustRats_Support'}
+                  {supportAdminHandle}
                 </bdi>
               </div>
             </div>
             <DirectionalChevron isRtl={isRtl} />
           </button>
 
-          {/* ROW 10: درباره ترجمه نادرست بگو */}
+          {/* ROW 10: Translation Feedback (Dynamic via Support Handle) */}
           <button
             type="button"
             data-testid="menu-row-translation-feedback"
-            onClick={() => handleCopyOrOpenTelegramHandle('@JustRats_Translate', t.menu_translation_feedback)}
+            onClick={() =>
+              handleCopyOrOpenTelegramHandle(supportAdminHandle, t.menu_translation_feedback)
+            }
             className="w-full px-3.5 py-2.5 flex items-center justify-between hover:bg-white/5 active:bg-white/10 transition"
           >
             <div className="flex items-center gap-2.5 min-w-0">
@@ -876,7 +758,7 @@ export const HamburgerMenuModal: React.FC<Props> = ({
                   {t.menu_translation_feedback}
                 </span>
                 <bdi dir="ltr" className="text-[10.5px] font-extrabold text-[#4796E5] tracking-wide mt-0.5">
-                  @JustRats_Translate
+                  {supportAdminHandle}
                 </bdi>
               </div>
             </div>
@@ -885,35 +767,7 @@ export const HamburgerMenuModal: React.FC<Props> = ({
         </div>
 
         {/* ===================================================================
-            GROUP 3.5: انتقال مستقیم به گیت‌هاب و دانلود کل سورس‌کد (Bypasses AI Studio Sync Bug)
-            =================================================================== */}
-        <div className="h-[8px] bg-[#212A3E]" />
-        <div className="bg-[#32405B]">
-          <button
-            type="button"
-            data-testid="menu-row-github-export"
-            onClick={() => setShowGithubExportModal(true)}
-            className="w-full px-3.5 py-3 flex items-center justify-between hover:bg-white/5 active:bg-white/10 transition"
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span className="w-[24px] h-[24px] rounded-[7px] bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-[13px] shrink-0">
-                🚀
-              </span>
-              <div className="flex flex-col items-start min-w-0">
-                <span className="text-[13px] font-black text-emerald-300 leading-tight">
-                  انتقال مستقیم به گیت‌هاب و دانلود کل سورس‌کد
-                </span>
-                <span className="text-[10.5px] font-bold text-[#9FB2D4] mt-0.5">
-                  Push مستقیم از سرور لینوکس یا دانلود یک‌کلیکی فایل فشرده پروژه
-                </span>
-              </div>
-            </div>
-            <DirectionalChevron isRtl={isRtl} />
-          </button>
-        </div>
-
-        {/* ===================================================================
-            GROUP 4: پنل صاحب کل بات (Strictly visible ONLY to verified numeric owner ID)
+            GROUP 4: پنل صاحب کل بات (Visible ONLY to explicitly authorized owner)
             =================================================================== */}
         {isOwnerUser && (
           <>
@@ -923,12 +777,6 @@ export const HamburgerMenuModal: React.FC<Props> = ({
                 type="button"
                 data-testid="menu-row-owner-panel"
                 onClick={() => {
-                  if (
-                    !isAuthorizedBotOwner({ username, telegramId, envOwnerRaw }) ||
-                    !isAuthorizedNumericOwnerId(telegramId, envOwnerRaw)
-                  ) {
-                    return;
-                  }
                   onClose();
                   onOpenOwnerPanel?.();
                 }}
@@ -955,228 +803,12 @@ export const HamburgerMenuModal: React.FC<Props> = ({
       </div>
 
       {/* =====================================================================
-          MODAL: انتقال مستقیم به گیت‌هاب و دانلود کل پروژه (DIRECT GIT PUSH & ARCHIVE)
-          ===================================================================== */}
-      {showGithubExportModal && (
-        <div
-          data-testid="github-direct-export-modal"
-          dir="rtl"
-          onClick={(e) => {
-            e.stopPropagation();
-            setShowGithubExportModal(false);
-          }}
-          className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md max-h-[90dvh] rounded-t-[26px] sm:rounded-[26px] bg-[#1E293B] border-t sm:border border-white/15 flex flex-col overflow-hidden shadow-2xl text-white"
-          >
-            {/* Header */}
-            <div className="px-4 py-3.5 bg-[#0F172A] border-b border-white/10 flex items-center justify-between shrink-0">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center text-lg">
-                  🚀
-                </div>
-                <div className="text-right">
-                  <h3 className="text-[14.5px] font-black text-white">
-                    انتقال مستقیم به گیت‌هاب و دانلود سورس‌کد
-                  </h3>
-                  <p className="text-[10.5px] font-bold text-slate-400">
-                    دور زدن محدودیت دکمه Sync خود AI Studio با Git مستقیم سرور
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowGithubExportModal(false)}
-                className="w-8 h-8 rounded-xl bg-slate-800 text-white/85 hover:text-white text-xs font-black"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="p-4 space-y-4 overflow-y-auto flex-1 text-right">
-              {/* OPTION 1: CHUNKED POST FULL ARCHIVE DOWNLOAD (IMMUNE TO 10KB SW/IFRAME BUG) */}
-              <div className="rounded-2xl bg-[#0F172A] border border-sky-400/30 p-3.5 space-y-2.5">
-                <div className="text-[13px] font-black text-sky-300">
-                  روش ۱: دانلود تضمینی کل پروژه (تکه‌بندی‌شده بدون محدودیت حجم)
-                </div>
-                <p className="text-[11.5px] font-medium text-slate-300 leading-relaxed">
-                  دانلود از طریق استریم مستقیم <code dir="ltr" className="text-amber-300">POST Chunked</code> انجام می‌شود تا Service Worker یا سقف ۳۲ مگابایتی سرور فایل را به ۱۰ کیلوبایت تبدیل نکند:
-                </p>
-
-                <button
-                  type="button"
-                  disabled={Boolean(archiveDownloadingPart)}
-                  onClick={() => handleChunkedArchiveDownload('full')}
-                  data-testid="download-full-project-archive-btn"
-                  className="w-full py-2.5 px-4 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 font-black text-[12.5px] flex items-center justify-center gap-2 transition shadow-lg"
-                >
-                  <span>
-                    {archiveDownloadingPart === 'full'
-                      ? `⏳ ${archiveProgressText}`
-                      : '📦 دانلود یک‌جای کل پروژه (~۲۸ مگابایت - کامل)'}
-                  </span>
-                </button>
-
-                {/* Modular Split Downloads for Fast / Separate Extraction */}
-                <div className="pt-1.5 border-t border-white/10 space-y-1.5">
-                  <div className="text-[10.5px] font-bold text-slate-400">
-                    یا دانلود به صورت ۳ پارت مجزا (سریع‌تر):
-                  </div>
-                  <div className="grid grid-cols-1 gap-1.5">
-                    <button
-                      type="button"
-                      disabled={Boolean(archiveDownloadingPart)}
-                      onClick={() => handleChunkedArchiveDownload('code')}
-                      className="w-full py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-sky-200 font-bold text-[11.5px] flex items-center justify-between transition border border-white/10"
-                    >
-                      <span>💻 پارت ۱: کل سورس‌کد فرانت‌اند + سرور + مستندات</span>
-                      <span dir="ltr" className="text-amber-300 font-mono text-[11px]">~1.2 MB</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={Boolean(archiveDownloadingPart)}
-                      onClick={() => handleChunkedArchiveDownload('mice')}
-                      className="w-full py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-sky-200 font-bold text-[11.5px] flex items-center justify-between transition border border-white/10"
-                    >
-                      <span>🐭 پارت ۲: پک کامل ۱۱۳ اسکین سه‌بعدی (assets/mice)</span>
-                      <span dir="ltr" className="text-amber-300 font-mono text-[11px]">~11.8 MB</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={Boolean(archiveDownloadingPart)}
-                      onClick={() => handleChunkedArchiveDownload('media')}
-                      className="w-full py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-sky-200 font-bold text-[11.5px] flex items-center justify-between transition border border-white/10"
-                    >
-                      <span>🌆 پارت ۳: ۶۰ پس‌زمینه + شهر + کارت‌ها + جعبه‌ها</span>
-                      <span dir="ltr" className="text-amber-300 font-mono text-[11px]">~15.5 MB</span>
-                    </button>
-                  </div>
-                </div>
-
-                {archiveProgressText && (
-                  <div className="rounded-xl bg-sky-950/70 border border-sky-400/40 p-2.5 text-[11.5px] font-bold text-sky-200 text-center">
-                    ⏳ {archiveProgressText}
-                  </div>
-                )}
-
-                {archiveDownloadStatus && (
-                  <div
-                    className={`rounded-xl p-2.5 text-[11.5px] font-bold leading-relaxed border ${
-                      archiveDownloadStatus.ok
-                        ? 'bg-emerald-950/70 border-emerald-400/40 text-emerald-200'
-                        : 'bg-rose-950/70 border-rose-400/40 text-rose-200'
-                    }`}
-                  >
-                    {archiveDownloadStatus.message}
-                  </div>
-                )}
-              </div>
-
-              {/* OPTION 2: DIRECT GIT PUSH FROM CONTAINER TO USER'S GITHUB */}
-              <div className="rounded-2xl bg-[#0F172A] border border-emerald-400/30 p-3.5 space-y-3">
-                <div className="text-[13px] font-black text-emerald-300">
-                  روش ۲: Push مستقیم و خودکار از همین سرور به گیت‌هاب شما
-                </div>
-                <p className="text-[11.5px] font-medium text-slate-300 leading-relaxed">
-                  اگر دکمه Sync بالای AI Studio کار نمی‌کند، آدرس مخزن گیت‌هاب و توکن خود را در زیر وارد کنید تا سرور لینوکس مستقیماً با دستور <code dir="ltr" className="text-amber-300">git push</code> کل پروژه را به گیت‌هاب شما بفرستد:
-                </p>
-
-                <div className="space-y-2">
-                  <label className="block text-[11px] font-bold text-slate-300">
-                    ۱. آدرس یا نام مخزن گیت‌هاب (Repository):
-                  </label>
-                  <input
-                    type="text"
-                    dir="ltr"
-                    value={githubRepoInput}
-                    onChange={(e) => setGithubRepoInput(e.target.value)}
-                    placeholder="https://github.com/username/justrats.git"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-white/15 text-white text-[12px] font-mono focus:outline-none focus:border-emerald-400"
-                  />
-                </div>
-
-                <div className="space-y-2">
-                  <label className="block text-[11px] font-bold text-slate-300">
-                    ۲. توکن گیت‌هاب (Personal Access Token با دسترسی repo):
-                  </label>
-                  <input
-                    type="password"
-                    dir="ltr"
-                    value={githubTokenInput}
-                    onChange={(e) => setGithubTokenInput(e.target.value)}
-                    placeholder="ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-white/15 text-white text-[12px] font-mono focus:outline-none focus:border-emerald-400"
-                  />
-                  <div className="text-[10.5px] text-slate-400 leading-relaxed">
-                    راهنمای ساخت توکن در گیت‌هاب: وارد <b dir="ltr">GitHub Settings → Developer settings → Personal access tokens → Tokens (classic)</b> شوید، روی <b dir="ltr">Generate new token (classic)</b> بزنید، تیک <b dir="ltr">repo</b> را فعال کنید و کد <b dir="ltr">ghp_...</b> را اینجا قرار دهید.
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="block text-[11px] font-bold text-slate-300">
-                    ۳. نام برنچ مقصد (Branch):
-                  </label>
-                  <input
-                    type="text"
-                    dir="ltr"
-                    value={githubBranchInput}
-                    onChange={(e) => setGithubBranchInput(e.target.value)}
-                    placeholder="main"
-                    className="w-full px-3 py-1.5 rounded-xl bg-slate-900 border border-white/15 text-white text-[12px] font-mono focus:outline-none focus:border-emerald-400"
-                  />
-                </div>
-
-                <button
-                  type="button"
-                  disabled={githubPushing}
-                  onClick={handleDirectGithubPush}
-                  data-testid="direct-github-push-submit-btn"
-                  className="w-full py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-black text-[12.5px] flex items-center justify-center gap-2 transition shadow-lg"
-                >
-                  {githubPushing
-                    ? '⏳ در حال بسته‌بندی و Push مستقیم به گیت‌هاب...'
-                    : '🚀 ارسال مستقیم کل پروژه به گیت‌هاب (Direct Git Push)'}
-                </button>
-
-                {githubPushResult && (
-                  <div
-                    className={`rounded-xl p-3 text-[11.5px] font-bold leading-relaxed border ${
-                      githubPushResult.ok
-                        ? 'bg-emerald-950/70 border-emerald-400/40 text-emerald-200'
-                        : 'bg-rose-950/70 border-rose-400/40 text-rose-200'
-                    }`}
-                  >
-                    <div>{githubPushResult.message}</div>
-                    {githubPushResult.repoWebUrl && (
-                      <div className="mt-1.5">
-                        <a
-                          href={githubPushResult.repoWebUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          dir="ltr"
-                          className="underline text-amber-300 break-all"
-                        >
-                          {githubPushResult.repoWebUrl}
-                        </a>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* =====================================================================
-          MODAL: ویدیوهای آموزشی و دوره‌های استراتژی (6 UP-TO-DATE EPISODES)
+          MODAL: ویدیوهای آموزشی رسمی (مدیریت‌شده توسط سازنده ربات از پنل صاحب ربات)
           ===================================================================== */}
       {showVideosModal && (
         <div
           data-testid="educational-videos-modal"
-          dir="rtl"
+          dir={isRtl ? 'rtl' : 'ltr'}
           onClick={(e) => {
             e.stopPropagation();
             setShowVideosModal(false);
@@ -1187,18 +819,23 @@ export const HamburgerMenuModal: React.FC<Props> = ({
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-md max-h-[88dvh] rounded-t-[26px] sm:rounded-[26px] bg-[#202B43] border-t sm:border border-white/15 flex flex-col overflow-hidden shadow-2xl text-white"
           >
-            {/* Header */}
             <div className="px-4 py-3.5 bg-[#182236] border-b border-white/10 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-[#2492FF]/20 border border-[#2492FF]/40 flex items-center justify-center text-lg">
                   🎬
                 </div>
-                <div className="text-right">
+                <div className="text-start">
                   <h3 className="text-[15px] font-black text-white">
-                    ویدیوهای آموزشی و استراتژی JustRats
+                    {isFa ? 'ویدیوهای آموزشی رسمی RatsRace' : 'Official RatsRace Video Guides'}
                   </h3>
                   <p className="text-[11px] font-bold text-[#8FA0BF]">
-                    ۶ دوره کامل تسلط بر اقتصاد ۱ ساله، بورس، مورس و ایردراپ
+                    {educationalVideos.length > 0
+                      ? isFa
+                        ? `${educationalVideos.length} ویدیوی منتشرشده توسط مدیریت`
+                        : `${educationalVideos.length} official videos published`
+                      : isFa
+                      ? 'منتشرشده مستقیماً توسط سازنده ربات'
+                      : 'Curated directly by the bot creator'}
                   </p>
                 </div>
               </div>
@@ -1212,94 +849,123 @@ export const HamburgerMenuModal: React.FC<Props> = ({
               </button>
             </div>
 
-            {/* Scrollable Episodes List */}
             <div className="p-3.5 space-y-2.5 overflow-y-auto flex-1">
-              {EDUCATIONAL_VIDEOS_CATALOG.map((vid) => {
-                const isExpanded = expandedVideoId === vid.id;
-                return (
-                  <div
-                    key={vid.id}
-                    className={`rounded-[16px] border transition ${
-                      isExpanded
-                        ? 'bg-[#293755] border-[#2492FF]/50 shadow-lg'
-                        : 'bg-[#182236] border-white/[0.07]'
-                    }`}
-                  >
+              {educationalVideos.length === 0 ? (
+                <div
+                  data-testid="educational-videos-empty"
+                  className="py-10 px-4 text-center space-y-3"
+                >
+                  <div className="w-16 h-16 mx-auto rounded-2xl bg-[#162034] border border-white/10 flex items-center justify-center text-3xl">
+                    🎬
+                  </div>
+                  <div className="space-y-1">
+                    <h4 className="text-[14.5px] font-black text-white">
+                      {isFa
+                        ? 'هنوز ویدیوی آموزشی منتشر نشده است'
+                        : 'No Educational Videos Published Yet'}
+                    </h4>
+                    <p className="text-[12px] text-[#9BA9C6] leading-relaxed max-w-xs mx-auto">
+                      {isFa
+                        ? 'به‌زودی ویدیوهای آموزشی رسمی توسط سازنده ربات در این بخش اضافه خواهد شد.'
+                        : 'Official video walkthroughs will appear here as soon as the bot creator publishes them.'}
+                    </p>
+                  </div>
+                  {isOwnerUser && onOpenOwnerPanel && (
                     <button
                       type="button"
-                      onClick={() => setExpandedVideoId(isExpanded ? '' : vid.id)}
-                      className="w-full p-3.5 flex items-center justify-between gap-3 text-right"
+                      data-testid="owner-add-video-shortcut-btn"
+                      onClick={() => {
+                        setShowVideosModal(false);
+                        onClose();
+                        onOpenOwnerPanel();
+                      }}
+                      className="mt-1 px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#2492FF] to-[#0EA5E9] text-white font-black text-[12px] shadow active:scale-95 transition"
                     >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-10 h-10 rounded-xl bg-[#11192B] border border-white/10 flex items-center justify-center shrink-0 text-[#38BDF8]">
-                          ▶
-                        </div>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 text-[10.5px] font-extrabold text-amber-300">
-                            <span>{vid.episode}</span>
-                            <span>•</span>
-                            <span dir="ltr">{vid.duration}</span>
-                          </div>
-                          <div className="text-[13px] font-black text-white mt-0.5 truncate">
-                            {vid.titleFa}
-                          </div>
-                        </div>
-                      </div>
-                      <svg
-                        viewBox="0 0 20 20"
-                        className={`w-4 h-4 text-[#8FA0BF] shrink-0 transition-transform ${
-                          isExpanded ? 'rotate-180' : ''
-                        }`}
-                        fill="none"
-                      >
-                        <path
-                          d="M5 7.5L10 12.5L15 7.5"
-                          stroke="currentColor"
-                          strokeWidth="1.8"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
+                      ➕ افزودن ویدیو از پنل صاحب ربات
                     </button>
+                  )}
+                </div>
+              ) : (
+                educationalVideos.map((vid) => {
+                  const openVideo = () => {
+                    playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+                    const url = vid.videoUrl;
+                    if (!url) return;
+                    const tgWebApp = (
+                      window as unknown as {
+                        Telegram?: {
+                          WebApp?: {
+                            openTelegramLink?: (u: string) => void;
+                            openLink?: (u: string) => void;
+                          };
+                        };
+                      }
+                    )?.Telegram?.WebApp;
+                    if (tgWebApp?.openTelegramLink && url.startsWith('https://t.me/')) {
+                      tgWebApp.openTelegramLink(url);
+                    } else if (tgWebApp?.openLink) {
+                      tgWebApp.openLink(url);
+                    } else {
+                      window.open(url, '_blank', 'noopener,noreferrer');
+                    }
+                  };
 
-                    {isExpanded && (
-                      <div className="px-3.5 pb-3.5 pt-1 border-t border-white/[0.07] space-y-2.5 text-right">
-                        <p className="text-[12px] font-semibold text-[#DCE6F7] leading-relaxed">
-                          {vid.summaryFa}
-                        </p>
-                        <div className="rounded-xl bg-[#151E31] p-2.5 space-y-1.5">
-                          <div className="text-[11px] font-black text-amber-300">
-                            نکات کلیدی این ویدیو:
-                          </div>
-                          {vid.highlightsFa.map((hl, i) => (
-                            <div
-                              key={i}
-                              className="text-[11.5px] font-medium text-white/90 leading-relaxed flex items-start gap-1.5"
+                  return (
+                    <div
+                      key={vid.id}
+                      data-testid={`educational-video-card-${vid.id}`}
+                      className="rounded-[16px] bg-[#182236] border border-white/10 overflow-hidden shadow-md"
+                    >
+                      {vid.thumbnailUrl && (
+                        <div className="relative h-36 w-full bg-black/50 overflow-hidden">
+                          <img
+                            src={vid.thumbnailUrl}
+                            alt={vid.titleFa}
+                            className="w-full h-full object-cover"
+                          />
+                          <div className="absolute inset-0 bg-gradient-to-t from-[#182236] via-transparent to-transparent" />
+                          {vid.durationLabel && (
+                            <span
+                              dir="ltr"
+                              className="absolute bottom-2 left-2 px-2 py-0.5 rounded-md bg-black/75 text-[10.5px] font-black font-mono-num text-amber-300"
                             >
-                              <span className="text-emerald-400 font-black">•</span>
-                              <span>{hl}</span>
-                            </div>
-                          ))}
+                              {vid.durationLabel}
+                            </span>
+                          )}
                         </div>
+                      )}
+                      <div className="p-3.5 space-y-2 text-start">
+                        <div className="flex items-start justify-between gap-2">
+                          <h4 className="text-[13.5px] font-black text-white leading-snug">
+                            {vid.titleFa}
+                          </h4>
+                          {!vid.thumbnailUrl && vid.durationLabel && (
+                            <span
+                              dir="ltr"
+                              className="px-2 py-0.5 rounded-md bg-white/10 text-[10px] font-black font-mono-num text-amber-300 shrink-0"
+                            >
+                              {vid.durationLabel}
+                            </span>
+                          )}
+                        </div>
+                        {vid.descFa && (
+                          <p className="text-[11.5px] font-medium text-[#C3D1EA] leading-relaxed">
+                            {vid.descFa}
+                          </p>
+                        )}
                         <button
                           type="button"
-                          onClick={() => {
-                            setTab(vid.targetTab);
-                            if (vid.targetCitySub) {
-                              setCitySubScreen(vid.targetCitySub);
-                            }
-                            setShowVideosModal(false);
-                            onClose();
-                          }}
-                          className="w-full py-2.5 rounded-xl bg-[#2492FF] hover:bg-[#1B84EC] text-white font-black text-[12px] transition shadow"
+                          onClick={openVideo}
+                          className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#2492FF] to-[#1D4ED8] hover:brightness-110 active:scale-98 text-white font-black text-[12px] flex items-center justify-center gap-1.5 shadow transition"
                         >
-                          {vid.actionLabelFa} ←
+                          <span>▶</span>
+                          <span>{isFa ? 'تماشای ویدیو' : 'Watch Video'}</span>
                         </button>
                       </div>
-                    )}
-                  </div>
-                );
-              })}
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
         </div>

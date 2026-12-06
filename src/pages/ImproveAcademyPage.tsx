@@ -18,6 +18,11 @@ import {
 import { playSoundAndHaptic } from '../shared/audio/soundAndHaptics';
 import { isRtlLanguage } from '../shared/i18n/dictionaries';
 import { getGamificationI18n } from '../shared/i18n/gamificationI18n';
+import {
+  getLocalizedAcademyCard,
+  getLocalizedCardTitle,
+  getLocalizedSectionTitle,
+} from '../shared/i18n/academyCardsI18n';
 import { GoldCoinIcon, formatXEmpireNumber } from '../widgets/HeaderStatsWidget';
 import { AcademyCardArtwork } from '../widgets/AcademyCardArtwork';
 
@@ -173,10 +178,11 @@ export const ImproveAcademyPage: React.FC = () => {
 
   const shuffledQuizOptions = useMemo(() => {
     if (!selectedCard) return [];
-    const rawOptions = isFa ? selectedCard.options_fa : selectedCard.options_en;
+    const localized = getLocalizedAcademyCard(selectedCard, lang);
+    const rawOptions = localized.options;
     const items = rawOptions.map((text, originalIndex) => ({
       text,
-      isCorrect: originalIndex === selectedCard.correctIndex,
+      isCorrect: originalIndex === localized.correctIndex,
     }));
     const seed = selectedCard.id.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
     const swapIdx = (seed % (items.length - 1)) + 1;
@@ -185,18 +191,22 @@ export const ImproveAcademyPage: React.FC = () => {
     copy[0] = copy[swapIdx];
     copy[swapIdx] = temp;
     return copy;
-  }, [selectedCard, isFa]);
+  }, [selectedCard, lang]);
 
   const handleOpenCardModal = (card: AcademyCard) => {
     const st = getCardStatus(card);
 
     if (st.isSectionLocked) {
       playSoundAndHaptic('error', soundEnabled, hapticsEnabled);
+      const curLabel =
+        gT.categoryLabels[activeBarSpec.id] ||
+        (isFa ? activeBarSpec.label_fa : activeBarSpec.label_en);
+      const prevLabel =
+        gT.categoryLabels[prevBarSpec.id] ||
+        (isFa ? prevBarSpec.label_fa : prevBarSpec.label_en);
       addToast(
-        isFa ? 'این بخش هنوز قفل است' : 'Section Locked',
-        isFa
-          ? `ابتدا ۴ کارت از بخش «${prevBarSpec.label_fa}» را به سطح ۳ برسانید.`
-          : `Reach Level 3 on 4 cards in "${prevBarSpec.label_en}" first!`,
+        curLabel,
+        gT.sectionUnlockNote(curLabel, prevLabel),
         'error'
       );
       return;
@@ -204,11 +214,10 @@ export const ImproveAcademyPage: React.FC = () => {
 
     if (!st.isPrereqMet && st.prereqCard) {
       playSoundAndHaptic('error', soundEnabled, hapticsEnabled);
+      const prereqTitle = getLocalizedCardTitle(st.prereqCard, lang);
       addToast(
-        isFa ? 'پیش‌نیاز کامل نشده' : 'Prerequisite Locked',
-        isFa
-          ? `ابتدا کارت «${st.prereqCard.title_fa}» را به سطح ${st.prereqReqLvl} برسانید.`
-          : `First upgrade "${st.prereqCard.title_en}" to Lv. ${st.prereqReqLvl}!`,
+        prereqTitle,
+        gT.requiresCardLevel(prereqTitle, st.prereqReqLvl),
         'error'
       );
       return;
@@ -220,10 +229,8 @@ export const ImproveAcademyPage: React.FC = () => {
         : st.requiredNextUserLevelForCap;
       playSoundAndHaptic('error', soundEnabled, hapticsEnabled);
       addToast(
-        isFa ? `نیاز به سطح کاراکتر ${targetUserLvl}` : `Requires Character Lv. ${targetUserLvl}`,
-        isFa
-          ? 'با استخراج سکه و ارتقای سایر کارت‌ها لول خود را بالا ببرید.'
-          : 'Mine more coins to increase your character level!',
+        gT.requiresUserLevel(targetUserLvl),
+        `Lv. ${characterLevel} → Lv. ${targetUserLvl}`,
         'error'
       );
       return;
@@ -319,7 +326,7 @@ export const ImproveAcademyPage: React.FC = () => {
         triggerCoinBurst();
         setSelectedCard(null);
         addToast(
-          gT.cardUnlockedTitle(isFa ? card.title_fa : card.title_en),
+          gT.cardUnlockedTitle(getLocalizedCardTitle(card, lang)),
           `+${pphGain.toLocaleString('en-US')} /h`,
           'levelup'
         );
@@ -421,7 +428,7 @@ export const ImproveAcademyPage: React.FC = () => {
           <section key={group.sectionTitleEn} className="space-y-2">
             <div className="px-0.5">
               <h2 className="text-xs font-bold text-slate-400">
-                {isFa ? group.sectionTitleFa : group.sectionTitleEn}
+                {getLocalizedSectionTitle(group.sectionTitleFa, group.sectionTitleEn, lang)}
               </h2>
             </div>
 
@@ -483,14 +490,17 @@ export const ImproveAcademyPage: React.FC = () => {
 
                       {/* Clean Title + Single Metric / Lock Line */}
                       <div
-                        dir={isFa ? 'rtl' : 'ltr'}
-                        className="min-w-0 flex-1 text-right space-y-0.5"
+                        dir={isRtl ? 'rtl' : 'ltr'}
+                        className={`min-w-0 flex-1 space-y-0.5 ${isRtl ? 'text-right' : 'text-left'}`}
                       >
                         <div className="text-[14px] font-bold text-white truncate">
-                          {isFa ? card.title_fa : card.title_en}
+                          {getLocalizedCardTitle(card, lang)}
                         </div>
 
-                        <div dir="ltr" className="flex items-center justify-end gap-1">
+                        <div
+                          dir="ltr"
+                          className={`flex items-center gap-1 ${isRtl ? 'justify-end' : 'justify-start'}`}
+                        >
                           {card.customGainBadge ? (
                             <span className="text-xs font-bold text-sky-300 font-mono-num">
                               {card.customGainBadge}
@@ -508,7 +518,7 @@ export const ImproveAcademyPage: React.FC = () => {
                         {!isPrereqMet && prereqCard ? (
                           <div className="text-[11px] text-slate-400 truncate">
                             {gT.requiresCardLevel(
-                              isFa ? prereqCard.title_fa.split('،')[0] : prereqCard.title_en.split(',')[0],
+                              getLocalizedCardTitle(prereqCard, lang).split(/[،,]/)[0],
                               prereqReqLvl
                             )}
                           </div>
@@ -606,88 +616,102 @@ export const ImproveAcademyPage: React.FC = () => {
                   <AcademyCardArtwork card={selectedCard} size="lg" currentLevel={currentLvl} />
                 </div>
 
-                <div className="text-center mt-3">
-                  <span className="text-[11px] font-medium text-slate-400 font-mono-num">
-                    Lv.{currentLvl} / {selectedCard.maxLevel}
-                  </span>
-                  <h3 className="text-lg font-bold text-white mt-0.5">
-                    {isFa ? selectedCard.title_fa : selectedCard.title_en}
-                  </h3>
-                  <p className="text-xs text-slate-300 leading-relaxed mt-1.5">
-                    {isFa ? selectedCard.lesson_fa : selectedCard.lesson_en}
-                  </p>
-                </div>
+                {(() => {
+                  const localizedModalCard = getLocalizedAcademyCard(selectedCard, lang);
+                  return (
+                    <>
+                      <div className="text-center mt-3">
+                        <span className="text-[11px] font-medium text-slate-400 font-mono-num">
+                          Lv.{currentLvl} / {selectedCard.maxLevel}
+                        </span>
+                        <h3 className="text-lg font-bold text-white mt-0.5">
+                          {localizedModalCard.title}
+                        </h3>
+                        <p className="text-xs text-slate-300 leading-relaxed mt-1.5">
+                          {localizedModalCard.lesson}
+                        </p>
+                      </div>
 
-                {!isMaxed && (
-                  <div
-                    dir="ltr"
-                    className="mt-3.5 py-2.5 rounded-xl bg-[#131C2E] border border-white/[0.06] text-center"
-                  >
-                    <div className="inline-flex items-center justify-center gap-1.5">
-                      <GoldCoinIcon className="w-4 h-4" />
-                      <span className="text-sm font-bold text-emerald-400 font-mono-num">
-                        +{nextPphGain.toLocaleString('en-US')} /h
-                      </span>
-                      <span className="text-xs text-slate-400 font-mono-num">
-                        ({currentTotalPph.toLocaleString('en-US')} →{' '}
-                        {afterUpgradeTotalPph.toLocaleString('en-US')})
-                      </span>
-                    </div>
-                  </div>
-                )}
+                      {!isMaxed && (
+                        <div
+                          dir="ltr"
+                          className="mt-3.5 py-2.5 rounded-xl bg-[#131C2E] border border-white/[0.06] text-center"
+                        >
+                          <div className="inline-flex items-center justify-center gap-1.5">
+                            <GoldCoinIcon className="w-4 h-4" />
+                            <span className="text-sm font-bold text-emerald-400 font-mono-num">
+                              +{nextPphGain.toLocaleString('en-US')} /h
+                            </span>
+                            <span className="text-xs text-slate-400 font-mono-num">
+                              ({currentTotalPph.toLocaleString('en-US')} →{' '}
+                              {afterUpgradeTotalPph.toLocaleString('en-US')})
+                            </span>
+                          </div>
+                        </div>
+                      )}
 
-                {isFirstTimeUnlock && (
-                  <div className="mt-3.5 bg-[#131C2E] border border-white/[0.07] rounded-2xl p-3 space-y-2 text-right">
-                    <p className="text-xs font-bold text-white leading-snug">
-                      {isFa ? selectedCard.question_fa : selectedCard.question_en}
-                    </p>
+                      {isFirstTimeUnlock && (
+                        <div
+                          dir={isRtl ? 'rtl' : 'ltr'}
+                          className={`mt-3.5 bg-[#131C2E] border border-white/[0.07] rounded-2xl p-3 space-y-2 ${
+                            isRtl ? 'text-right' : 'text-left'
+                          }`}
+                        >
+                          <p className="text-xs font-bold text-white leading-snug">
+                            {localizedModalCard.question}
+                          </p>
 
-                    <div className="space-y-1.5">
-                      {shuffledQuizOptions.map((opt, idx) => {
-                        const isSelected = selectedOptionIdx === idx;
-                        return (
-                          <button
-                            key={idx}
-                            type="button"
-                            data-testid={`quiz-option-${idx}`}
-                            onClick={() => {
-                              setSelectedOptionIdx(idx);
-                              setAnswerInputText(String(idx + 1));
+                          <div className="space-y-1.5">
+                            {shuffledQuizOptions.map((opt, idx) => {
+                              const isSelected = selectedOptionIdx === idx;
+                              return (
+                                <button
+                                  key={idx}
+                                  type="button"
+                                  data-testid={`quiz-option-${idx}`}
+                                  onClick={() => {
+                                    setSelectedOptionIdx(idx);
+                                    setAnswerInputText(String(idx + 1));
+                                    setQuizError(false);
+                                  }}
+                                  className={`w-full px-3 py-2 rounded-xl border text-xs font-medium transition flex items-center gap-2 ${
+                                    isRtl ? 'text-right' : 'text-left'
+                                  } ${
+                                    isSelected
+                                      ? 'bg-[#2563EB]/25 border-[#38BDF8] text-white'
+                                      : 'bg-[#182236] border-white/[0.06] text-slate-300 hover:border-white/15'
+                                  }`}
+                                >
+                                  <span className="w-4 h-4 rounded bg-black/30 flex items-center justify-center text-[10px] font-mono-num font-bold shrink-0">
+                                    {idx + 1}
+                                  </span>
+                                  <span className="flex-1 leading-snug">{opt.text}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          <input
+                            type="text"
+                            value={answerInputText}
+                            onChange={(e) => {
+                              setAnswerInputText(e.target.value);
+                              const num = parseInt(e.target.value.trim(), 10);
+                              if (num >= 1 && num <= 4) {
+                                setSelectedOptionIdx(num - 1);
+                              }
                               setQuizError(false);
                             }}
-                            className={`w-full px-3 py-2 rounded-xl border text-right text-xs font-medium transition flex items-center gap-2 ${
-                              isSelected
-                                ? 'bg-[#2563EB]/25 border-[#38BDF8] text-white'
-                                : 'bg-[#182236] border-white/[0.06] text-slate-300 hover:border-white/15'
+                            placeholder={gT.quizInputPlaceholder}
+                            className={`w-full rounded-xl bg-[#0F1726] border px-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none ${
+                              quizError ? 'border-red-500' : 'border-white/10 focus:border-[#38BDF8]'
                             }`}
-                          >
-                            <span className="w-4 h-4 rounded bg-black/30 flex items-center justify-center text-[10px] font-mono-num font-bold shrink-0">
-                              {idx + 1}
-                            </span>
-                            <span className="flex-1 leading-snug">{opt.text}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <input
-                      type="text"
-                      value={answerInputText}
-                      onChange={(e) => {
-                        setAnswerInputText(e.target.value);
-                        const num = parseInt(e.target.value.trim(), 10);
-                        if (num >= 1 && num <= 4) {
-                          setSelectedOptionIdx(num - 1);
-                        }
-                        setQuizError(false);
-                      }}
-                      placeholder={gT.quizInputPlaceholder}
-                      className={`w-full rounded-xl bg-[#0F1726] border px-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none ${
-                        quizError ? 'border-red-500' : 'border-white/10 focus:border-[#38BDF8]'
-                      }`}
-                    />
-                  </div>
-                )}
+                          />
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
 
                 <div className="mt-4 space-y-2">
                   {isMaxed ? (

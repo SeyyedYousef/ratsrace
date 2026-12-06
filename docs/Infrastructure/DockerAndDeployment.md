@@ -16,8 +16,8 @@ services:
     image: postgres:17-alpine
     restart: always
     environment:
-      POSTGRES_DB: justrats_db
-      POSTGRES_USER: justrats_admin
+      POSTGRES_DB: ratsrace_db
+      POSTGRES_USER: ratsrace_admin
       POSTGRES_PASSWORD: ${DB_STRONG_PASSWORD}
     command: >
       postgres -c max_connections=250
@@ -29,7 +29,7 @@ services:
     image: edoburu/pgbouncer:latest
     restart: always
     environment:
-      DATABASE_URL: postgres://justrats_admin:${DB_STRONG_PASSWORD}@postgres:5432/justrats_db
+      DATABASE_URL: postgres://ratsrace_admin:${DB_STRONG_PASSWORD}@postgres:5432/ratsrace_db
       POOL_MODE: transaction
       MAX_CLIENT_CONN: 10000
       DEFAULT_POOL_SIZE: 80

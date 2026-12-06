@@ -770,17 +770,88 @@ export function computeProgressiveBarState<TBarId extends string>(params: {
  * Calibrated for a 365-day (1-year) macroeconomic progression curve from Level 1 (0 coins) to Level 10 (35 Trillion coins).
  */
 export const LEVEL_HOURLY_BENCHMARKS: ReadonlyArray<number> = [
-  4_500,          // Lv. 1 (Days 1–3: gradual start toward 50K Lv.2 threshold)
-  25_000,         // Lv. 2 (Days 3–7: gradual climb toward 500K Lv.3 threshold)
-  140_000,        // Lv. 3 (Days 7–15: toward 5M Lv.4 threshold)
-  650_000,        // Lv. 4 (Days 15–30: toward 50M Lv.5 threshold — Month 1 ceiling!)
-  3_000_000,      // Lv. 5 (Days 30–60: toward 600M Lv.6 threshold)
-  18_000_000,     // Lv. 6 (Days 60–105: toward 8B Lv.7 threshold)
-  120_000_000,    // Lv. 7 (Days 105–165: toward 120B Lv.8 threshold)
-  900_000_000,    // Lv. 8 (Days 165–240: toward 2T Lv.9 threshold)
-  8_000_000_000,  // Lv. 9 (Days 240–315: toward 35T Lv.10 threshold)
-  75_000_000_000, // Lv. 10 (Days 315–365: Sovereign Endgame & Prestige Rebirth)
+  1_200,          // Lv. 1 (Days 1–9: true starter pace toward 1.5M Lv.2 threshold)
+  9_500,          // Lv. 2 (Days 9–26: steady climb toward 15M Lv.3 threshold)
+  55_000,         // Lv. 3 (Days 26–55: toward 110M Lv.4 threshold)
+  280_000,        // Lv. 4 (Days 55–95: toward 800M Lv.5 threshold)
+  1_500_000,      // Lv. 5 (Days 95–140: toward 6B Lv.6 threshold)
+  9_500_000,      // Lv. 6 (Days 140–195: toward 48B Lv.7 threshold)
+  65_000_000,     // Lv. 7 (Days 195–255: toward 420B Lv.8 threshold)
+  520_000_000,    // Lv. 8 (Days 255–312: toward 4.5T Lv.9 threshold)
+  4_800_000_000,  // Lv. 9 (Days 312–365+: toward 50T Lv.10 threshold)
+  48_000_000_000, // Lv. 10 (Day 365+: Full-Year Sovereign Endgame & Prestige Rebirth)
 ];
+
+/**
+ * Evaluates strict Triple-Gate Character Level Progression:
+ * Prevents Day-1 level rushing by requiring ALL THREE of:
+ *  1. Cumulative `lifetimeMinedCheese >= spec.minLifetimeCheese`
+ *  2. Passive `profitPerHour >= spec.minProfitPerHour`
+ *  3. Academy mastery `totalCardLevels >= spec.minTotalCardLevels`
+ */
+export function evaluateCharacterLevelProgression<
+  TSpec extends {
+    level: number;
+    minLifetimeCheese: number;
+    minProfitPerHour?: number;
+    minTotalCardLevels?: number;
+    rewardCheese: number;
+    baseMaxEnergy: number;
+  }
+>(params: {
+  currentLevel: number;
+  currentEnergyMax: number;
+  lifetimeMinedCheese: number;
+  profitPerHour: number;
+  cardLevels?: Record<string, number>;
+  levelSpecs: ReadonlyArray<TSpec>;
+}): {
+  newLevel: number;
+  leveledUp: boolean;
+  levelRewardCheese: number;
+  newMaxEnergy: number;
+} {
+  const {
+    currentLevel,
+    currentEnergyMax,
+    lifetimeMinedCheese,
+    profitPerHour,
+    cardLevels = {},
+    levelSpecs,
+  } = params;
+
+  const totalCardLevels = Object.values(cardLevels).reduce(
+    (sum, v) => sum + Math.max(0, Number(v) || 0),
+    0
+  );
+
+  let newLevel = Math.max(1, currentLevel);
+  let levelRewardCheese = 0;
+  let newMaxEnergy = currentEnergyMax;
+
+  for (const spec of levelSpecs) {
+    if (spec.level <= newLevel) continue;
+    const cheeseMet = lifetimeMinedCheese >= spec.minLifetimeCheese;
+    const pphMet = profitPerHour >= (spec.minProfitPerHour ?? 0);
+    const cardsMet = totalCardLevels >= (spec.minTotalCardLevels ?? 0);
+
+    if (cheeseMet && pphMet && cardsMet) {
+      newLevel = spec.level;
+      levelRewardCheese += spec.rewardCheese;
+      newMaxEnergy = Math.max(newMaxEnergy, spec.baseMaxEnergy);
+    } else {
+      // Sequential level gate: cannot skip a locked level
+      break;
+    }
+  }
+
+  return {
+    newLevel,
+    leveledUp: newLevel > currentLevel,
+    levelRewardCheese,
+    newMaxEnergy,
+  };
+}
 
 export interface UserActivitySnapshot {
   totalCardLevels?: number;
@@ -788,9 +859,184 @@ export interface UserActivitySnapshot {
   streakDay?: number;
   completedQuestsCount?: number;
   negotiationBattlesTotal?: number;
+  negotiationWins?: number;
   referralsCount?: number;
   totalTapsLifetime?: number;
+  tapBonusPower?: number;
   luckyBoxesOpenedTotal?: number;
+  rebirthCount?: number;
+  ownedCollectionCount?: number;
+}
+
+export interface PersonalizedQuestAbilityPillar {
+  id: 'pph' | 'cards' | 'mining' | 'loyalty' | 'social_pvp' | 'collection';
+  labelFa: string;
+  labelEn: string;
+  bonusPct: number; // e.g., +24%
+  progressPct: number; // 0..100
+  hintFa: string;
+}
+
+export interface PersonalizedQuestRewardProfile {
+  abilityRankTitleFa: string;
+  abilityRankTitleEn: string;
+  abilityScore: number; // 0..1000
+  activityMultiplier: number; // 1.00..2.75
+  personalAbilityBonusMultiplier: number; // 1.00..2.20
+  totalEffectiveMultiplier: number; // combined display multiplier
+  pillars: PersonalizedQuestAbilityPillar[];
+  nextUpgradeTipFa: string;
+}
+
+/**
+ * Evaluates a player's 6 personal ability pillars so EVERY player receives truly individualized,
+ * transparent, ability-scaled coin rewards in Quests & Daily Challenges (never flat equal payouts!).
+ */
+export function computePersonalizedQuestRewardProfile(params: {
+  characterLevel: number;
+  profitPerHour: number;
+  activitySnapshot?: UserActivitySnapshot;
+}): PersonalizedQuestRewardProfile {
+  const snap = params.activitySnapshot || {};
+  const level = Math.max(1, Math.min(10, Math.floor(params.characterLevel || 1)));
+  const clampedIdx = Math.min(LEVEL_HOURLY_BENCHMARKS.length - 1, level - 1);
+  const benchmark = Math.max(1_000, LEVEL_HOURLY_BENCHMARKS[clampedIdx]);
+  const pph = Math.max(0, Number(params.profitPerHour) || 0);
+
+  const { activityMultiplier, activityScore, totalCardLevels } =
+    calculateUserActivityMultiplier(snap);
+
+  // Pillar 1: PPH Mastery vs Level Benchmark (0..35% bonus)
+  const pphRatio = Math.min(3.0, pph / benchmark);
+  const pphBonusPct = Math.round(Math.min(35, pphRatio * 14));
+  const pphProgress = Math.min(100, Math.round((pphBonusPct / 35) * 100));
+
+  // Pillar 2: Academy Card Mastery (0..28% bonus)
+  const cardBonusPct = Math.round(Math.min(28, Math.sqrt(Math.max(0, totalCardLevels)) * 1.4));
+  const cardProgress = Math.min(100, Math.round((cardBonusPct / 28) * 100));
+
+  // Pillar 3: Active Mining & Tap Power (0..18% bonus)
+  const tapPower = Math.max(0, Number(snap.tapBonusPower) || 0);
+  const taps = Math.max(0, Number(snap.totalTapsLifetime) || 0);
+  const miningBonusPct = Math.round(
+    Math.min(18, tapPower * 0.9 + Math.min(10, Math.floor(taps / 500)))
+  );
+  const miningProgress = Math.min(100, Math.round((miningBonusPct / 18) * 100));
+
+  // Pillar 4: Daily Loyalty & Streak (0..18% bonus)
+  const streak = Math.max(0, Number(snap.streakDay) || 0);
+  const questsDone = Math.max(0, Number(snap.completedQuestsCount) || 0);
+  const loyaltyBonusPct = Math.round(Math.min(18, streak * 0.45 + questsDone * 0.4));
+  const loyaltyProgress = Math.min(100, Math.round((loyaltyBonusPct / 18) * 100));
+
+  // Pillar 5: PvP Strategy & Colony Leadership (0..15% bonus)
+  const wins = Math.max(0, Number(snap.negotiationWins) || 0);
+  const battles = Math.max(0, Number(snap.negotiationBattlesTotal) || 0);
+  const refs = Math.max(0, Number(snap.referralsCount) || 0);
+  const socialPvpBonusPct = Math.round(
+    Math.min(15, wins * 0.8 + battles * 0.25 + refs * 1.2)
+  );
+  const socialPvpProgress = Math.min(100, Math.round((socialPvpBonusPct / 15) * 100));
+
+  // Pillar 6: Collection & Prestige Mastery (0..16% bonus)
+  const rebirths = Math.max(0, Number(snap.rebirthCount) || 0);
+  const collection = Math.max(0, Number(snap.ownedCollectionCount) || 0);
+  const collectionBonusPct = Math.round(Math.min(16, rebirths * 5 + Math.max(0, collection - 3) * 0.8));
+  const collectionProgress = Math.min(100, Math.round((collectionBonusPct / 16) * 100));
+
+  const totalExtraPct =
+    pphBonusPct +
+    cardBonusPct +
+    miningBonusPct +
+    loyaltyBonusPct +
+    socialPvpBonusPct +
+    collectionBonusPct;
+  const personalAbilityBonusMultiplier = Number((1 + Math.min(1.2, totalExtraPct / 100)).toFixed(2));
+  const totalEffectiveMultiplier = Number(
+    (activityMultiplier * personalAbilityBonusMultiplier).toFixed(2)
+  );
+
+  let abilityRankTitleFa = 'معامله‌گر تازه‌کار';
+  let abilityRankTitleEn = 'Rookie Trader';
+  if (totalEffectiveMultiplier >= 3.2) {
+    abilityRankTitleFa = 'امپراتور افسانه‌ای';
+    abilityRankTitleEn = 'Legendary Sovereign';
+  } else if (totalEffectiveMultiplier >= 2.3) {
+    abilityRankTitleFa = 'نهنگ نخبه بازار';
+    abilityRankTitleEn = 'Elite Market Whale';
+  } else if (totalEffectiveMultiplier >= 1.65) {
+    abilityRankTitleFa = 'استراتژیست حرفه‌ای';
+    abilityRankTitleEn = 'Pro Strategist';
+  } else if (totalEffectiveMultiplier >= 1.2) {
+    abilityRankTitleFa = 'معامله‌گر فعال';
+    abilityRankTitleEn = 'Active Trader';
+  }
+
+  const pillars: PersonalizedQuestAbilityPillar[] = [
+    {
+      id: 'pph',
+      labelFa: 'قدرت سود ساعتی',
+      labelEn: 'Hourly Profit Power',
+      bonusPct: pphBonusPct,
+      progressPct: pphProgress,
+      hintFa: 'با ارتقای کارت‌های سودآور، پایه تمام جوایز تسک‌ها را بالا ببر',
+    },
+    {
+      id: 'cards',
+      labelFa: 'مهارت کارت‌ها',
+      labelEn: 'Card Mastery',
+      bonusPct: cardBonusPct,
+      progressPct: cardProgress,
+      hintFa: 'هر لول کارت بیشتر، ضریب تخصص تو را افزایش می‌دهد',
+    },
+    {
+      id: 'mining',
+      labelFa: 'استخراج و ضربه',
+      labelEn: 'Active Mining',
+      bonusPct: miningBonusPct,
+      progressPct: miningProgress,
+      hintFa: 'ارتقای قدرت ضربه و استخراج روزانه ضریب تسک را رشد می‌دهد',
+    },
+    {
+      id: 'loyalty',
+      labelFa: 'استمرار و استریک',
+      labelEn: 'Daily Streak',
+      bonusPct: loyaltyBonusPct,
+      progressPct: loyaltyProgress,
+      hintFa: 'حضور متوالی روزانه پاداش تمام ماموریت‌ها را بیشتر می‌کند',
+    },
+    {
+      id: 'social_pvp',
+      labelFa: 'نبرد و سندیکا',
+      labelEn: 'PvP & Colony',
+      bonusPct: socialPvpBonusPct,
+      progressPct: socialPvpProgress,
+      hintFa: 'برد در نبرد مذاکره و دعوت دوستان ضریب رهبری می‌دهد',
+    },
+    {
+      id: 'collection',
+      labelFa: 'کلکسیون و پرستیژ',
+      labelEn: 'Collection & Prestige',
+      bonusPct: collectionBonusPct,
+      progressPct: collectionProgress,
+      hintFa: 'آواتار، فریم و پس‌زمینه‌های بیشتر پاداش تسک را تقویت می‌کند',
+    },
+  ];
+
+  const lowestPillar = [...pillars].sort((a, b) => a.progressPct - b.progressPct)[0];
+
+  return {
+    abilityRankTitleFa,
+    abilityRankTitleEn,
+    abilityScore: Math.min(1000, Math.round(activityScore * 0.6 + totalExtraPct * 3.2)),
+    activityMultiplier,
+    personalAbilityBonusMultiplier,
+    totalEffectiveMultiplier,
+    pillars,
+    nextUpgradeTipFa: lowestPillar
+      ? `پیشنهاد سریع برای افزایش سکه تسک‌ها: ${lowestPillar.hintFa}`
+      : 'توانایی‌های تو در بالاترین سطح قرار دارند!',
+  };
 }
 
 /**
@@ -884,13 +1130,30 @@ export function calculateDynamicScaledReward(params: {
   const levelHourlyBenchmark = LEVEL_HOURLY_BENCHMARKS[clampedIdx];
   const { activityMultiplier } = calculateUserActivityMultiplier(activitySnapshot);
 
-  // Blend Level Benchmark with the user's real PPH (2.5 hours of active PPH or Level Benchmark * 3.2)
-  const baseEconomicPower = Math.max(
-    levelHourlyBenchmark * 3.2,
-    Math.max(0, profitPerHour) * 2.5
-  );
+  // Personalized ability boost based on individual player strengths (PPH mastery, tap power, PvP wins, collection, rebirths)
+  const snap = activitySnapshot || {};
+  const hasExtendedSkills =
+    (snap.tapBonusPower || 0) > 0 ||
+    (snap.negotiationWins || 0) > 0 ||
+    (snap.rebirthCount || 0) > 0 ||
+    (snap.ownedCollectionCount || 0) > 3;
+  const skillProfileBonus = hasExtendedSkills
+    ? computePersonalizedQuestRewardProfile({
+        characterLevel,
+        profitPerHour,
+        activitySnapshot: snap,
+      }).personalAbilityBonusMultiplier
+    : 1.0;
 
-  const rawReward = baseEconomicPower * multiplier * activityMultiplier;
+  // Blend Level Benchmark with the user's real PPH (each player's actual hourly power creates unique scaling!)
+  const realPphPower = Math.max(0, profitPerHour) * 2.5;
+  const benchmarkPower = levelHourlyBenchmark * 3.2;
+  const baseEconomicPower =
+    realPphPower > benchmarkPower
+      ? realPphPower
+      : benchmarkPower * 0.65 + Math.max(realPphPower, benchmarkPower * 0.35);
+
+  const rawReward = baseEconomicPower * multiplier * activityMultiplier * skillProfileBonus;
   return roundCleanEconomyAmount(rawReward, minFloor);
 }
 
@@ -912,20 +1175,20 @@ export function simulate365DayProgressionTimeline(
 } {
   let lifetimeCoins = 0;
   let currentLevel = 1;
-  let pph = 2_500; // Day 1 starter PPH after unlocking initial Mining/Basics cards
+  let pph = 1_600; // Day 1 starter PPH after unlocking initial Mining/Basics cards
   let day30Level = 1;
   let day30LifetimeCoins = 0;
   let day180Level = 1;
   let day180LifetimeCoins = 0;
-  let estimatedDaysToLevel10 = 365;
+  let estimatedDaysToLevel10 = 370;
   let reachedLevel10 = false;
 
   const targetMaxThreshold =
-    levelThresholds[levelThresholds.length - 1]?.minLifetimeCheese || 35_000_000_000_000;
+    levelThresholds[levelThresholds.length - 1]?.minLifetimeCheese || 50_000_000_000_000;
 
-  for (let day = 1; day <= 400; day++) {
-    // Average daily active player collects ~8h passive/offline PPH + ~3.5h worth of PPH from daily quests/morse/chart/boxes
-    const dailyEarned = Math.round(pph * 11.5);
+  for (let day = 1; day <= 410; day++) {
+    // Average daily active player collects ~8h passive/offline PPH + ~2.5h worth of PPH from daily quests/morse/chart/boxes
+    const dailyEarned = Math.round(pph * 10.5);
     lifetimeCoins += dailyEarned;
 
     for (const spec of levelThresholds) {
@@ -939,10 +1202,9 @@ export function simulate365DayProgressionTimeline(
       estimatedDaysToLevel10 = day;
     }
 
-    // Reinvest daily earnings into card upgrades with diminishing exponential ROI over the 365-day curve
-    // Early days (Days 1-30): ~16% daily PPH growth; Mid game (Days 31-180): ~5.2% daily growth; Late game (Days 181-365): ~3.45% daily growth
+    // Calibrated 365-day compound PPH curve so reaching Level 10 requires >= 365 full days of daily play
     const dailyPphGrowthRate =
-      day <= 30 ? 0.155 : day <= 120 ? 0.058 : day <= 240 ? 0.039 : 0.031;
+      day <= 30 ? 0.135 : day <= 120 ? 0.056 : day <= 240 ? 0.038 : 0.0315;
     pph = Math.round(pph * (1 + dailyPphGrowthRate));
 
     if (day === 30) {

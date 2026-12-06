@@ -1,6 +1,7 @@
 # Dependencies & Build Outputs
 node_modules/
 dist/
+dist-server/
 server.js
 *.tsbuildinfo
 
@@ -23,6 +24,9 @@ server.js
 # Runtime Databases & Local State
 data/*.json
 data/*.tmp
+data/*.sqlite
+data/*.sqlite-shm
+data/*.sqlite-wal
 
 # Logs, Caches & Playwright Artifacts
 logs/

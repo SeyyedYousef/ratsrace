@@ -15,6 +15,7 @@ export const BottomBar: React.FC = () => {
     customStoreSkins,
     equippedSkin,
     unclaimedReferralCheese,
+    hasUnreadFriendsActivity,
     botOwnerConfig,
   } = useGameStore();
   const t = getTranslation(lang);
@@ -32,11 +33,14 @@ export const BottomBar: React.FC = () => {
     previewLevelOverride === null && equippedSkin !== 'default_rat'
       ? SKINS_CATALOG.find((s) => s.id === equippedSkin)
       : undefined;
-  const centerImgSrc =
+  const rawCenterImgSrc =
     customStoreEquipped?.ratImage ||
     customLvl?.ratImage ||
     skinSpec?.image ||
     levelSpec.image;
+  const centerImgSrc = rawCenterImgSrc.startsWith('/assets/mice/')
+    ? `${rawCenterImgSrc.split('?')[0]}?v=75`
+    : rawCenterImgSrc;
 
   // RTL Order (Right to Left): ارتقا -> شهر -> استخراج -> دوستان -> ماموریت‌ها
   const navItems: {
@@ -173,8 +177,14 @@ export const BottomBar: React.FC = () => {
               fill="url(#frFront)"
             />
           </svg>
-          {unclaimedReferralCheese > 0 && (
-            <span className="absolute top-0.5 right-0.5 w-2.5 h-2.5 rounded-full bg-[#FF3B30] ring-2 ring-[#172136]" />
+          {(unclaimedReferralCheese > 0 || hasUnreadFriendsActivity) && (
+            <span
+              data-testid="bottom-bar-friends-red-dot"
+              className="absolute top-0 right-0 flex h-3 w-3"
+            >
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#FF3B30] opacity-75" />
+              <span className="relative inline-flex rounded-full h-3 w-3 bg-[#FF3B30] ring-2 ring-[#172136]" />
+            </span>
           )}
         </div>
       ),

@@ -119,7 +119,7 @@ test('triggerTelegramSelectionHaptic and syncSnapshotToTelegramCloudStorage and 
 
   const synced = syncSnapshotToTelegramCloudStorage(
     {
-      telegramId: 918273645,
+      telegramId: 102030405,
       characterLevel: 5,
       balanceCheese: 120000,
       profitPerHour: 8500,
@@ -129,14 +129,14 @@ test('triggerTelegramSelectionHaptic and syncSnapshotToTelegramCloudStorage and 
     mockTg
   );
   assert.equal(synced, true);
-  assert.equal(storedKey, 'justrats_backup_v1');
+  assert.equal(storedKey, 'ratsrace_backup_v1');
 
   const mode = shareEmpireToTelegramStory({
-    telegramId: 918273645,
+    telegramId: 102030405,
     characterLevel: 5,
     profitPerHour: 8500,
     tgClient: mockTg,
   });
   assert.equal(mode, 'story');
-  assert.ok(storySharedUrl.includes('/assets/mice/lvl_5.png'));
+  assert.ok(storySharedUrl.includes('/assets/mice/mouse_lvl5.png'));
 });

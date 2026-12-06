@@ -26,7 +26,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   }
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo): void {
-    console.error('[JustRats ErrorBoundary]', error, errorInfo);
+    console.error('[RatsRace ErrorBoundary]', error, errorInfo);
   }
 
   handleRecover = (): void => {

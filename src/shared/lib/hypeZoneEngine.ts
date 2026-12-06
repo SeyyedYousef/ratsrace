@@ -274,7 +274,7 @@ export function validateHypeContentUrl(rawUrl: string): {
  * (`hero93288525` format matching X Empire).
  */
 export function generateHypeVerificationCode(telegramId: number, _characterLevel = 1): string {
-  if (!telegramId || telegramId === 918273645) {
+  if (!telegramId) {
     return 'hero93288525';
   }
   const eightDigits = String((Math.abs(Math.floor(telegramId)) % 90000000) + 10000000);

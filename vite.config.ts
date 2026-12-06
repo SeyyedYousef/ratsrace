@@ -20,10 +20,10 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'JustRats — Underground Crypto Trading Empire',
-          short_name: 'JustRats',
+          name: 'RatsRace — Escape the Rat Race',
+          short_name: 'RatsRace',
           description:
-            'Telegram Web3 Mini-App & Institutional Trading Academy with 55 Upgrade Cards, 6 City Districts, PvP Negotiations, and GRAM Airdrop.',
+            'High-Scale Telegram Web3 Mini-App & Institutional Trading Academy with 55 Upgrade Cards, 6 City Districts, PvP Negotiations, and GRAM Airdrop on TON.',
           theme_color: '#151F34',
           background_color: '#09090D',
           display: 'standalone',
@@ -52,9 +52,26 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2}'],
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
+          globPatterns: ['**/*.{js,css,html,ico,svg,woff,woff2}'],
+          maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
           runtimeCaching: [
+            {
+              urlPattern: /\/assets\/.*\.(?:png|jpg|jpeg|webp|svg)(?:\?.*)?$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'ratsrace-game-assets-v75',
+                expiration: {
+                  maxEntries: 260,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
@@ -104,11 +121,8 @@ export default defineConfig(() => {
         output: {
           manualChunks(id) {
             if (id.includes('node_modules')) {
-              if (id.includes('@firebase/firestore') || id.includes('firebase/firestore')) {
-                return 'vendor-firebase-firestore';
-              }
-              if (id.includes('firebase') || id.includes('@firebase')) {
-                return 'vendor-firebase-core';
+              if (id.includes('@tonconnect')) {
+                return 'vendor-tonconnect';
               }
               if (id.includes('react') || id.includes('zustand')) return 'vendor-core';
               return 'vendor';
@@ -131,9 +145,7 @@ export default defineConfig(() => {
       },
     },
     server: {
-      // HMR is disabled in AI Studio to prevent WebSocket closed without opened errors in cloud iframe.
-      hmr: false,
-      watch: null,
+      hmr: process.env.DISABLE_HMR !== 'true',
     },
   };
 });

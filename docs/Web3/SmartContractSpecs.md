@@ -10,10 +10,10 @@
 ### ۸.۱. نحوه کارکرد ایردراپ بدون هزینه گس سرور (Merkle Root Airdrop)
 1. **تولید درخت مرکل در پایان فصل:** سرور امتیاز نهایی تمام کاربران واجد شرایط را طبق فرمول ۵ وزنی محاسبه می‌کند:
    $$UserScore = (0.45 	imes S_{PPH}) + (0.20 	imes S_{Academy}) + (0.15 	imes S_{GoldenKeys}) + (0.10 	imes S_{Referral}) + (0.10 	imes S_{HypeAndQuests})$$
-2. **ثبت یک هش واحد روی بلاکچین:** به جای ارسال ۱ میلیون تراکنش، ادمین فقط **ریشه درخت مرکل (`merkle_root`)** را در قرارداد هوشمند `JustRatsJettonMaster` ثبت می‌کند (هزینه گس برای صاحب پروژه: **کمتر از ۰.۱ TON**!).
+2. **ثبت یک هش واحد روی بلاکچین:** به جای ارسال ۱ میلیون تراکنش، ادمین فقط **ریشه درخت مرکل (`merkle_root`)** را در قرارداد هوشمند `RatsRaceJettonMaster` ثبت می‌کند (هزینه گس برای صاحب پروژه: **کمتر از ۰.۱ TON**!).
 3. **کلیم مستقیم توسط کاربر (User-Paid Claim):** هر کاربر در صفحه `Airdrop Hub` دکمه `[ Claim $JRAT to Wallet ]` را می‌زند، اثبات مرکل (`merkle_proof`) خود را از API گرفته و با پرداخت حدود `0.05 TON` از کیف پول خودش، توکن‌های `$JRAT` را مستقیماً در کیف پول خود مینت می‌کند.
 
-### ۸.۲. کد قرارداد هوشمند قفل ۱۰ ساله و کلیم مرکل به زبان Tact (`JustRatsAirdropVault.tact`)
+### ۸.۲. کد قرارداد هوشمند قفل ۱۰ ساله و کلیم مرکل به زبان Tact (`RatsRaceAirdropVault.tact`)
 
 ```tact
 import "@stdlib/deploy";
@@ -27,7 +27,7 @@ message ReleaseAnnualAllocation {
     destination: Address;
 }
 
-contract JustRatsTreasuryVault with Deployable {
+contract RatsRaceTreasuryVault with Deployable {
     owner: Address;
     jettonMaster: Address;
     releasedYears: Int as uint8;

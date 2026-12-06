@@ -2,6 +2,8 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useGameStore } from '../entities/user/model/useGameStore';
 import { GoldCoinIcon } from './HeaderStatsWidget';
 import { playSoundAndHaptic } from '../shared/audio/soundAndHaptics';
+import { isRtlLanguage } from '../shared/i18n/dictionaries';
+import { getFullAppPack } from '../shared/i18n/fullAppI18n';
 import {
   HYPE_VIEW_TIERS,
   HypePlatform,
@@ -14,7 +16,6 @@ import {
   loadHypeSubmissionsFromStorage,
   saveHypeSubmissionsToStorage,
 } from '../shared/lib/hypeZoneEngine';
-import { syncHypeSubmissionToFirestore } from '../shared/lib/firebaseClient';
 
 interface HypeZoneViewProps {
   onBackToCity: () => void;
@@ -90,6 +91,7 @@ export const InstagramAppIcon: React.FC<{ className?: string }> = ({ className =
 
 export const HypeZoneView: React.FC<HypeZoneViewProps> = () => {
   const {
+    lang,
     telegramId,
     username,
     characterLevel,
@@ -98,6 +100,10 @@ export const HypeZoneView: React.FC<HypeZoneViewProps> = () => {
     hapticsEnabled,
     addToast,
   } = useGameStore();
+
+  const isFa = lang === 'fa';
+  const isRtl = isRtlLanguage(lang);
+  const fT = getFullAppPack(lang);
 
   const [showAddContentModal, setShowAddContentModal] = useState(false);
   const [showRulesModal, setShowRulesModal] = useState(false);
@@ -114,7 +120,8 @@ export const HypeZoneView: React.FC<HypeZoneViewProps> = () => {
   );
 
   useEffect(() => {
-    const tid = telegramId || 918273645;
+    const tid = telegramId || 0;
+    if (!tid) return;
     fetch(`/api/hype/submissions?telegramId=${encodeURIComponent(String(tid))}`)
       .then((r) => r.json())
       .then((data) => {
@@ -230,19 +237,6 @@ export const HypeZoneView: React.FC<HypeZoneViewProps> = () => {
       body: JSON.stringify(newRecord),
     }).catch(() => {});
 
-    void syncHypeSubmissionToFirestore({
-      id: newRecord.id,
-      telegramId: newRecord.telegramId || 0,
-      username: newRecord.username || '@JustRatsUser',
-      platform: newRecord.platform,
-      videoUrl: newRecord.url,
-      verificationCode: newRecord.verificationCode,
-      claimedViews: newRecord.views,
-      rewardCoins: newRecord.rewardCoins,
-      status: 'pending',
-      submittedAt: newRecord.submittedAt,
-    }).catch(() => {});
-
     setContentUrl('');
     setSelectedTierIdx(null);
     setCheckedViewsValid(false);
@@ -260,7 +254,7 @@ export const HypeZoneView: React.FC<HypeZoneViewProps> = () => {
 
   return (
     <div
-      dir="rtl"
+      dir={isRtl ? 'rtl' : 'ltr'}
       data-testid="hype-zone-view"
       className="relative w-full h-full overflow-y-auto pb-28 bg-[#1C273C] text-white select-none"
     >
@@ -277,12 +271,12 @@ export const HypeZoneView: React.FC<HypeZoneViewProps> = () => {
       <div className="relative z-10 px-5 pt-20 pb-8 flex flex-col items-center text-center">
         {/* Title: منطقه هیجان */}
         <h1 className="text-[26px] font-black text-white tracking-tight leading-snug">
-          منطقه هیجان
+          {fT.hypeZoneTitle}
         </h1>
 
         {/* Subtitle */}
         <p className="mt-5 text-[13px] font-bold text-[#94A3B8]">
-          به دیگران درباره امپراتوری ما بگویید و تا
+          {isFa ? 'به دیگران درباره امپراتوری ما بگویید و تا' : 'Share content about our Empire & earn up to'}
         </p>
 
         {/* Huge Golden Number + Coin Icon on the right (matching reference 82,057,800,000 🪙) */}
@@ -360,7 +354,7 @@ export const HypeZoneView: React.FC<HypeZoneViewProps> = () => {
             className="w-full max-w-[236px] py-3 px-5 rounded-full bg-gradient-to-b from-[#4BA7FF] to-[#2B88E6] hover:from-[#5BB0FF] hover:to-[#3290EE] active:scale-[0.98] text-white font-black text-[12.5px] shadow-[0_6px_20px_rgba(43,136,230,0.38)] transition flex items-center justify-center gap-1.5 whitespace-nowrap"
           >
             <span className="text-sm leading-none font-bold">+</span>
-            <span>اضافه کردن محتوا و کسب درآمد</span>
+            <span>{fT.submitVideoBtn}</span>
           </button>
         </div>
 

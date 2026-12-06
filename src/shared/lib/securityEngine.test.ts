@@ -3,17 +3,24 @@ import assert from 'node:assert/strict';
 import {
   SlidingWindowRateLimiter,
   createSignedTelegramInitData,
+  deriveTelegramWebhookSecret,
   escapeXmlEntities,
+  estimateTelegramAccountAge,
   hashPasswordScrypt,
   inspectImageDataUrlBinary,
   isSafeTelegramCdnUrl,
   issueSignedAdminToken,
+  issueSignedUserToken,
+  rawTonAddressToFriendly,
   sanitizeAvatarPath,
   sanitizeUserText,
   stripDangerousKeysDeep,
+  validateTonWalletAddress,
   verifyPasswordScrypt,
   verifySignedAdminToken,
+  verifySignedUserToken,
   verifyTelegramWebAppInitDataBinary,
+  verifyTelegramWebhookSecret,
 } from './securityEngine.ts';
 
 test('verifyTelegramWebAppInitDataBinary validates genuine binary HMAC-SHA256 Telegram signatures and rejects tampered or expired payloads', () => {
@@ -23,10 +30,11 @@ test('verifyTelegramWebAppInitDataBinary validates genuine binary HMAC-SHA256 Te
     {
       auth_date: String(nowSec - 120),
       query_id: 'AAHdF6IQAAAAAN0XohDhrOrc',
+      start_param: 'ref_555666',
       user: JSON.stringify({
-        id: 918273645,
-        first_name: 'Godrat',
-        username: 'GodratTrader',
+        id: 102030405,
+        first_name: 'RatsRace',
+        username: 'RatsRaceFounder',
         language_code: 'fa',
         is_premium: true,
       }),
@@ -38,18 +46,17 @@ test('verifyTelegramWebAppInitDataBinary validates genuine binary HMAC-SHA256 Te
     nowUnixSec: nowSec,
   });
   assert.equal(result.valid, true);
-  assert.equal(result.user?.id, 918273645);
-  assert.equal(result.user?.username, 'GodratTrader');
+  assert.equal(result.user?.id, 102030405);
+  assert.equal(result.user?.username, 'RatsRaceFounder');
+  assert.equal(result.startParam, 'ref_555666');
 
-  // Tamper with user id inside initData (privilege escalation attempt)
-  const tamperedInitData = validInitData.replace('918273645', '111111111');
+  const tamperedInitData = validInitData.replace('102030405', '111111111');
   const tamperedResult = verifyTelegramWebAppInitDataBinary(tamperedInitData, botToken, {
     nowUnixSec: nowSec,
   });
   assert.equal(tamperedResult.valid, false);
   assert.equal(tamperedResult.reason, 'signature_mismatch');
 
-  // Replay attack after 48 hours
   const expiredResult = verifyTelegramWebAppInitDataBinary(validInitData, botToken, {
     nowUnixSec: nowSec + 48 * 3600,
   });
@@ -58,23 +65,65 @@ test('verifyTelegramWebAppInitDataBinary validates genuine binary HMAC-SHA256 Te
 });
 
 test('hashPasswordScrypt and verifyPasswordScrypt enforce salted scrypt key derivation and constant-time comparison', () => {
-  const hash = hashPasswordScrypt('mta@88');
+  const hash = hashPasswordScrypt('StrongOwnerSecret!2026');
   assert.ok(hash.startsWith('scrypt$'));
-  assert.equal(verifyPasswordScrypt('mta@88', hash), true);
-  assert.equal(verifyPasswordScrypt('mta@89', hash), false);
+  assert.equal(verifyPasswordScrypt('StrongOwnerSecret!2026', hash), true);
+  assert.equal(verifyPasswordScrypt('WrongSecret', hash), false);
   assert.equal(verifyPasswordScrypt('', hash), false);
-  assert.equal(verifyPasswordScrypt('mta@88', 'invalid$hash'), false);
+  assert.equal(verifyPasswordScrypt('StrongOwnerSecret!2026', 'invalid$hash'), false);
 });
 
-test('issueSignedAdminToken and verifySignedAdminToken validate HMAC-signed session tokens', () => {
-  const token = issueSignedAdminToken(300);
-  assert.equal(verifySignedAdminToken(token), true);
-  assert.equal(verifySignedAdminToken(`${token}a`), false);
-  assert.equal(verifySignedAdminToken( issueSignedAdminToken(-10) ), false);
+test('Admin and User session tokens are cryptographically domain-separated (zero privilege escalation)', () => {
+  const adminToken = issueSignedAdminToken(300);
+  const userToken = issueSignedUserToken(123456789, 300);
+
+  assert.equal(verifySignedAdminToken(adminToken), true);
+  assert.equal(verifySignedAdminToken(`${adminToken}a`), false);
+  assert.equal(verifySignedAdminToken(issueSignedAdminToken(-10)), false);
+
+  // Critical: A valid user token MUST NEVER pass verifySignedAdminToken
+  assert.equal(verifySignedAdminToken(userToken), false);
+
+  const verifiedUser = verifySignedUserToken(userToken);
+  assert.equal(verifiedUser.valid, true);
+  assert.equal(verifiedUser.telegramId, 123456789);
+  assert.equal(verifySignedUserToken(adminToken).valid, false);
+  assert.equal(verifySignedUserToken(issueSignedUserToken(123456789, -5)).valid, false);
+});
+
+test('TON wallet validator converts raw 0:hex addresses and verifies CRC16-XMODEM checksums', () => {
+  const rawAddr = '0:83dfd552e63729b472fcbcc8c45ebcc6691702558b68ec7527e1ba403a0f31a8';
+  const friendly = rawTonAddressToFriendly(rawAddr, false);
+  assert.ok(friendly && friendly.startsWith('UQ') && friendly.length === 48);
+
+  const checkFriendly = validateTonWalletAddress(friendly!);
+  assert.equal(checkFriendly.valid, true);
+  assert.equal(checkFriendly.checksumVerified, true);
+
+  const checkRaw = validateTonWalletAddress(rawAddr);
+  assert.equal(checkRaw.valid, true);
+  assert.equal(checkRaw.normalizedFriendly, friendly);
+
+  // Flip last char (corrupt CRC16 checksum) -> must be rejected!
+  const corrupted =
+    friendly!.slice(0, -1) + (friendly!.endsWith('A') ? 'B' : 'A');
+  const checkCorrupted = validateTonWalletAddress(corrupted);
+  assert.equal(checkCorrupted.valid, false);
+  assert.equal(checkCorrupted.reason, 'invalid_ton_crc16_checksum');
+});
+
+test('estimateTelegramAccountAge maps real Telegram ID epochs and webhook secret verification is constant-time', () => {
+  assert.equal(estimateTelegramAccountAge(42_000_000).years, 12);
+  assert.equal(estimateTelegramAccountAge(42_000_000).isOg, true);
+  assert.equal(estimateTelegramAccountAge(850_000_000).years, 6);
+  assert.equal(estimateTelegramAccountAge(7_500_000_001).years, 1);
+
+  const whSecret = deriveTelegramWebhookSecret('7123:AAH_token');
+  assert.equal(verifyTelegramWebhookSecret(whSecret, whSecret), true);
+  assert.equal(verifyTelegramWebhookSecret('forged_secret', whSecret), false);
 });
 
 test('inspectImageDataUrlBinary validates binary PNG/JPEG/WEBP magic headers and blocks SVG/XSS polyglots', () => {
-  // 1x1 valid PNG binary header + IHDR
   const validPngBytes = Buffer.from(
     '89504e470d0a1a0a0000000d4948445200000040000000400806000000aa6971de',
     'hex'
@@ -86,14 +135,12 @@ test('inspectImageDataUrlBinary validates binary PNG/JPEG/WEBP magic headers and
   assert.equal(pngCheck.width, 64);
   assert.equal(pngCheck.height, 64);
 
-  // Spoofed MIME (declared image/png, but binary is HTML/script XSS)
   const xssPayload = Buffer.from('<script>alert(document.cookie)</script>xxxx', 'utf8');
   const spoofedDataUrl = `data:image/png;base64,${xssPayload.toString('base64')}`;
   const xssCheck = inspectImageDataUrlBinary(spoofedDataUrl);
   assert.equal(xssCheck.valid, false);
   assert.equal(xssCheck.reason, 'polyglot_xss_signature_detected');
 
-  // Disallowed SVG data URL
   const svgDataUrl = `data:image/svg+xml;base64,${Buffer.from('<svg onload=alert(1)>').toString('base64')}`;
   assert.equal(inspectImageDataUrlBinary(svgDataUrl).valid, false);
 });
@@ -101,10 +148,10 @@ test('inspectImageDataUrlBinary validates binary PNG/JPEG/WEBP magic headers and
 test('isSafeTelegramCdnUrl prevents SSRF against internal IPs and untrusted domains', () => {
   assert.equal(isSafeTelegramCdnUrl('https://cdn4.telesco.pe/file/abc123.jpg'), true);
   assert.equal(isSafeTelegramCdnUrl('https://t.me/durov'), true);
-  assert.equal(isSafeTelegramCdnUrl('http://cdn4.telesco.pe/file/abc.jpg'), false); // non-https
-  assert.equal(isSafeTelegramCdnUrl('https://attacker.com/?q=telesco.pe'), false); // query bypass attempt
-  assert.equal(isSafeTelegramCdnUrl('https://169.254.169.254/latest/meta-data'), false); // cloud metadata SSRF
-  assert.equal(isSafeTelegramCdnUrl('https://127.0.0.1:3000/api/owner/status'), false); // loopback SSRF
+  assert.equal(isSafeTelegramCdnUrl('http://cdn4.telesco.pe/file/abc.jpg'), false);
+  assert.equal(isSafeTelegramCdnUrl('https://attacker.com/?q=telesco.pe'), false);
+  assert.equal(isSafeTelegramCdnUrl('https://169.254.169.254/latest/meta-data'), false);
+  assert.equal(isSafeTelegramCdnUrl('https://127.0.0.1:3000/api/owner/status'), false);
 });
 
 test('XSS, XML, Avatar Path, and Prototype Pollution sanitizers strip malicious payloads', () => {
@@ -123,8 +170,12 @@ test('XSS, XML, Avatar Path, and Prototype Pollution sanitizers strip malicious 
   assert.equal(Object.prototype.hasOwnProperty.call(cleaned, '__proto__'), false);
 });
 
-test('SlidingWindowRateLimiter enforces request caps and calculates retryAfterSec', () => {
-  const limiter = new SlidingWindowRateLimiter({ windowMs: 10_000, maxRequests: 3 });
+test('SlidingWindowRateLimiter enforces request caps with O(1) LRU eviction', () => {
+  const limiter = new SlidingWindowRateLimiter({
+    windowMs: 10_000,
+    maxRequests: 3,
+    maxTrackedKeys: 2,
+  });
   const t0 = 1_000_000;
   assert.equal(limiter.check('1.2.3.4', t0).allowed, true);
   assert.equal(limiter.check('1.2.3.4', t0 + 100).allowed, true);
@@ -134,6 +185,5 @@ test('SlidingWindowRateLimiter enforces request caps and calculates retryAfterSe
   assert.equal(blocked.remaining, 0);
   assert.ok(blocked.retryAfterSec >= 9);
 
-  // After window expires, requests are allowed again
   assert.equal(limiter.check('1.2.3.4', t0 + 10_050).allowed, true);
 });

@@ -62,7 +62,7 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({ onClose }) => 
           <div className="flex items-center gap-3 min-w-0">
             <img
               src="/pwa-192x192.png"
-              alt="JustRats App Icon"
+              alt="RatsRace App Icon"
               width={48}
               height={48}
               className="w-12 h-12 rounded-2xl border border-amber-400/50 shadow-md object-cover bg-[#151F34] shrink-0"

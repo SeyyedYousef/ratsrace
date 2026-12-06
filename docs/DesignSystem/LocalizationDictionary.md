@@ -40,7 +40,7 @@
 ```json
 // fa.json
 {
-  "welcome_title": "به امپراتوری JustRats خوش آمدید",
+  "welcome_title": "به امپراتوری RatsRace خوش آمدید",
   "offline_profit_alert": "در زمان غیبت شما، انبار پنیرها پر شد!",
   "quiz_passed": "پاسخ صحیح! سطح کارت ارتقا یافت.",
   "quiz_failed": "پاسخ اشتباه بود. لطفا درس را دوباره مطالعه کنید."

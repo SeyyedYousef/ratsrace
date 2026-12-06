@@ -22,18 +22,18 @@ import { INITIAL_COMMUNITIES_CATALOG } from './communitiesEngine';
 test('isAuthorizedBotOwner strictly allows only the owner specified in env', () => {
   assert.equal(
     isAuthorizedBotOwner({
-      username: 'GodratTrader',
-      telegramId: 918273645,
-      envOwnerRaw: 'GodratTrader,918273645',
+      username: 'RatsRaceOwner',
+      telegramId: 102030405,
+      envOwnerRaw: 'RatsRaceOwner,102030405',
     }),
     true
   );
 
   assert.equal(
     isAuthorizedBotOwner({
-      username: '@godrattrader',
+      username: '@ratsraceowner',
       telegramId: 111111,
-      envOwnerRaw: 'GodratTrader',
+      envOwnerRaw: 'RatsRaceOwner',
     }),
     true
   );
@@ -42,43 +42,48 @@ test('isAuthorizedBotOwner strictly allows only the owner specified in env', () 
     isAuthorizedBotOwner({
       username: 'RandomPlayer',
       telegramId: 222222,
-      envOwnerRaw: 'GodratTrader,918273645',
+      envOwnerRaw: 'RatsRaceOwner,102030405',
     }),
     false
   );
 });
 
-test('verifyOwnerSecurityPassword and verifyOwnerFullGate validate mta@88 + numeric Telegram ID', () => {
-  assert.equal(verifyOwnerSecurityPassword('mta@88'), true);
-  assert.equal(verifyOwnerSecurityPassword('  mta@88  '), true);
-  assert.equal(verifyOwnerSecurityPassword('MTA@88'), false);
-  assert.equal(verifyOwnerSecurityPassword('wrongpass'), false);
+test('verifyOwnerSecurityPassword and verifyOwnerFullGate validate explicit server secret + numeric Telegram ID', () => {
+  const testSecret = 'OwnerTestSecret#2026';
+  assert.equal(verifyOwnerSecurityPassword(testSecret, testSecret), true);
+  assert.equal(verifyOwnerSecurityPassword(`  ${testSecret}  `, testSecret), true);
+  assert.equal(verifyOwnerSecurityPassword('OWNERTESTSECRET#2026', testSecret), false);
+  assert.equal(verifyOwnerSecurityPassword('wrongpass', testSecret), false);
+  assert.equal(verifyOwnerSecurityPassword('anything', ''), false);
 
-  assert.equal(isAuthorizedNumericOwnerId(918273645, 'GodratTrader,918273645'), true);
-  assert.equal(isAuthorizedNumericOwnerId(222222, 'GodratTrader,918273645'), false);
+  assert.equal(isAuthorizedNumericOwnerId(102030405, 'RatsRaceOwner,102030405'), true);
+  assert.equal(isAuthorizedNumericOwnerId(222222, 'RatsRaceOwner,102030405'), false);
 
   const okGate = verifyOwnerFullGate({
-    password: 'mta@88',
-    telegramId: 918273645,
-    username: 'GodratTrader',
-    envOwnerRaw: 'GodratTrader,918273645',
+    password: testSecret,
+    expectedPassword: testSecret,
+    telegramId: 102030405,
+    username: 'RatsRaceOwner',
+    envOwnerRaw: 'RatsRaceOwner,102030405',
   });
   assert.equal(okGate.ok, true);
-  assert.equal(okGate.verifiedNumericId, '918273645');
+  assert.equal(okGate.verifiedNumericId, '102030405');
 
   const wrongIdGate = verifyOwnerFullGate({
-    password: 'mta@88',
+    password: testSecret,
+    expectedPassword: testSecret,
     telegramId: 555555,
-    username: 'GodratTrader',
-    envOwnerRaw: 'GodratTrader,918273645',
+    username: 'RatsRaceOwner',
+    envOwnerRaw: 'RatsRaceOwner,102030405',
   });
   assert.equal(wrongIdGate.ok, false);
 
   const wrongPassGate = verifyOwnerFullGate({
     password: 'wrong',
-    telegramId: 918273645,
-    username: 'GodratTrader',
-    envOwnerRaw: 'GodratTrader,918273645',
+    expectedPassword: testSecret,
+    telegramId: 102030405,
+    username: 'RatsRaceOwner',
+    envOwnerRaw: 'RatsRaceOwner,102030405',
   });
   assert.equal(wrongPassGate.ok, false);
 });
@@ -206,7 +211,7 @@ test('calculateMasterGramSnapshotDistribution returns ineligible users share to 
         profitPerHour: 25_000,
         referralsCount: 5,
         starsSpent: 100,
-        walletAddress: 'UQDAf9JustRatsVaultTonkeepervrUCR',
+        walletAddress: 'UQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqEBI',
         status: 'active',
         antiCheatRiskScore: 0,
         maxTapsPerSecondObserved: 6,

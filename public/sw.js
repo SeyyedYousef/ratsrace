@@ -1,6 +1,6 @@
-const SHELL_CACHE_NAME = 'justrats-pwa-shell-v66';
-const ASSET_CACHE_NAME = 'justrats-permanent-assets-v66';
-const API_CACHE_NAME = 'justrats-offline-api-v66';
+const SHELL_CACHE_NAME = 'ratsrace-pwa-shell-v75';
+const ASSET_CACHE_NAME = 'ratsrace-permanent-assets-v75';
+const API_CACHE_NAME = 'ratsrace-offline-api-v75';
 
 const CORE_PRECACHE_URLS = [
   '/',
@@ -11,7 +11,7 @@ const CORE_PRECACHE_URLS = [
   '/pwa-512x512.png',
   '/pwa-maskable-512x512.png',
   '/apple-touch-icon.png',
-  '/assets/mice/mouse_lvl1.png?v=42',
+  '/assets/mice/mouse_lvl1.png?v=75',
   '/assets/backgrounds/bg_lvl1_bedroom.jpg?v=55',
   '/assets/city/city_bg_clean.png',
 ];
@@ -177,7 +177,7 @@ self.addEventListener('fetch', (event) => {
           const shellCache = await caches.open(SHELL_CACHE_NAME);
           return (
             (await shellCache.match(req, { ignoreSearch: true })) ||
-            (await cache.match('/assets/mice/mouse_lvl1.png?v=42', { ignoreSearch: true }))
+            (await cache.match('/assets/mice/mouse_lvl1.png?v=75', { ignoreSearch: true }))
           );
         }
       })

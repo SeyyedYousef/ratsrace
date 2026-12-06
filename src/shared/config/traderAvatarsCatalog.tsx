@@ -2998,7 +2998,7 @@ export const TraderAvatarIllustration: React.FC<{
     const raw = buildTraderAvatarSvgString(avatar, mode);
     if (!raw || raw.startsWith('data:')) return raw;
     const base = raw.split('?')[0];
-    return base.startsWith('/assets/mice/') ? `${base}?v=42` : raw;
+    return base.startsWith('/assets/mice/') ? `${base}?v=75` : raw;
   }, [avatar, mode]);
 
   return (

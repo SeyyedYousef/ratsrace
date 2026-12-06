@@ -1,4 +1,5 @@
 import { LEVEL_SPECS } from '../config/gameData';
+import { ACADEMY_CARDS } from '../config/academyCurriculum';
 import {
   TRADER_AVATARS_CATALOG,
   TRADER_BACKGROUNDS_CATALOG,
@@ -93,6 +94,7 @@ export interface UserProfileSnapshotInput {
   freeRefillsRemaining: number;
   turboBoostsRemaining: number;
   autoBotExpiresAt: number;
+  autoBotMaxHours?: number;
   syndicateBoosterUntil: number;
 
   starsSpentTotal: number;
@@ -137,6 +139,7 @@ export interface UserProfileSnapshotInput {
   candlePuzzleSolvedToday: boolean;
   riddleSolvedToday: boolean;
   rebusSolvedToday?: boolean;
+  dailyRewardClaimedToday?: boolean;
 }
 
 export interface ComputedUserProfileReport {
@@ -427,7 +430,7 @@ export function computeUserProfileReport(
     (input.morseWordsCount > 0 ? 1 : 0) +
     (input.riddleSolvedToday ? 1 : 0) +
     (input.rebusSolvedToday ? 1 : 0) +
-    (input.candlePuzzleSolvedToday ? 1 : 0);
+    (input.dailyRewardClaimedToday ?? input.candlePuzzleSolvedToday ? 1 : 0);
 
   const investedFundsTodayCount = input.investedFundsCountToday ?? 0;
 
@@ -481,8 +484,8 @@ export function computeUserProfileReport(
       id: 'tg_premium_status',
       category: 'identity',
       labelFa: 'وضعیت تلگرام پریمیوم',
-      valueFormatted: input.isTelegramPremium !== false ? 'فعال (VIP)' : 'معمولی',
-      accentColor: 'purple',
+      valueFormatted: Boolean(input.isTelegramPremium) ? 'فعال (VIP)' : 'معمولی',
+      accentColor: Boolean(input.isTelegramPremium) ? 'purple' : 'default',
     },
     {
       id: 'ton_wallet_address',
@@ -665,7 +668,7 @@ export function computeUserProfileReport(
       id: 'academy_unlocked_cards',
       category: 'progression',
       labelFa: 'کارت‌های بازشده آکادمی',
-      valueFormatted: `${unlockedCardsCount} / 100`,
+      valueFormatted: `${unlockedCardsCount} / ${ACADEMY_CARDS.length}`,
       accentColor: 'sky',
     },
     {
@@ -679,7 +682,9 @@ export function computeUserProfileReport(
       id: 'offline_autobot_status',
       category: 'progression',
       labelFa: 'سقف استخراج آفلاین',
-      valueFormatted: autoBotActive ? `۱۲ ساعت (${autoBotHoursLeft}h)` : '۳ ساعت',
+      valueFormatted: autoBotActive
+        ? `${Math.max(3, input.autoBotMaxHours || 12)} ساعت (${autoBotHoursLeft}h)`
+        : '۳ ساعت',
       accentColor: autoBotActive ? 'emerald' : 'default',
     },
 

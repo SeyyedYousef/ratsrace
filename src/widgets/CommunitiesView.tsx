@@ -25,6 +25,7 @@ import {
 } from '../shared/lib/performanceMonitor';
 import { isRtlLanguage } from '../shared/i18n/dictionaries';
 import { getCommunityEmptyI18n, getGamificationI18n } from '../shared/i18n/gamificationI18n';
+import { playSoundAndHaptic } from '../shared/audio/soundAndHaptics';
 import { GoldCoinIcon } from './HeaderStatsWidget';
 
 interface LiveTelegramChannelProfile {
@@ -78,8 +79,10 @@ const LeagueShieldIcon: React.FC<{ leagueId: CommunityLeagueId; className?: stri
   );
 };
 
-export const CommunitiesView: React.FC<{ onBackToCity?: () => void }> = () => {
+export const CommunitiesView: React.FC<{ onBackToCity?: () => void }> = ({ onBackToCity }) => {
   const lang = useGameStore((s) => s.lang);
+  const soundEnabled = useGameStore((s) => s.soundEnabled);
+  const hapticsEnabled = useGameStore((s) => s.hapticsEnabled);
   const rawCommunitiesList = useGameStore((s) => s.communitiesList);
   const joinedCommunityId = useGameStore((s) => s.joinedCommunityId);
   const lifetimeMinedCheese = useGameStore((s) => s.lifetimeMinedCheese);
@@ -169,8 +172,9 @@ export const CommunitiesView: React.FC<{ onBackToCity?: () => void }> = () => {
     }
   }, [joinedCommunity?.id]);
 
-  // Timeframe (`all_time` | `weekly` | `daily`)
+  // Timeframe (`all_time` | `weekly` | `daily`) and Browse Scope (`all` vs `league`)
   const [timeframe, setTimeframe] = useState<CommunityTimeframe>('all_time');
+  const [browseScope, setBrowseScope] = useState<'league' | 'all'>('all');
 
   // Search bar toggle & input with 180ms Debounce
   const [showSearchBar, setShowSearchBar] = useState(false);
@@ -291,11 +295,31 @@ export const CommunitiesView: React.FC<{ onBackToCity?: () => void }> = () => {
     [communitiesList]
   );
 
+  const allSortedCommunities = useMemo(
+    () => sortCommunitiesByTimeframe(communitiesList, timeframe, joinedCommunityId, lifetimeMinedCheese),
+    [communitiesList, timeframe, joinedCommunityId, lifetimeMinedCheese]
+  );
+
   const displayedCommunities = useMemo(() => {
     if (debouncedSearchQuery.trim()) return searchedCommunities;
-    if (!isMember) return sponsoredOnboardingCommunities;
+    if (browseScope === 'all') {
+      return allSortedCommunities.length > 0 ? allSortedCommunities : sponsoredOnboardingCommunities;
+    }
+    if (!isMember) {
+      return sponsoredOnboardingCommunities.length > 0
+        ? sponsoredOnboardingCommunities
+        : allSortedCommunities;
+    }
     return leagueCommunities;
-  }, [debouncedSearchQuery, searchedCommunities, isMember, sponsoredOnboardingCommunities, leagueCommunities]);
+  }, [
+    debouncedSearchQuery,
+    searchedCommunities,
+    browseScope,
+    allSortedCommunities,
+    isMember,
+    sponsoredOnboardingCommunities,
+    leagueCommunities,
+  ]);
 
   const selectedCommunity = useMemo(
     () => communitiesList.find((c) => c.id === selectedCommunityId) || null,
@@ -325,14 +349,36 @@ export const CommunitiesView: React.FC<{ onBackToCity?: () => void }> = () => {
     const isSubbed = subscribedChannelHandles.some((h) => h.trim().toLowerCase() === normalized);
 
     if (!isSubbed) {
+      playSoundAndHaptic('error', soundEnabled, hapticsEnabled);
       setChannelWarningText(gT.commNotSubscribedWarn(comm.channelUsername));
       return;
     }
 
     const ok = joinCommunityAfterChannelVerify(comm.id);
     if (ok) {
+      playSoundAndHaptic('success', soundEnabled, hapticsEnabled);
       setChannelWarningText(null);
       setSelectedCommunityId(null);
+      // Sync updated member count & contribution to backend SQLite
+      const st = useGameStore.getState();
+      fetch('/api/communities/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: comm.id,
+          channelName: comm.name,
+          channelUsername: comm.channelUsername,
+          channelUrl: comm.channelUrl,
+          avatarUrl: comm.avatarUrl,
+          descriptionFa: comm.descriptionFa || '',
+          founderName: comm.founderDisplayName || comm.founderUsername || '@RatsRaceFounder',
+          founderTelegramId: 0,
+          founderLevel: Math.max(3, st.characterLevel || 3),
+          isFounderHidden: comm.isFounderHidden,
+          membersCount: (comm.membersCount || 1) + 1,
+          coinsAllTime: Math.floor((comm.coinsAllTime || 0) + (st.lifetimeMinedCheese || 0)),
+        }),
+      }).catch(() => {});
     }
   };
 
@@ -386,30 +432,14 @@ export const CommunitiesView: React.FC<{ onBackToCity?: () => void }> = () => {
         channelUrl: parsed.channelUrl,
         avatarUrl: finalAvatar,
         descriptionFa: liveChannelProfile?.description || '',
-        founderName: st.username || '@JustRatsFounder',
-        founderTelegramId: st.telegramId || 918273645,
+        founderName: st.username || '@RatsRaceFounder',
+        founderTelegramId: st.telegramId || 0,
         founderLevel: st.characterLevel || 1,
         isFounderHidden: hideFounderOnCreate,
         membersCount: finalSubscribers,
         coinsAllTime: Math.floor(st.lifetimeMinedCheese || 0),
       }),
     }).catch(() => {});
-
-    import('../shared/lib/firebaseClient')
-      .then((fb) =>
-        fb.syncCommunitySquadToFirestore({
-          id: commId,
-          creatorTelegramId: st.telegramId || 918273645,
-          creatorUsername: st.username || '@JustRatsFounder',
-          name: finalTitle,
-          channelHandle: parsed.cleanHandle,
-          botIsAdminVerified: true,
-          creatorOwnershipVerified: true,
-          membersCount: finalSubscribers,
-          totalMinedPool: Math.floor(st.lifetimeMinedCheese || 0),
-        })
-      )
-      .catch(() => {});
 
     setShowOwnerSheet(false);
     setChannelInput('');
@@ -426,28 +456,53 @@ export const CommunitiesView: React.FC<{ onBackToCity?: () => void }> = () => {
         {/* ===================================================================
             1. TOP HEADER BAR
            =================================================================== */}
-        <div className="flex items-center justify-between pt-1">
-          {/* Search Toggle */}
-          <button
-            type="button"
-            data-testid="communities-search-toggle-btn"
-            onClick={() => {
-              setShowSearchBar((v) => !v);
-              if (showSearchBar) setSearchQuery('');
-            }}
-            aria-label={gT.commSearchPlaceholder}
-            className="w-9 h-9 rounded-full bg-[#2D3954] hover:bg-[#364463] flex items-center justify-center text-white/90 active:scale-90 transition"
-          >
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none">
-              <circle cx="11" cy="11" r="7" stroke="currentColor" strokeWidth="2.2" />
-              <path
-                d="M20 20L16.5 16.5"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-              />
-            </svg>
-          </button>
+        <div className="flex items-center justify-between pt-1 gap-2">
+          <div className="flex items-center gap-1.5">
+            {onBackToCity && (
+              <button
+                type="button"
+                data-testid="communities-back-to-city-btn"
+                onClick={() => {
+                  playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+                  onBackToCity();
+                }}
+                aria-label="بازگشت به شهر"
+                className="w-9 h-9 rounded-full bg-[#2D3954] hover:bg-[#364463] flex items-center justify-center text-white/90 active:scale-90 transition"
+              >
+                <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none">
+                  <path
+                    d={isRtl ? 'M9 6L15 12L9 18' : 'M15 6L9 12L15 18'}
+                    stroke="currentColor"
+                    strokeWidth="2.3"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+            )}
+            {/* Search Toggle */}
+            <button
+              type="button"
+              data-testid="communities-search-toggle-btn"
+              onClick={() => {
+                playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+                setShowSearchBar((v) => !v);
+                if (showSearchBar) setSearchQuery('');
+              }}
+              aria-label={gT.commSearchPlaceholder}
+              className="w-9 h-9 rounded-full bg-[#2D3954] hover:bg-[#364463] flex items-center justify-center text-white/90 active:scale-90 transition"
+            >
+              <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none">
+                <circle cx="11" cy="11" r="7" stroke="currentColor" strokeWidth="2.2" />
+                <path
+                  d="M20 20L16.5 16.5"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </button>
+          </div>
 
           {/* Center: League Switcher (ONLY if user is a member) */}
           {isMember ? (
@@ -592,7 +647,7 @@ export const CommunitiesView: React.FC<{ onBackToCity?: () => void }> = () => {
               onClick={(e) => {
                 e.stopPropagation();
                 const st = useGameStore.getState();
-                const botUser = (st.botOwnerConfig?.botUsername || 'JustRatsBot').replace(/^@/, '');
+                const botUser = (st.botOwnerConfig?.botUsername || 'RatsRaceBot').replace(/^@/, '');
                 const inviteUrl = `https://t.me/${botUser}?start=comm_${joinedCommunity.id}_ref_${st.telegramId || 0}`;
                 navigator.clipboard?.writeText(inviteUrl).catch(() => {});
                 addToast(gT.commInviteCopiedToastTitle, inviteUrl, 'success');
@@ -600,6 +655,61 @@ export const CommunitiesView: React.FC<{ onBackToCity?: () => void }> = () => {
               className="px-3.5 py-2 rounded-xl bg-[#2492FF] hover:bg-[#1B84EC] text-white text-[12px] font-bold shrink-0 active:scale-95 transition"
             >
               {gT.commInviteBtn}
+            </button>
+          </div>
+        )}
+
+        {/* COMMUNITY VALUE BANNER (For players who haven't joined yet) */}
+        {!isMember && (
+          <div className="rounded-[16px] bg-gradient-to-br from-[#283B63] via-[#213152] to-[#19243D] border border-sky-400/25 p-3.5 space-y-2 shadow-md">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[13px] font-black text-white">
+                {lang === 'fa' ? '🏛️ به یک جامعه قدرتمند بپیوند!' : '🏛️ Join a Colony Community!'}
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-sky-500/20 border border-sky-400/35 text-[10px] font-black text-sky-200">
+                {communitiesList.length} {lang === 'fa' ? 'جامعه فعال' : 'Active'}
+              </span>
+            </div>
+            <p className="text-[11.5px] text-slate-300 leading-relaxed">
+              {lang === 'fa'
+                ? 'با عضویت در جامعه، تمام سکه‌های استخراجی تو به امتیاز تیمی اضافه می‌شود و در لیگ‌های برنز تا الماس رقابت می‌کنید. در سطح ۳+ می‌توانی کانال خودت را با دکمه (+) ثبت کنی.'
+                : 'Your mined coins boost your squad across Bronze-to-Diamond leagues. Reach Lv.3+ to register your own Telegram channel with the (+) button.'}
+            </p>
+          </div>
+        )}
+
+        {/* BROWSE SCOPE PILL: ALL COMMUNITIES VS BY LEAGUE */}
+        {communitiesList.length > 0 && isMember && (
+          <div className="grid grid-cols-2 gap-1.5 rounded-[13px] bg-[#172136] p-1 border border-white/[0.06]">
+            <button
+              type="button"
+              onClick={() => {
+                playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+                setBrowseScope('all');
+              }}
+              className={`h-[32px] rounded-[9px] text-[12px] font-bold transition ${
+                browseScope === 'all'
+                  ? 'bg-[#2492FF] text-white shadow-sm'
+                  : 'text-[#8E9EB8] hover:text-white'
+              }`}
+            >
+              {lang === 'fa' ? `همه جوامع (${communitiesList.length})` : `All (${communitiesList.length})`}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+                setBrowseScope('league');
+              }}
+              className={`h-[32px] rounded-[9px] text-[12px] font-bold transition ${
+                browseScope === 'league'
+                  ? 'bg-[#2492FF] text-white shadow-sm'
+                  : 'text-[#8E9EB8] hover:text-white'
+              }`}
+            >
+              {lang === 'fa'
+                ? `لیگ ${gT.commLeagueNames[activeLeagueSpec.id] || activeLeagueSpec.titleFa}`
+                : `${gT.commLeagueNames[activeLeagueSpec.id] || activeLeagueSpec.titleFa} League`}
             </button>
           </div>
         )}
@@ -896,6 +1006,27 @@ export const CommunitiesView: React.FC<{ onBackToCity?: () => void }> = () => {
                   type="button"
                   data-testid="step1-subscribe-channel-btn"
                   onClick={() => {
+                    playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+                    const url = selectedCommunity.channelUrl;
+                    if (url) {
+                      const tgWebApp = (
+                        window as unknown as {
+                          Telegram?: {
+                            WebApp?: {
+                              openTelegramLink?: (u: string) => void;
+                              openLink?: (u: string) => void;
+                            };
+                          };
+                        }
+                      )?.Telegram?.WebApp;
+                      if (tgWebApp?.openTelegramLink && url.startsWith('https://t.me/')) {
+                        tgWebApp.openTelegramLink(url);
+                      } else if (tgWebApp?.openLink) {
+                        tgWebApp.openLink(url);
+                      } else {
+                        window.open(url, '_blank', 'noopener,noreferrer');
+                      }
+                    }
                     markChannelSubscribed(selectedCommunity.channelUsername);
                     setChannelWarningText(null);
                     addToast(
@@ -919,7 +1050,7 @@ export const CommunitiesView: React.FC<{ onBackToCity?: () => void }> = () => {
                     type="button"
                     onClick={() => {
                       const st = useGameStore.getState();
-                      const botUser = (st.botOwnerConfig?.botUsername || 'JustRatsBot').replace(
+                      const botUser = (st.botOwnerConfig?.botUsername || 'RatsRaceBot').replace(
                         /^@/,
                         ''
                       );

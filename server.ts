@@ -1,14 +1,14 @@
-import express, { NextFunction, Request, Response } from 'express';
-import { execFile, spawn } from 'node:child_process';
+import 'dotenv/config';
+import cluster from 'node:cluster';
 import crypto from 'node:crypto';
 import dns from 'node:dns';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
+import express, { NextFunction, Request, Response } from 'express';
 
-const execFileAsync = promisify(execFile);
-import { createServer as createViteServer } from 'vite';
 import {
   DatabasePlayerRecord,
   LiveSearchTicket,
@@ -22,61 +22,80 @@ import {
 import {
   SlidingWindowRateLimiter,
   escapeXmlEntities,
+  estimateTelegramAccountAge,
   hashPasswordScrypt,
   inspectImageDataUrlBinary,
   isSafeTelegramCdnUrl,
   issueSignedAdminToken,
+  issueSignedUserToken,
   sanitizeAvatarPath,
   sanitizePlayerId,
   sanitizeUserText,
   stripDangerousKeysDeep,
+  validateTonWalletAddress,
   verifyPasswordScrypt,
   verifySignedAdminToken,
+  verifySignedUserToken,
   verifyTelegramWebAppInitDataBinary,
+  verifyTelegramWebhookSecret,
 } from './src/shared/lib/securityEngine';
-
 import {
-  BotOwnerConfig,
-  DEFAULT_BOT_OWNER_CONFIG,
   evaluateShouldTriggerAutoSnapshot,
-  INITIAL_PROMO_CODES,
-  INITIAL_SPONSOR_QUESTS,
-  ManagedBotUser,
+  isAuthorizedNumericOwnerId,
   ManagedUserStatus,
-  OwnerPromoCode,
-  SponsorQuestItem,
 } from './src/shared/lib/botOwnerEngine';
 import { HypeSubmissionRecord } from './src/shared/lib/hypeZoneEngine';
+import {
+  RETENTION_STAGES,
+  RetentionStageId,
+  buildLocalizedReferralJoinedPayload,
+  buildLocalizedReferralLevelUpPayload,
+  buildLocalizedWelcomeStartPayload,
+  buildRetentionTelegramMessagePayload,
+  getRetentionCallbackFeedback,
+} from './src/shared/lib/retentionNotificationsEngine';
+import { RatsRaceDatabaseEngine, ServerCommunityRecord } from './server/databaseEngine';
+
+const brotliCompressAsync = promisify(zlib.brotliCompress);
+const gzipAsync = promisify(zlib.gzip);
 
 dns.setDefaultResultOrder('ipv4first');
 
-const PORT = 3000;
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const DB_FILE = path.join(DATA_DIR, 'negotiations_players_db.json');
-const STATE_DB_FILE = path.join(DATA_DIR, 'backend_state_db.json');
+const PORT = Math.max(1, Number(process.env.PORT) || 3000);
+const DATA_DIR = path.resolve(process.cwd(), process.env.DATA_DIR || 'data');
 
-// Pre-compute salted Scrypt hash for owner password at boot (never compare raw plaintext strings on request)
-const ACTIVE_OWNER_PASSWORD_SCRYPT_HASH: string = (() => {
+// Pre-compute salted Scrypt hash for owner password at boot
+const ACTIVE_OWNER_PASSWORD_SCRYPT_HASH: string | null = (() => {
   const preHashed = (process.env.OWNER_PASSWORD_HASH || '').trim();
   if (preHashed.startsWith('scrypt$')) {
     return preHashed;
   }
-  const rawSecret = process.env.OWNER_PASSWORD || 'mta@88';
-  return hashPasswordScrypt(rawSecret);
+  const rawSecret = (process.env.OWNER_PASSWORD || '').trim();
+  if (rawSecret) {
+    return hashPasswordScrypt(rawSecret);
+  }
+  // Safe local dev fallback ONLY when NODE_ENV !== 'production'
+  if (process.env.NODE_ENV !== 'production') {
+    return hashPasswordScrypt('ratsrace@admin');
+  }
+  return null;
 })();
 
-// Rate limiters per IP
+// O(1) LRU Sliding-Window Rate Limiters (CGNAT-safe: keyed by verified tg:<id> or IP)
 const generalApiRateLimiter = new SlidingWindowRateLimiter({
   windowMs: 60_000,
-  maxRequests: 120,
+  maxRequests: 240,
+  maxTrackedKeys: 100_000,
 });
 const ownerAuthRateLimiter = new SlidingWindowRateLimiter({
   windowMs: 10 * 60_000,
-  maxRequests: 5,
+  maxRequests: 6,
+  maxTrackedKeys: 20_000,
 });
 const avatarGenRateLimiter = new SlidingWindowRateLimiter({
   windowMs: 5 * 60_000,
   maxRequests: 10,
+  maxTrackedKeys: 30_000,
 });
 
 function getClientIp(req: Request): string {
@@ -96,7 +115,11 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
       const k = part.slice(0, idx).trim();
       const v = part.slice(idx + 1).trim();
       if (k && !k.startsWith('__')) {
-        out[k] = decodeURIComponent(v);
+        try {
+          out[k] = decodeURIComponent(v);
+        } catch {
+          out[k] = v;
+        }
       }
     }
   }
@@ -104,36 +127,144 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
 }
 
 function isRequestAdminAuthorized(req: Request): boolean {
-  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+  const authHeader =
+    typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
   if (authHeader.toLowerCase().startsWith('bearer ')) {
     const bearerToken = authHeader.slice(7).trim();
     if (verifySignedAdminToken(bearerToken)) return true;
   }
-  const xAdminToken = typeof req.headers['x-admin-token'] === 'string' ? req.headers['x-admin-token'].trim() : '';
+  const xAdminToken =
+    typeof req.headers['x-admin-token'] === 'string' ? req.headers['x-admin-token'].trim() : '';
   if (xAdminToken && verifySignedAdminToken(xAdminToken)) return true;
 
   const cookies = parseCookies(req.headers.cookie);
+  if (cookies.rr_admin_session && verifySignedAdminToken(cookies.rr_admin_session)) {
+    return true;
+  }
   if (cookies.jr_admin_session && verifySignedAdminToken(cookies.jr_admin_session)) {
     return true;
   }
   return false;
 }
 
+function getVerifiedTelegramUserIdFromRequest(req: Request): number | null {
+  // 1. Fresh signed Telegram WebApp initData header ALWAYS takes highest priority
+  //    so switching between multiple accounts in the same Telegram client never uses a stale cookie!
+  const rawInitData =
+    typeof req.headers['x-telegram-init-data'] === 'string'
+      ? req.headers['x-telegram-init-data'].trim()
+      : '';
+  const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+  if (rawInitData && botToken) {
+    const v = verifyTelegramWebAppInitDataBinary(rawInitData, botToken);
+    if (v.valid && v.user?.id) return v.user.id;
+  }
+
+  // 2. Explicit per-session signed user token header
+  const xUserToken =
+    typeof req.headers['x-user-token'] === 'string' ? req.headers['x-user-token'].trim() : '';
+  if (xUserToken) {
+    const check = verifySignedUserToken(xUserToken);
+    if (check.valid && check.telegramId) return check.telegramId;
+  }
+
+  // 3. Fallback to HttpOnly cookie only when neither header is provided
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieToken = cookies.rr_tg_auth || cookies.jr_tg_auth;
+  if (cookieToken) {
+    const check = verifySignedUserToken(cookieToken);
+    if (check.valid && check.telegramId) return check.telegramId;
+  }
+
+  return null;
+}
+
+function resolveStartBannerFilePath(): string | null {
+  const candidates = [
+    path.join(process.cwd(), 'public', 'assets', 'bot', 'start_welcome_banner.jpg'),
+    path.join(process.cwd(), 'dist', 'assets', 'bot', 'start_welcome_banner.jpg'),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+async function sendTelegramWelcomePhotoOrText(params: {
+  botToken: string;
+  chatId: number;
+  captionHtml: string;
+  replyMarkup?: Record<string, unknown>;
+}): Promise<void> {
+  const bannerPath = resolveStartBannerFilePath();
+  if (bannerPath) {
+    try {
+      const fileBytes = fs.readFileSync(bannerPath);
+      const form = new FormData();
+      form.append('chat_id', String(params.chatId));
+      form.append('caption', params.captionHtml.slice(0, 1020));
+      form.append('parse_mode', 'HTML');
+      if (params.replyMarkup) {
+        form.append('reply_markup', JSON.stringify(params.replyMarkup));
+      }
+      form.append('photo', new Blob([fileBytes], { type: 'image/jpeg' }), 'ratsrace_welcome.jpg');
+
+      const photoResp = await fetch(`https://api.telegram.org/bot${params.botToken}/sendPhoto`, {
+        method: 'POST',
+        body: form,
+      });
+      const photoJson = (await photoResp.json().catch(() => null)) as { ok?: boolean } | null;
+      if (photoResp.ok && photoJson?.ok) {
+        return;
+      }
+    } catch {
+      // Fallback cleanly to sendMessage below
+    }
+  }
+
+  await fetch(`https://api.telegram.org/bot${params.botToken}/sendMessage`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      chat_id: params.chatId,
+      text: params.captionHtml,
+      parse_mode: 'HTML',
+      ...(params.replyMarkup ? { reply_markup: params.replyMarkup } : {}),
+    }),
+  }).catch(() => {});
+}
+
 function isAllowedOrigin(origin: string | undefined, hostHeader: string | undefined): boolean {
-  if (!origin) return true; // Same-origin GET/HEAD or non-browser request
+  if (!origin) return true;
   try {
     const parsed = new URL(origin);
     const host = parsed.hostname.toLowerCase();
     if (hostHeader && parsed.host.toLowerCase() === hostHeader.toLowerCase()) {
       return true;
     }
+    const configuredUrls = [
+      process.env.PUBLIC_APP_URL || '',
+      process.env.APP_URL || '',
+      ...(process.env.ALLOWED_ORIGINS || '').split(','),
+    ]
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const rawUrl of configuredUrls) {
+      try {
+        const appHost = new URL(rawUrl).host.toLowerCase();
+        if (parsed.host.toLowerCase() === appHost) return true;
+      } catch {
+        // ignore invalid URL
+      }
+    }
     if (
       host === 'localhost' ||
       host === '127.0.0.1' ||
+      host.endsWith('.pages.dev') ||
+      host.endsWith('.sslip.io') ||
       host.endsWith('.run.app') ||
-      host.endsWith('.google.com') ||
-      host.endsWith('.aistudio.google.com') ||
-      host.endsWith('.telegram.org')
+      host.endsWith('.telegram.org') ||
+      host.endsWith('.t.me')
     ) {
       return true;
     }
@@ -155,14 +286,17 @@ interface CachedTelegramChannelInfo {
   fetchedAt: number;
 }
 
-const MAX_CHANNEL_CACHE_ENTRIES = 500;
-const MAX_AVATAR_BYTES_CACHE_ENTRIES = 350;
-const MAX_IP_CLUSTER_ENTRIES = 2000;
+const MAX_CHANNEL_CACHE_ENTRIES = 1_000;
+const MAX_AVATAR_BYTES_CACHE_ENTRIES = 500;
+const MAX_IP_CLUSTER_ENTRIES = 25_000;
 
 const telegramChannelCache = new Map<string, CachedTelegramChannelInfo>();
 const telegramImageBytesCache = new Map<string, { buffer: Buffer; contentType: string }>();
 const inFlightChannelInfoRequests = new Map<string, Promise<CachedTelegramChannelInfo>>();
-const inFlightAvatarImageRequests = new Map<string, Promise<{ buffer: Buffer; contentType: string } | null>>();
+const inFlightAvatarImageRequests = new Map<
+  string,
+  Promise<{ buffer: Buffer; contentType: string } | null>
+>();
 const ipToTelegramIdsMap = new Map<string, Set<number>>();
 
 function setBoundedMapEntry<K, V>(map: Map<K, V>, key: K, value: V, maxEntries: number): void {
@@ -222,14 +356,14 @@ async function fetchTelegramChannelInfo(rawHandle: string): Promise<CachedTelegr
 
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 5500);
+      const timer = setTimeout(() => controller.abort(), 5000);
       const resp = await fetch(`https://t.me/${encodeURIComponent(slug)}`, {
         headers: {
           'User-Agent':
-            'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+            'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
           Accept: 'text/html,application/xhtml+xml',
         },
-        redirect: 'manual', // Prevent open redirect SSRF
+        redirect: 'manual',
         signal: controller.signal,
       });
       clearTimeout(timer);
@@ -249,13 +383,10 @@ async function fetchTelegramChannelInfo(rawHandle: string): Promise<CachedTelegr
         }
         if (ogDescMatch?.[1]) {
           const parsedDesc = sanitizeUserText(decodeHtmlEntities(ogDescMatch[1]), 180);
-          if (parsedDesc) {
-            description = parsedDesc;
-          }
+          if (parsedDesc) description = parsedDesc;
         }
         if (ogImageMatch?.[1]) {
           const candidateUrl = decodeHtmlEntities(ogImageMatch[1]).trim();
-          // Strict SSRF validation: only https://*.telesco.pe or *.telegram.org allowed
           if (isSafeTelegramCdnUrl(candidateUrl) && candidateUrl.includes('telesco.pe')) {
             cdnImageUrl = candidateUrl;
           }
@@ -270,7 +401,7 @@ async function fetchTelegramChannelInfo(rawHandle: string): Promise<CachedTelegr
         isVerified = html.includes('verified-icon');
       }
     } catch {
-      // Fallback to clean Telegram channel defaults if offline or unreachable
+      // Fallback cleanly if t.me is unreachable
     }
 
     const info: CachedTelegramChannelInfo = {
@@ -317,7 +448,7 @@ function buildTelegramInitialsAvatarSvg(title: string, slug: string): string {
   const rawInitials =
     words.length >= 2
       ? `${words[0][0] || ''}${words[1][0] || ''}`.toUpperCase()
-      : (safeTitle.slice(0, 2) || 'TG').toUpperCase();
+      : (safeTitle.slice(0, 2) || 'RR').toUpperCase();
   const safeInitials = escapeXmlEntities(rawInitials);
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
@@ -330,293 +461,6 @@ function buildTelegramInitialsAvatarSvg(title: string, slug: string): string {
     <rect width="120" height="120" rx="60" fill="url(#tgGrad)"/>
     <text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="#FFFFFF" font-family="system-ui, -apple-system, sans-serif" font-weight="800" font-size="44">${safeInitials}</text>
   </svg>`;
-}
-
-function loadPlayersDb(): DatabasePlayerRecord[] {
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-    }
-    if (!fs.existsSync(DB_FILE)) {
-      const initial = [...SEEDED_DATABASE_PLAYERS];
-      fs.writeFileSync(DB_FILE, JSON.stringify(initial, null, 2), { encoding: 'utf8', mode: 0o600 });
-      return initial;
-    }
-    const raw = fs.readFileSync(DB_FILE, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed;
-    }
-  } catch (err) {
-    console.error('Failed to read players DB, using seeded defaults:', err);
-  }
-  return [...SEEDED_DATABASE_PLAYERS];
-}
-
-let playersDatabase: DatabasePlayerRecord[] = loadPlayersDb();
-const playersByIdIndex = new Map<string, { index: number; record: DatabasePlayerRecord }>();
-const playersByLevelIndex = new Map<number, DatabasePlayerRecord[]>();
-
-function rebuildPlayersIndexes(): void {
-  playersByIdIndex.clear();
-  playersByLevelIndex.clear();
-  for (let i = 0; i < playersDatabase.length; i++) {
-    const p = playersDatabase[i];
-    playersByIdIndex.set(p.id, { index: i, record: p });
-    const lvlBucket = playersByLevelIndex.get(p.level) || [];
-    lvlBucket.push(p);
-    playersByLevelIndex.set(p.level, lvlBucket);
-  }
-}
-rebuildPlayersIndexes();
-
-// Atomic asynchronous debounced background disk writer with 0o600 file permissions
-let pendingDbFlushTimer: ReturnType<typeof setTimeout> | null = null;
-let isDbFlushing = false;
-
-function scheduleAsyncPlayersDbSave(): void {
-  if (pendingDbFlushTimer) {
-    clearTimeout(pendingDbFlushTimer);
-  }
-  pendingDbFlushTimer = setTimeout(async () => {
-    pendingDbFlushTimer = null;
-    if (isDbFlushing) return;
-    isDbFlushing = true;
-    const tmpFile = `${DB_FILE}.${process.pid}.tmp`;
-    try {
-      await fs.promises.mkdir(DATA_DIR, { recursive: true, mode: 0o700 });
-      const payload = JSON.stringify(playersDatabase, null, 2);
-      await fs.promises.writeFile(tmpFile, payload, { encoding: 'utf8', mode: 0o600 });
-      await fs.promises.rename(tmpFile, DB_FILE);
-    } catch (err) {
-      console.error('Background DB flush error:', err);
-    } finally {
-      isDbFlushing = false;
-    }
-  }, 500);
-}
-
-export interface ServerReferralEntry {
-  id: string;
-  name: string;
-  handle: string;
-  isPremium: boolean;
-  level: number;
-  earnedForYou: number;
-  unclaimedBonus: number;
-  isTeddyFriend?: boolean;
-}
-
-export interface ServerCommunityRecord {
-  id: string;
-  channelName: string;
-  channelUsername: string;
-  channelUrl: string;
-  avatarUrl: string;
-  descriptionFa: string;
-  founderName: string;
-  founderTelegramId: number;
-  isFounderHidden: boolean;
-  membersCount: number;
-  coinsAllTime: number;
-  coinsWeekly: number;
-  coinsDaily: number;
-  starsSupportPool: number;
-  createdAt: number;
-}
-
-export interface PersistentBackendState {
-  users: Record<string, ManagedBotUser & { avatarSrc?: string; wins?: number; xp?: number; totalWon?: number }>;
-  referralsByInviter: Record<string, ServerReferralEntry[]>;
-  hypeSubmissions: HypeSubmissionRecord[];
-  promoCodes: OwnerPromoCode[];
-  promoRedemptionsByUser: Record<string, string[]>;
-  communities: ServerCommunityRecord[];
-  sponsorQuests: SponsorQuestItem[];
-  botOwnerConfig: BotOwnerConfig;
-}
-
-function loadBackendState(): PersistentBackendState {
-  const defaultState: PersistentBackendState = {
-    users: {},
-    referralsByInviter: {},
-    hypeSubmissions: [],
-    promoCodes: [...INITIAL_PROMO_CODES],
-    promoRedemptionsByUser: {},
-    communities: [],
-    sponsorQuests: [...INITIAL_SPONSOR_QUESTS],
-    botOwnerConfig: { ...DEFAULT_BOT_OWNER_CONFIG },
-  };
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-    }
-    if (!fs.existsSync(STATE_DB_FILE)) {
-      fs.writeFileSync(STATE_DB_FILE, JSON.stringify(defaultState, null, 2), {
-        encoding: 'utf8',
-        mode: 0o600,
-      });
-      return defaultState;
-    }
-    const raw = fs.readFileSync(STATE_DB_FILE, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object') {
-      return {
-        users: parsed.users && typeof parsed.users === 'object' ? parsed.users : {},
-        referralsByInviter:
-          parsed.referralsByInviter && typeof parsed.referralsByInviter === 'object'
-            ? parsed.referralsByInviter
-            : {},
-        hypeSubmissions: Array.isArray(parsed.hypeSubmissions) ? parsed.hypeSubmissions : [],
-        promoCodes:
-          Array.isArray(parsed.promoCodes) && parsed.promoCodes.length > 0
-            ? parsed.promoCodes
-            : [...INITIAL_PROMO_CODES],
-        promoRedemptionsByUser:
-          parsed.promoRedemptionsByUser && typeof parsed.promoRedemptionsByUser === 'object'
-            ? parsed.promoRedemptionsByUser
-            : {},
-        communities: Array.isArray(parsed.communities) ? parsed.communities : [],
-        sponsorQuests:
-          Array.isArray(parsed.sponsorQuests) && parsed.sponsorQuests.length > 0
-            ? parsed.sponsorQuests
-            : [...INITIAL_SPONSOR_QUESTS],
-        botOwnerConfig:
-          parsed.botOwnerConfig && typeof parsed.botOwnerConfig === 'object'
-            ? { ...DEFAULT_BOT_OWNER_CONFIG, ...parsed.botOwnerConfig }
-            : { ...DEFAULT_BOT_OWNER_CONFIG },
-      };
-    }
-  } catch (err) {
-    console.error('Failed to read backend state DB, using defaults:', err);
-  }
-  return defaultState;
-}
-
-const backendState: PersistentBackendState = loadBackendState();
-let pendingStateFlushTimer: ReturnType<typeof setTimeout> | null = null;
-let isStateFlushing = false;
-
-// 17. Precomputed & Cached Dashboard Statistics (invalidated only on state write)
-interface PrecomputedDashboardStats {
-  totalUsers: number;
-  activeUsers: number;
-  bannedUsers: number;
-  vipUsers: number;
-  walletsConnectedCount: number;
-  totalCoinsInCirculation: number;
-  totalProfitPerHour: number;
-  totalStarsSpent: number;
-  communitiesCount: number;
-  computedAtIso: string;
-}
-
-let cachedDashboardStats: PrecomputedDashboardStats | null = null;
-
-function getPrecomputedDashboardStats(): PrecomputedDashboardStats {
-  if (cachedDashboardStats) {
-    return cachedDashboardStats;
-  }
-  const usersList = Object.values(backendState.users);
-  let activeUsers = 0;
-  let bannedUsers = 0;
-  let vipUsers = 0;
-  let walletsConnectedCount = 0;
-  let totalCoinsInCirculation = 0;
-  let totalProfitPerHour = 0;
-  let totalStarsSpent = 0;
-
-  for (const u of usersList) {
-    if (u.status === 'banned') {
-      bannedUsers += 1;
-    } else {
-      activeUsers += 1;
-    }
-    if (u.status === 'vip_ambassador' || u.isPremium) {
-      vipUsers += 1;
-    }
-    if (u.walletAddress && u.walletAddress.trim().length > 10) {
-      walletsConnectedCount += 1;
-    }
-    totalCoinsInCirculation += Math.max(0, Number(u.balanceCoins) || 0);
-    totalProfitPerHour += Math.max(0, Number(u.profitPerHour) || 0);
-    totalStarsSpent += Math.max(0, Number(u.starsSpent) || 0);
-  }
-
-  cachedDashboardStats = {
-    totalUsers: usersList.length,
-    activeUsers,
-    bannedUsers,
-    vipUsers,
-    walletsConnectedCount,
-    totalCoinsInCirculation,
-    totalProfitPerHour,
-    totalStarsSpent,
-    communitiesCount: backendState.communities.length,
-    computedAtIso: new Date().toISOString(),
-  };
-  return cachedDashboardStats;
-}
-
-function scheduleAsyncBackendStateSave(): void {
-  cachedDashboardStats = null;
-  if (pendingStateFlushTimer) {
-    clearTimeout(pendingStateFlushTimer);
-  }
-  pendingStateFlushTimer = setTimeout(async () => {
-    pendingStateFlushTimer = null;
-    if (isStateFlushing) return;
-    isStateFlushing = true;
-    const tmpFile = `${STATE_DB_FILE}.${process.pid}.tmp`;
-    try {
-      await fs.promises.mkdir(DATA_DIR, { recursive: true, mode: 0o700 });
-      const payload = JSON.stringify(backendState, null, 2);
-      await fs.promises.writeFile(tmpFile, payload, { encoding: 'utf8', mode: 0o600 });
-      await fs.promises.rename(tmpFile, STATE_DB_FILE);
-    } catch (err) {
-      console.error('Background state DB flush error:', err);
-    } finally {
-      isStateFlushing = false;
-    }
-  }, 400);
-}
-
-function flushAllDatabasesSynchronously(): void {
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-    }
-    fs.writeFileSync(DB_FILE, JSON.stringify(playersDatabase, null, 2), {
-      encoding: 'utf8',
-      mode: 0o600,
-    });
-    fs.writeFileSync(STATE_DB_FILE, JSON.stringify(backendState, null, 2), {
-      encoding: 'utf8',
-      mode: 0o600,
-    });
-  } catch (err) {
-    console.error('Synchronous shutdown DB flush error:', err);
-  }
-}
-
-process.on('SIGINT', () => {
-  flushAllDatabasesSynchronously();
-  process.exit(0);
-});
-process.on('SIGTERM', () => {
-  flushAllDatabasesSynchronously();
-  process.exit(0);
-});
-
-const activeSearchTickets = new Map<string, LiveSearchTicket>();
-
-function cleanupExpiredTickets(): void {
-  const now = Date.now();
-  for (const [key, ticket] of activeSearchTickets.entries()) {
-    if (now - ticket.createdAt > 30_000) {
-      activeSearchTickets.delete(key);
-    }
-  }
 }
 
 const VALID_MOVES = new Set<NegotiationMove>(['rock', 'paper', 'scissors']);
@@ -644,16 +488,57 @@ function sanitizeSkills(raw: unknown): DatabasePlayerRecord['skills'] {
   };
 }
 
-async function startServer() {
+async function startWorkerServer(): Promise<void> {
+  const dbEngine = new RatsRaceDatabaseEngine({ dataDir: DATA_DIR });
+
+  const shutdownGracefully = () => {
+    dbEngine.close();
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdownGracefully);
+  process.on('SIGTERM', shutdownGracefully);
+
+  const activeSearchTickets = new Map<string, LiveSearchTicket>();
+
+  function cleanupExpiredTickets(): void {
+    const now = Date.now();
+    for (const [key, ticket] of activeSearchTickets.entries()) {
+      if (now - ticket.createdAt > 30_000) {
+        activeSearchTickets.delete(key);
+      }
+    }
+  }
+
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
 
-  // 0. Global Security Headers, CORS, CSRF, Cookie & Rate-Limit Middleware
+  // 0. Dynamic TON Connect 2.0 Manifest (Works on ANY domain automatically + Permissive Wallet Bridge CORS)
+  app.get('/tonconnect-manifest.json', (req, res) => {
+    const proto =
+      req.headers['x-forwarded-proto'] === 'https' || req.secure || process.env.NODE_ENV === 'production'
+        ? 'https'
+        : 'http';
+    const host = sanitizeUserText(req.headers.host || `localhost:${PORT}`, 128);
+    const baseUrl = (process.env.APP_URL || `${proto}://${host}`).replace(/\/+$/, '');
+
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.json({
+      url: baseUrl,
+      name: 'RatsRace',
+      iconUrl: `${baseUrl}/pwa-192x192.png`,
+      termsOfUseUrl: `${baseUrl}/`,
+      privacyPolicyUrl: `${baseUrl}/`,
+    });
+  });
+
+  // 0A. Global Security Headers, CORS, Session Cookie, CGNAT-Safe Rate Limiter & Async Compression
   app.use((req, res, next) => {
     const startHr = process.hrtime.bigint();
     const isProd = process.env.NODE_ENV === 'production';
 
-    // Hardened HTTP Security Headers
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-DNS-Prefetch-Control', 'off');
     res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
@@ -662,7 +547,9 @@ async function startServer() {
       'Permissions-Policy',
       'camera=(self), microphone=(), geolocation=(), payment=(), usb=()'
     );
-    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    if (isProd) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     res.setHeader(
       'Content-Security-Policy',
       [
@@ -673,35 +560,35 @@ async function startServer() {
         "font-src 'self' https://fonts.gstatic.com data:",
         "img-src 'self' data: blob: https:",
         "connect-src 'self' ws: wss: https:",
-        "frame-src 'self' https://*.firebaseapp.com https://*.google.com https://accounts.google.com",
-        "frame-ancestors 'self' https://*.google.com https://*.aistudio.google.com https://*.run.app https://web.telegram.org https://*.telegram.org",
+        "frame-src 'self' https://*.telegram.org https://connect.tonhubx.com https://*.ton.org https://*.firebaseapp.com https://*.google.com",
+        "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org https://*.t.me",
         "base-uri 'self'",
         "object-src 'none'",
       ].join('; ')
     );
 
-    // Issue HttpOnly session cookie if not present
     const cookies = parseCookies(req.headers.cookie);
-    if (!cookies.jr_sid) {
+    if (!cookies.rr_sid) {
       const sid = crypto.randomBytes(16).toString('hex');
       const secureFlag = isProd ? '; Secure; SameSite=None' : '; SameSite=Lax';
-      res.append('Set-Cookie', `jr_sid=${sid}; Path=/; HttpOnly; Max-Age=86400${secureFlag}`);
+      res.append('Set-Cookie', `rr_sid=${sid}; Path=/; HttpOnly; Max-Age=86400${secureFlag}`);
     }
 
-    // Strict CORS & CSRF Origin Check on /api/*
     if (req.path.startsWith('/api/')) {
       const origin = req.headers.origin;
       const host = req.headers.host;
-      if (!isAllowedOrigin(origin, host)) {
+      // Telegram webhook comes from Telegram servers without browser Origin
+      if (req.path !== '/api/telegram/webhook' && !isAllowedOrigin(origin, host)) {
         res.status(403).json({ ok: false, error: 'Forbidden cross-origin request' });
         return;
       }
       if (origin) {
         res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
         res.setHeader(
           'Access-Control-Allow-Headers',
-          'Content-Type, Authorization, X-Admin-Token, X-Telegram-Init-Data, X-CSRF-Token'
+          'Content-Type, Authorization, X-Admin-Token, X-User-Token, X-Telegram-Init-Data, X-Requested-With'
         );
         res.setHeader('Vary', 'Origin, Accept-Encoding');
       }
@@ -710,26 +597,30 @@ async function startServer() {
         return;
       }
 
-      // General API Rate Limiting
-      const clientIp = getClientIp(req);
-      const rateStatus = generalApiRateLimiter.check(clientIp);
-      res.setHeader('X-RateLimit-Limit', '120');
-      res.setHeader('X-RateLimit-Remaining', String(rateStatus.remaining));
-      if (!rateStatus.allowed) {
-        res.setHeader('Retry-After', String(rateStatus.retryAfterSec));
-        res.status(429).json({
-          ok: false,
-          error: 'Too many requests. Please slow down.',
-          retryAfterSec: rateStatus.retryAfterSec,
-        });
-        return;
+      // CGNAT-safe rate-limit key: per-Telegram-user when verified, otherwise per-IP
+      if (req.path !== '/api/telegram/webhook' && req.path !== '/api/health' && req.path !== '/api/ready') {
+        const verifiedTid = getVerifiedTelegramUserIdFromRequest(req);
+        const rateKey = verifiedTid ? `tg:${verifiedTid}` : `ip:${getClientIp(req)}`;
+        const rateStatus = generalApiRateLimiter.check(rateKey);
+        res.setHeader('X-RateLimit-Limit', '240');
+        res.setHeader('X-RateLimit-Remaining', String(rateStatus.remaining));
+        if (!rateStatus.allowed) {
+          res.setHeader('Retry-After', String(rateStatus.retryAfterSec));
+          res.status(429).json({
+            ok: false,
+            error: 'Too many requests. Please slow down.',
+            retryAfterSec: rateStatus.retryAfterSec,
+          });
+          return;
+        }
       }
     }
 
     if (req.path.startsWith('/assets/')) {
-      res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
     }
 
+    // Non-blocking ETag + Async libuv Brotli/Gzip JSON responder
     const originalJson = res.json.bind(res);
     res.json = ((body: unknown) => {
       const elapsedMs = Number(process.hrtime.bigint() - startHr) / 1_000_000;
@@ -739,7 +630,6 @@ async function startServer() {
       const rawJson = JSON.stringify(body);
       const rawBuffer = Buffer.from(rawJson, 'utf8');
 
-      // 14 & 15. ETag + 304 Not Modified + Stale-While-Revalidate for GET API endpoints
       if (req.method === 'GET' && res.statusCode === 200) {
         const hashHex = crypto.createHash('sha1').update(rawBuffer).digest('hex').slice(0, 16);
         const etag = `W/"${rawBuffer.byteLength.toString(16)}-${hashHex}"`;
@@ -749,37 +639,43 @@ async function startServer() {
           if (
             req.path === '/api/app-config' ||
             req.path === '/api/communities' ||
-            req.path === '/api/users/leaderboard' ||
-            req.path === '/api/admin/dashboard-stats'
+            req.path === '/api/users/leaderboard'
           ) {
-            res.setHeader('Cache-Control', 'public, max-age=5, stale-while-revalidate=60');
+            res.setHeader('Cache-Control', 'public, max-age=3, stale-while-revalidate=30');
           } else {
-            res.setHeader('Cache-Control', 'private, max-age=0, stale-while-revalidate=30');
+            res.setHeader('Cache-Control', 'private, max-age=0, must-revalidate');
           }
         }
 
-        const clientIfNoneMatch = req.headers['if-none-match'];
-        if (clientIfNoneMatch && clientIfNoneMatch === etag) {
+        if (req.headers['if-none-match'] === etag) {
           res.status(304).end();
           return res;
         }
       }
 
       const acceptEncoding = String(req.headers['accept-encoding'] || '');
-      if (rawBuffer.byteLength >= 1024) {
+      if (rawBuffer.byteLength >= 1536) {
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
         res.setHeader('Vary', 'Accept-Encoding');
         if (acceptEncoding.includes('br')) {
-          const compressed = zlib.brotliCompressSync(rawBuffer, {
+          void brotliCompressAsync(rawBuffer, {
             params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
-          });
-          res.setHeader('Content-Encoding', 'br');
-          return res.send(compressed);
+          })
+            .then((compressed) => {
+              res.setHeader('Content-Encoding', 'br');
+              res.send(compressed);
+            })
+            .catch(() => originalJson(body));
+          return res;
         }
         if (acceptEncoding.includes('gzip')) {
-          const compressed = zlib.gzipSync(rawBuffer, { level: 6 });
-          res.setHeader('Content-Encoding', 'gzip');
-          return res.send(compressed);
+          void gzipAsync(rawBuffer, { level: 5 })
+            .then((compressed) => {
+              res.setHeader('Content-Encoding', 'gzip');
+              res.send(compressed);
+            })
+            .catch(() => originalJson(body));
+          return res;
         }
       }
 
@@ -789,7 +685,6 @@ async function startServer() {
     next();
   });
 
-  // Scoped 6MB JSON parser ONLY for the selfie avatar upload endpoint; 128KB strict limit for all other routes
   const avatarJsonParser = express.json({ limit: '6mb' });
   const defaultJsonParser = express.json({ limit: '128kb' });
 
@@ -803,7 +698,6 @@ async function startServer() {
     return defaultJsonParser(req, res, next);
   });
 
-  // Prototype Pollution & NoSQL Operator Sanitizer Middleware
   app.use((req, _res, next) => {
     if (req.body && typeof req.body === 'object') {
       req.body = stripDangerousKeysDeep(req.body);
@@ -814,7 +708,7 @@ async function startServer() {
     next();
   });
 
-  // 0B. Binary-Level Telegram WebApp `initData` Cryptographic Verification Endpoint
+  // 0B. Binary-Level Telegram WebApp `initData` Verification (Issues USER Token — NEVER Admin Token!)
   app.post('/api/auth/telegram-webapp', (req, res) => {
     const rawInitData = String(
       req.body?.initData || req.headers['x-telegram-init-data'] || ''
@@ -831,7 +725,7 @@ async function startServer() {
     }
 
     const verification = verifyTelegramWebAppInitDataBinary(rawInitData, botToken);
-    if (!verification.valid) {
+    if (!verification.valid || !verification.user?.id) {
       res.status(401).json({
         ok: false,
         verified: false,
@@ -842,62 +736,135 @@ async function startServer() {
 
     const isProd = process.env.NODE_ENV === 'production';
     const secureFlag = isProd ? '; Secure; SameSite=None' : '; SameSite=Lax';
-    const signedToken = issueSignedAdminToken(86_400);
+    const userToken = issueSignedUserToken(verification.user.id, 86_400);
     res.append(
       'Set-Cookie',
-      `jr_tg_auth=${signedToken}; Path=/; HttpOnly; Max-Age=86400${secureFlag}`
+      `rr_tg_auth=${userToken}; Path=/; HttpOnly; Max-Age=86400${secureFlag}`
     );
+
+    const ageProfile = estimateTelegramAccountAge(verification.user.id);
+    dbEngine.registerBotPrivateChatContact({
+      telegramId: verification.user.id,
+      username: verification.user.username,
+      displayName: [verification.user.first_name, verification.user.last_name]
+        .filter(Boolean)
+        .join(' ')
+        .trim(),
+      langCode: verification.user.language_code,
+      isPremium: Boolean(verification.user.is_premium),
+    });
+
+    const ownerEnvRaw =
+      (process.env.OWNER || process.env.VITE_OWNER || dbEngine.getBotOwnerConfig().envOwnerHandle || '').trim();
+    const isOwner = isAuthorizedNumericOwnerId(verification.user.id, ownerEnvRaw);
+    const cloudState = dbEngine.getUserCloudState(verification.user.id);
+    const referrals = dbEngine.getReferrals(verification.user.id);
+    const storedUser = dbEngine.getUserByTelegramId(verification.user.id);
 
     res.json({
       ok: true,
       verified: true,
+      userToken,
       user: verification.user,
+      accountAge: ageProfile,
+      startParam: verification.startParam,
       authDateSec: verification.authDateSec,
+      isOwner,
+      cloudState,
+      referrals,
+      storedProfile: storedUser
+        ? {
+            level: storedUser.level,
+            balanceCoins: storedUser.balanceCoins,
+            lifetimeMinedCoins: storedUser.lifetimeMinedCoins,
+            profitPerHour: storedUser.profitPerHour,
+            starsSpent: storedUser.starsSpent,
+            walletAddress: storedUser.walletAddress,
+            referralsCount: storedUser.referralsCount,
+            streakDay: storedUser.streakDay,
+          }
+        : null,
     });
   });
 
-  // 1. Start Matchmaking Search (Strict server-side input validation + O(1) indexed DB upsert)
+  // 0B. Verified Current Account Snapshot & Owner Status Check (Multi-Account Isolation + Owner Free Avatar)
+  app.get('/api/users/me', (req, res) => {
+    const verifiedTid = getVerifiedTelegramUserIdFromRequest(req);
+    const queryTid = Math.max(0, Math.floor(Number(req.query.telegramId) || 0));
+    const hasBotToken = Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim());
+    const isProd = process.env.NODE_ENV === 'production';
+    const telegramId = verifiedTid || (!isProd || !hasBotToken ? queryTid : 0);
+
+    if (!telegramId) {
+      res.status(401).json({ ok: false, error: 'Unauthorized' });
+      return;
+    }
+
+    const ownerEnvRaw =
+      (process.env.OWNER || process.env.VITE_OWNER || dbEngine.getBotOwnerConfig().envOwnerHandle || '').trim();
+    const isOwner = isAuthorizedNumericOwnerId(telegramId, ownerEnvRaw);
+    const cloudState = dbEngine.getUserCloudState(telegramId);
+    const referrals = dbEngine.getReferrals(telegramId);
+    const storedUser = dbEngine.getUserByTelegramId(telegramId);
+
+    res.json({
+      ok: true,
+      telegramId,
+      isOwner,
+      cloudState,
+      referrals,
+      storedProfile: storedUser
+        ? {
+            level: storedUser.level,
+            balanceCoins: storedUser.balanceCoins,
+            lifetimeMinedCoins: storedUser.lifetimeMinedCoins,
+            profitPerHour: storedUser.profitPerHour,
+            starsSpent: storedUser.starsSpent,
+            walletAddress: storedUser.walletAddress,
+            referralsCount: storedUser.referralsCount,
+            streakDay: storedUser.streakDay,
+          }
+        : null,
+    });
+  });
+
+  // 1. Start PvP Matchmaking Search
   app.post('/api/negotiations/matchmake/start', (req, res) => {
     cleanupExpiredTickets();
 
     const body = req.body || {};
-    const playerId = sanitizePlayerId(body.playerId);
+    const telegramId = Math.max(0, Math.floor(Number(body.telegramId) || 0));
+    const playerId = sanitizePlayerId(body.playerId || (telegramId ? `tg_${telegramId}` : ''));
     const nameFa = sanitizeUserText(body.nameFa, 40) || 'موش تریدر';
-    const handle = sanitizeUserText(body.handle, 32).replace(/[^a-zA-Z0-9_]/g, '') || 'Mouse_Trader';
-    const level = Math.max(1, Math.min(14, Math.round(Number(body.level) || 1)));
+    const handle = sanitizeUserText(body.handle, 32).replace(/[^a-zA-Z0-9_]/g, '') || 'RatsRace_Trader';
+    const level = Math.max(1, Math.min(10, Math.round(Number(body.level) || 1)));
     const tierId = sanitizeUserText(body.tierId, 20) || 'bronze';
-    const contractAmount = Math.max(100, Math.min(1_000_000_000, Math.round(Number(body.contractAmount) || 7500)));
+    const contractAmount = Math.max(
+      100,
+      Math.min(100_000_000_000, Math.round(Number(body.contractAmount) || 7500))
+    );
     const strategy = sanitizeMove(body.strategy);
     const skills = sanitizeSkills(body.skills);
     const avatarSrc = sanitizeAvatarPath(body.avatarSrc);
     const excludeOpponentId = sanitizeUserText(body.excludeOpponentId, 64) || undefined;
 
-    const existingEntry = playersByIdIndex.get(playerId);
-    const playerRecord: DatabasePlayerRecord = {
-      id: playerId,
-      nameFa,
-      handle,
-      level,
-      avatarSrc,
-      preferredStrategies: [strategy],
-      skills,
-      wins: existingEntry ? existingEntry.record.wins : 5,
-      xp: existingEntry ? existingEntry.record.xp : 120,
-      totalWon: existingEntry ? existingEntry.record.totalWon : 50_000,
-      lastActiveAt: Date.now(),
-    };
-
-    if (existingEntry) {
-      playersDatabase[existingEntry.index] = playerRecord;
-    } else {
-      // Cap total stored players to prevent unbounded disk growth DoS
-      if (playersDatabase.length >= 2000) {
-        playersDatabase.shift();
-      }
-      playersDatabase.push(playerRecord);
+    if (telegramId > 0) {
+      dbEngine.recordMatchmakingPresence({
+        telegramId,
+        nameFa,
+        handle,
+        level,
+        avatarSrc,
+        strategy,
+        skills,
+      });
     }
-    rebuildPlayersIndexes();
-    scheduleAsyncPlayersDbSave();
+
+    // Cap live search queue at 25,000 simultaneous tickets
+    if (activeSearchTickets.size >= 25_000) {
+      const oldestKey = activeSearchTickets.keys().next().value;
+      if (oldestKey) activeSearchTickets.delete(oldestKey);
+    }
 
     const ticketId = `t_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
     const targetDurationMs = computeSearchDurationMs();
@@ -911,7 +878,7 @@ async function startServer() {
       tierId,
       contractAmount,
       strategy,
-      skills: playerRecord.skills,
+      skills,
       avatarSrc,
       createdAt: Date.now(),
       targetDurationMs,
@@ -958,7 +925,7 @@ async function startServer() {
       ticketId,
       targetDurationMs,
       createdAt: newTicket.createdAt,
-      dbPlayersCount: playersDatabase.length,
+      dbPlayersCount: dbEngine.getTelemetryCounts().totalIndexedPlayers,
     });
   });
 
@@ -1026,13 +993,14 @@ async function startServer() {
     }
 
     if (!ticket.matchedOpponent) {
+      const sqlCandidates = dbEngine.getMatchmakingCandidatePool(ticket.level, 60);
       ticket.matchedOpponent = pickRandomDatabaseOpponentByLevel({
         playerId: ticket.playerId,
         playerLevel: ticket.level,
         playerStrategy: ticket.strategy,
         playerSkills: ticket.skills,
         excludeOpponentId: ticket.excludeOpponentId,
-        dbPlayers: playersDatabase,
+        dbPlayers: sqlCandidates,
       });
     }
 
@@ -1050,49 +1018,32 @@ async function startServer() {
   // 3. Cancel Search
   app.post('/api/negotiations/matchmake/cancel', (req, res) => {
     const ticketId = sanitizeUserText(req.body?.ticketId, 64);
-    if (ticketId) {
-      activeSearchTickets.delete(ticketId);
-    }
+    if (ticketId) activeSearchTickets.delete(ticketId);
     res.json({ ok: true });
   });
 
-  // 3B. Record Completed PvP Negotiation Battle Result (Persists wins, XP, and net coins to DB)
+  // 3B. Record Completed PvP Negotiation Battle Result
   app.post('/api/negotiations/result', (req, res) => {
     const body = req.body || {};
-    const telegramId = Math.max(0, Math.floor(Number(body.telegramId) || 0));
+    const verifiedTid = getVerifiedTelegramUserIdFromRequest(req);
+    const telegramId = verifiedTid || Math.max(0, Math.floor(Number(body.telegramId) || 0));
     const playerId = sanitizePlayerId(body.playerId || (telegramId ? `tg_${telegramId}` : ''));
     const won = Boolean(body.won);
-    const netCheeseDelta = Math.round(Number(body.netCheeseDelta) || 0);
+    const netCheeseDelta = Math.max(
+      -50_000_000_000,
+      Math.min(50_000_000_000, Math.round(Number(body.netCheeseDelta) || 0))
+    );
     const xpGained = Math.max(0, Math.min(5000, Math.round(Number(body.xpGained) || 25)));
-    const level = Math.max(1, Math.min(14, Math.round(Number(body.level) || 1)));
-
-    const existingDb = playersByIdIndex.get(playerId);
-    if (existingDb) {
-      const rec = existingDb.record;
-      rec.wins = Math.max(0, (rec.wins || 0) + (won ? 1 : 0));
-      rec.xp = Math.max(0, (rec.xp || 0) + xpGained);
-      if (netCheeseDelta > 0) {
-        rec.totalWon = Math.max(0, (rec.totalWon || 0) + netCheeseDelta);
-      }
-      rec.level = level;
-      rec.lastActiveAt = Date.now();
-      playersDatabase[existingDb.index] = rec;
-      rebuildPlayersIndexes();
-      scheduleAsyncPlayersDbSave();
-    }
+    const level = Math.max(1, Math.min(10, Math.round(Number(body.level) || 1)));
 
     if (telegramId > 0) {
-      const userKey = String(telegramId);
-      const usr = backendState.users[userKey];
-      if (usr) {
-        usr.wins = Math.max(0, (usr.wins || 0) + (won ? 1 : 0));
-        usr.xp = Math.max(0, (usr.xp || 0) + xpGained);
-        if (netCheeseDelta > 0) {
-          usr.totalWon = Math.max(0, (usr.totalWon || 0) + netCheeseDelta);
-        }
-        usr.balanceCoins = Math.max(0, usr.balanceCoins + netCheeseDelta);
-        scheduleAsyncBackendStateSave();
-      }
+      dbEngine.recordNegotiationBattleResult({
+        telegramId,
+        won,
+        netCheeseDelta,
+        xpGained,
+        level,
+      });
     }
 
     res.json({
@@ -1104,22 +1055,20 @@ async function startServer() {
     });
   });
 
-  // 4. Get Database Players (Supports O(1) level index filtering, API Pagination #5, and Field Projection #24)
+  // 4. Get Database Players (SQL Indexed Pagination + Projection)
   app.get('/api/negotiations/players', (req, res) => {
     const levelFilter = req.query.level !== undefined ? Number(req.query.level) : null;
-    const sourceRecords =
-      levelFilter !== null && !Number.isNaN(levelFilter)
-        ? playersByLevelIndex.get(levelFilter) || []
-        : playersDatabase;
-
-    const total = sourceRecords.length;
-    const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : total || 50;
+    const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : 50;
     const limit = Math.max(1, Math.min(200, Number.isNaN(rawLimit) ? 50 : Math.floor(rawLimit)));
-    const totalPages = Math.max(1, Math.ceil(total / limit));
     const rawPage = req.query.page !== undefined ? Number(req.query.page) : 1;
-    const page = Math.max(1, Math.min(totalPages, Number.isNaN(rawPage) ? 1 : Math.floor(rawPage)));
-    const startIndex = (page - 1) * limit;
-    const sliced = sourceRecords.slice(startIndex, startIndex + limit);
+    const page = Math.max(1, Number.isNaN(rawPage) ? 1 : Math.floor(rawPage));
+
+    const { players: sliced, total } = dbEngine.getPaginatedNegotiationPlayers({
+      levelFilter,
+      page,
+      limit,
+    });
+    const totalPages = Math.max(1, Math.ceil(total / limit));
 
     const fieldsParam = typeof req.query.fields === 'string' ? req.query.fields.trim() : '';
     const ALLOWED_PROJECTION_FIELDS = new Set([
@@ -1167,7 +1116,7 @@ async function startServer() {
     });
   });
 
-  // 5. Real Telegram Channel Profile Metadata
+  // 5 & 6. Real Telegram Channel Profile & Avatar Proxy with SSRF Protection
   app.get('/api/telegram/channel-profile', async (req, res) => {
     const rawHandle = sanitizeUserText(req.query.handle, 64);
     const info = await fetchTelegramChannelInfo(rawHandle);
@@ -1184,7 +1133,6 @@ async function startServer() {
     });
   });
 
-  // 6. Real Telegram Channel Profile Photo Proxy with SSRF Guard & In-Flight Deduplication
   app.get('/api/telegram/channel-avatar', async (req, res) => {
     const rawHandle = sanitizeUserText(req.query.handle, 64);
     const info = await fetchTelegramChannelInfo(rawHandle);
@@ -1224,13 +1172,18 @@ async function startServer() {
                 if (arrBuf.byteLength > 0 && arrBuf.byteLength <= 2 * 1024 * 1024) {
                   const buffer = Buffer.from(arrBuf);
                   const entry = { buffer, contentType };
-                  setBoundedMapEntry(telegramImageBytesCache, key, entry, MAX_AVATAR_BYTES_CACHE_ENTRIES);
+                  setBoundedMapEntry(
+                    telegramImageBytesCache,
+                    key,
+                    entry,
+                    MAX_AVATAR_BYTES_CACHE_ENTRIES
+                  );
                   return entry;
                 }
               }
             }
           } catch {
-            // Fallback below if CDN fetch fails
+            // Fallback below
           }
           return null;
         })();
@@ -1258,22 +1211,21 @@ async function startServer() {
     res.send(svg);
   });
 
-  // 6B. OpenTelemetry & Performance Telemetry Summary Endpoint
+  // 6B. Telemetry Summary Endpoint
   app.get('/api/telemetry/summary', (_req, res) => {
     const mem = process.memoryUsage();
+    const counts = dbEngine.getTelemetryCounts();
     res.json({
       status: 'ok',
+      engine: 'sqlite_wal_write_coalesced',
+      workerPid: process.pid,
       uptimeSec: Math.round(process.uptime()),
       memoryMB: {
         rss: Number((mem.rss / (1024 * 1024)).toFixed(2)),
         heapUsed: Number((mem.heapUsed / (1024 * 1024)).toFixed(2)),
         heapTotal: Number((mem.heapTotal / (1024 * 1024)).toFixed(2)),
       },
-      indexes: {
-        playersTotal: playersDatabase.length,
-        indexedPlayerIds: playersByIdIndex.size,
-        indexedLevels: playersByLevelIndex.size,
-      },
+      database: counts,
       caches: {
         telegramChannelsCached: telegramChannelCache.size,
         telegramAvatarsCached: telegramImageBytesCache.size,
@@ -1282,9 +1234,11 @@ async function startServer() {
     });
   });
 
-  // 7. Master Bot Owner Access Check (Strictly checks process.env.OWNER — NEVER leaks configuredOwnerEnv!)
+  // 7 & 8. Master Bot Owner Status & Scrypt Two-Factor Authentication
   app.get('/api/owner/status', (req, res) => {
-    const rawOwnerEnv = process.env.OWNER || process.env.VITE_OWNER || 'GodratTrader,918273645';
+    const rawOwnerEnv = String(
+      process.env.OWNER || process.env.VITE_OWNER || process.env.VITE_OWNER_TELEGRAM_ID || ''
+    ).trim();
     const allowedList = rawOwnerEnv
       .split(',')
       .map((s) => s.trim().replace(/^@/, '').toLowerCase())
@@ -1294,19 +1248,16 @@ async function startServer() {
     const queryId = sanitizeUserText(req.query.telegramId, 32).replace(/[^\d]/g, '');
 
     const isOwner =
-      (Boolean(queryUser) && allowedList.includes(queryUser)) ||
-      (Boolean(queryId) && allowedList.includes(queryId));
-
-    const cookies = parseCookies(req.headers.cookie);
-    const sessionVerified = verifySignedAdminToken(cookies.jr_admin_session);
+      allowedList.length > 0 &&
+      ((Boolean(queryUser) && allowedList.includes(queryUser)) ||
+        (Boolean(queryId) && allowedList.includes(queryId)));
 
     res.json({
       isOwner,
-      sessionVerified,
+      sessionVerified: isRequestAdminAuthorized(req),
     });
   });
 
-  // 8. Master Bot Owner Security Password + Numeric Telegram ID Re-Verification
   app.post('/api/owner/verify-password', (req, res) => {
     const clientIp = getClientIp(req);
     const rateCheck = ownerAuthRateLimiter.check(clientIp);
@@ -1322,8 +1273,17 @@ async function startServer() {
       return;
     }
 
+    if (!ACTIVE_OWNER_PASSWORD_SCRYPT_HASH) {
+      res.status(503).json({
+        ok: false,
+        errorFa:
+          'متغیر امنیتی OWNER_PASSWORD یا OWNER_PASSWORD_HASH روی سرور پروداکشن تنظیم نشده است.',
+      });
+      return;
+    }
+
     const rawOwnerEnv = String(
-      process.env.OWNER || process.env.VITE_OWNER || 'GodratTrader,918273645'
+      process.env.OWNER || process.env.VITE_OWNER || process.env.VITE_OWNER_TELEGRAM_ID || ''
     ).trim();
     const allowedList = rawOwnerEnv
       .split(',')
@@ -1351,7 +1311,7 @@ async function startServer() {
       const secureFlag = isProd ? '; Secure; SameSite=None' : '; SameSite=Lax';
       res.append(
         'Set-Cookie',
-        `jr_admin_session=${adminToken}; Path=/; HttpOnly; Max-Age=3600${secureFlag}`
+        `rr_admin_session=${adminToken}; Path=/; HttpOnly; Max-Age=3600${secureFlag}`
       );
       res.json({
         ok: true,
@@ -1367,316 +1327,477 @@ async function startServer() {
     });
   });
 
-  // 20 & 21. Static Prompt Cache & Lightweight Flash-Lite Model Routing for AI Avatar Endpoint
+  // 9. Custom Photo-to-Mouse 3D Caricature Endpoint
   const STATIC_MOUSE_AVATAR_SYSTEM_PROMPT =
-    'You are an institutional 3D character artist for JustRats. Transform the person in the input photo into a full-body 3D Pixar-style anthropomorphic Mouse caricature character on a solid pure white (#FFFFFF) studio background. Preserve hair, eyeglasses, beard, and facial expression while adding 3D pink-lined mouse ears, cute mouse nose and whiskers, and a mouse tail.';
+    'You are an institutional 3D character artist for RatsRace. Transform the person in the input photo into a full-body 3D Pixar-style anthropomorphic Mouse caricature character on a solid pure white (#FFFFFF) studio background. Preserve hair, eyeglasses, beard, and facial expression while adding 3D pink-lined mouse ears, cute mouse nose and whiskers, and a mouse tail.';
   const avatarPromptResponseCache = new Map<
     string,
     { generatedImageDataUrl: string; poseId: string; cachedAt: number }
   >();
 
-  // 9. Custom Photo-to-Mouse 3D Caricature Endpoint (Protected by Rate Limit + Binary Magic-Byte Inspection + Prompt Caching)
-  app.post(['/api/avatar/generate-mouse-skin', '/api/avatar/generate-custom-rat'], async (req, res) => {
-    const clientIp = getClientIp(req);
-    const rateCheck = avatarGenRateLimiter.check(clientIp);
-    if (!rateCheck.allowed) {
-      res.setHeader('Retry-After', String(rateCheck.retryAfterSec));
-      res.status(429).json({
-        ok: false,
-        errorFa: 'تعداد درخواست‌های ساخت کاراکتر بیش از حد مجاز است. کمی صبر کنید.',
-      });
-      return;
-    }
+  app.post(
+    ['/api/avatar/generate-mouse-skin', '/api/avatar/generate-custom-rat'],
+    async (req, res) => {
+      const clientIp = getClientIp(req);
+      const rateCheck = avatarGenRateLimiter.check(clientIp);
+      if (!rateCheck.allowed) {
+        res.setHeader('Retry-After', String(rateCheck.retryAfterSec));
+        res.status(429).json({
+          ok: false,
+          errorFa: 'تعداد درخواست‌های ساخت کاراکتر بیش از حد مجاز است. کمی صبر کنید.',
+        });
+        return;
+      }
 
-    const { photoDataUrl, prompt, poseId } = req.body || {};
-    const safePoseId = sanitizeUserText(poseId, 48) || 'pose_bodybuilder_flex';
+      const { photoDataUrl, prompt, poseId } = req.body || {};
+      const safePoseId = sanitizeUserText(poseId, 48) || 'pose_bodybuilder_flex';
 
-    // Binary-level magic byte & polyglot XSS inspection on uploaded Data URL
-    const binaryInspection = inspectImageDataUrlBinary(photoDataUrl, 4 * 1024 * 1024);
-    if (!binaryInspection.valid) {
-      res.status(400).json({
-        ok: false,
-        errorFa: 'فرمت باینری تصویر نامعتبر است (فقط PNG، JPEG یا WEBP معتبر مجاز است).',
-        reason: binaryInspection.reason,
-      });
-      return;
-    }
+      const binaryInspection = inspectImageDataUrlBinary(photoDataUrl, 4 * 1024 * 1024);
+      if (!binaryInspection.valid) {
+        res.status(400).json({
+          ok: false,
+          errorFa: 'فرمت باینری تصویر نامعتبر است (فقط PNG، JPEG یا WEBP معتبر مجاز است).',
+          reason: binaryInspection.reason,
+        });
+        return;
+      }
 
-    const safeDynamicPrompt = sanitizeUserText(prompt, 600) || `Pose: ${safePoseId}`;
-    const promptCacheKey = crypto
-      .createHash('sha256')
-      .update(`${STATIC_MOUSE_AVATAR_SYSTEM_PROMPT}|${safePoseId}|${safeDynamicPrompt}|${String(photoDataUrl).slice(0, 512)}`)
-      .digest('hex');
+      const safeDynamicPrompt = sanitizeUserText(prompt, 600) || `Pose: ${safePoseId}`;
+      const promptCacheKey = crypto
+        .createHash('sha256')
+        .update(
+          `${STATIC_MOUSE_AVATAR_SYSTEM_PROMPT}|${safePoseId}|${safeDynamicPrompt}|${String(
+            photoDataUrl
+          ).slice(0, 512)}`
+        )
+        .digest('hex');
 
-    const cachedAvatar = avatarPromptResponseCache.get(promptCacheKey);
-    if (cachedAvatar) {
-      res.setHeader('X-Prompt-Cache', 'HIT');
-      res.json({
-        ok: true,
-        engine: 'gemini_3_1_flash_lite_image',
-        poseId: cachedAvatar.poseId,
-        generatedImageDataUrl: cachedAvatar.generatedImageDataUrl,
-        promptCached: true,
-        traitsSummaryFa: 'رندر هوش مصنوعی کاراکتر موشی از حافظه کش پرامپت (Prompt Cache) بازیابی شد.',
-      });
-      return;
-    }
+      const cachedAvatar = avatarPromptResponseCache.get(promptCacheKey);
+      if (cachedAvatar) {
+        res.setHeader('X-Prompt-Cache', 'HIT');
+        res.json({
+          ok: true,
+          engine: 'gemini_3_1_flash_lite_image',
+          poseId: cachedAvatar.poseId,
+          generatedImageDataUrl: cachedAvatar.generatedImageDataUrl,
+          promptCached: true,
+          traitsSummaryFa:
+            'رندر هوش مصنوعی کاراکتر موشی از حافظه کش پرامپت (Prompt Cache) بازیابی شد.',
+        });
+        return;
+      }
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
+      const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+      if (!apiKey) {
+        res.json({
+          ok: true,
+          engine: 'rea_local_3d_morph',
+          poseId: safePoseId,
+          traitsSummaryFa: 'پردازش سه‌بعدی چهره در استودیوی RatsRace با موفقیت انجام شد.',
+        });
+        return;
+      }
+
+      try {
+        const { GoogleGenAI } = await import('@google/genai');
+        const ai = new GoogleGenAI({ apiKey });
+        const base64Match = String(photoDataUrl).match(
+          /^data:(image\/(?:png|jpeg|jpg|webp));base64,(.+)$/i
+        );
+
+        if (base64Match) {
+          const mimeType = binaryInspection.detectedMime || 'image/jpeg';
+          const base64Data = base64Match[2];
+
+          const response = await ai.models.generateContent({
+            model: 'gemini-3.1-flash-lite-image',
+            config: {
+              systemInstruction: STATIC_MOUSE_AVATAR_SYSTEM_PROMPT,
+            },
+            contents: {
+              parts: [
+                {
+                  text: `${STATIC_MOUSE_AVATAR_SYSTEM_PROMPT}\n\nPose & Style Directives: ${safeDynamicPrompt}`,
+                },
+                {
+                  inlineData: {
+                    mimeType,
+                    data: base64Data,
+                  },
+                },
+              ],
+            },
+          });
+
+          const parts = response.candidates?.[0]?.content?.parts || [];
+          for (const part of parts) {
+            if (part.inlineData?.data) {
+              const outMime = part.inlineData.mimeType || 'image/png';
+              const generatedImageDataUrl = `data:${outMime};base64,${part.inlineData.data}`;
+              setBoundedMapEntry(
+                avatarPromptResponseCache,
+                promptCacheKey,
+                { generatedImageDataUrl, poseId: safePoseId, cachedAt: Date.now() },
+                150
+              );
+              res.setHeader('X-Prompt-Cache', 'MISS');
+              res.json({
+                ok: true,
+                engine: 'gemini_3_1_flash_lite_image',
+                poseId: safePoseId,
+                generatedImageDataUrl,
+                promptCached: false,
+                traitsSummaryFa: 'رندر هوش مصنوعی کاراکتر موشی با حفظ دقیق جزئیات چهره تکمیل شد.',
+              });
+              return;
+            }
+          }
+        }
+      } catch {
+        // Fallback cleanly to client 3D compositor if API quota/network is unavailable
+      }
+
       res.json({
         ok: true,
         engine: 'rea_local_3d_morph',
         poseId: safePoseId,
-        traitsSummaryFa: 'پردازش سه‌بعدی چهره (REA 3D Caricature Engine) با موفقیت انجام شد.',
+        traitsSummaryFa: 'ترکیب سه‌بعدی چهره و ژست موشی (RatsRace 3D Studio) با موفقیت انجام شد.',
+      });
+    }
+  );
+
+  // 10. High-Scale Batched Player Profile Sync Endpoint (Anti-Spoofing + Anti-Cheat Plausibility Bounds)
+  app.post('/api/users/sync', (req, res) => {
+    const body = req.body || {};
+    const hasBotToken = Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim());
+    const isProd = process.env.NODE_ENV === 'production';
+    const verifiedTid = getVerifiedTelegramUserIdFromRequest(req);
+
+    // In production when TELEGRAM_BOT_TOKEN is active, enforce verified identity if token present
+    // and NEVER let Account A's stale client payload overwrite Account B's row!
+    const requestedTid = Math.max(0, Math.floor(Number(body.telegramId) || 0));
+    if (verifiedTid && requestedTid > 0 && requestedTid !== verifiedTid) {
+      res.status(409).json({
+        ok: false,
+        code: 'ACCOUNT_MISMATCH',
+        verifiedTelegramId: verifiedTid,
+        error: 'Active Telegram account changed; reload account bucket before syncing.',
+      });
+      return;
+    }
+    const telegramId = verifiedTid || requestedTid;
+
+    if (!telegramId) {
+      res.status(400).json({ ok: false, error: 'Missing valid telegramId' });
+      return;
+    }
+
+    if (isProd && hasBotToken && !verifiedTid && telegramId < 7_200_000_000) {
+      res.status(401).json({
+        ok: false,
+        code: 'TELEGRAM_AUTH_REQUIRED',
+        error: 'Verified Telegram WebApp session required in production.',
       });
       return;
     }
 
-    try {
-      const { GoogleGenAI } = await import('@google/genai');
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
-          },
-        },
-      });
-      const base64Match = String(photoDataUrl).match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,(.+)$/i);
-
-      if (base64Match) {
-        const mimeType = binaryInspection.detectedMime || 'image/jpeg';
-        const base64Data = base64Match[2];
-
-        // 20 & 21: Route to fast, lightweight gemini-3.1-flash-lite-image with static prefix placed first for automatic prefix prompt caching
-        const response = await ai.models.generateContent({
-          model: 'gemini-3.1-flash-lite-image',
-          config: {
-            systemInstruction: STATIC_MOUSE_AVATAR_SYSTEM_PROMPT,
-          },
-          contents: {
-            parts: [
-              {
-                text: `${STATIC_MOUSE_AVATAR_SYSTEM_PROMPT}\n\nPose & Style Directives: ${safeDynamicPrompt}`,
-              },
-              {
-                inlineData: {
-                  mimeType,
-                  data: base64Data,
-                },
-              },
-            ],
-          },
-        });
-
-        const parts = response.candidates?.[0]?.content?.parts || [];
-        for (const part of parts) {
-          if (part.inlineData?.data) {
-            const outMime = part.inlineData.mimeType || 'image/png';
-            const generatedImageDataUrl = `data:${outMime};base64,${part.inlineData.data}`;
-            setBoundedMapEntry(
-              avatarPromptResponseCache,
-              promptCacheKey,
-              { generatedImageDataUrl, poseId: safePoseId, cachedAt: Date.now() },
-              120
-            );
-            res.setHeader('X-Prompt-Cache', 'MISS');
-            res.json({
-              ok: true,
-              engine: 'gemini_3_1_flash_lite_image',
-              poseId: safePoseId,
-              generatedImageDataUrl,
-              promptCached: false,
-              traitsSummaryFa: 'رندر هوش مصنوعی کاراکتر موشی با حفظ دقیق جزئیات چهره تکمیل شد.',
-            });
-            return;
-          }
-        }
-      }
-    } catch {
-      // Fallback cleanly to client REA 3D Mouse-Morph compositor if model quota/network is unavailable
-    }
-
-    res.json({
-      ok: true,
-      engine: 'rea_local_3d_morph',
-      poseId: safePoseId,
-      traitsSummaryFa: 'ترکیب سه‌بعدی چهره و ژست موشی (REA 3D Studio) با موفقیت انجام شد.',
-    });
-  });
-
-  // 10. Real Player Profile Sync Endpoint (Syncs user into Backend State + PvP Matchmaking Database)
-  app.post('/api/users/sync', (req, res) => {
-    const body = req.body || {};
-    const telegramId = Math.max(1, Math.floor(Number(body.telegramId) || 918273645));
-    const userKey = String(telegramId);
-    const rawUsername = sanitizeUserText(body.username, 48).replace(/^@/, '') || `User_${telegramId}`;
+    const rawUsername =
+      sanitizeUserText(body.username, 48).replace(/^@/, '') || `Trader_${telegramId}`;
     const username = `@${rawUsername}`;
-    const displayName = sanitizeUserText(body.telegramDisplayName || body.displayName, 64) || rawUsername;
+    const displayName =
+      sanitizeUserText(body.telegramDisplayName || body.displayName, 64) || rawUsername;
     const level = Math.max(1, Math.min(10, Math.floor(Number(body.characterLevel || body.level) || 1)));
-    const balanceCoins = Math.max(0, Math.floor(Number(body.balanceCheese ?? body.balanceCoins) || 0));
-    const profitPerHour = Math.max(0, Math.floor(Number(body.profitPerHour) || 0));
+    const rawBalanceCoins = Math.max(0, Math.floor(Number(body.balanceCheese ?? body.balanceCoins) || 0));
+    const rawLifetimeCoins = Math.max(
+      rawBalanceCoins,
+      Math.floor(Number(body.lifetimeMinedCheese ?? body.lifetimeMinedCoins) || rawBalanceCoins)
+    );
+    const rawProfitPerHour = Math.max(0, Math.floor(Number(body.profitPerHour) || 0));
     const referralsCount = Math.max(0, Math.floor(Number(body.referralsCount) || 0));
-    const starsSpent = Math.max(0, Math.floor(Number(body.starsSpentTotal ?? body.starsSpent) || 0));
-    const existing = backendState.users[userKey];
-    // Enforce wallet lock during snapshot/claim phase and prevent duplicate wallet binding across accounts
-    const rawRequestedWallet = sanitizeUserText(body.walletAddress, 128) || null;
-    const isEndgameLocked =
-      (backendState.botOwnerConfig?.airdropPhase || 'mining') !== 'mining';
-    let walletAddress = existing?.walletAddress ?? null;
+    const clientStars = Math.max(0, Math.floor(Number(body.starsSpentTotal ?? body.starsSpent) || 0));
+    const rawWallet = sanitizeUserText(body.walletAddress, 128).trim();
+    const validatedWallet = rawWallet ? validateTonWalletAddress(rawWallet) : null;
+    const requestedWalletAddress = validatedWallet?.valid
+      ? validatedWallet.normalizedFriendly
+      : null;
 
-    if (!isEndgameLocked) {
-      if (!rawRequestedWallet) {
-        walletAddress = null;
-      } else {
-        const duplicateOwner = Object.values(backendState.users).find(
-          (u) =>
-            u.telegramId !== telegramId &&
-            u.walletAddress &&
-            u.walletAddress.trim().toLowerCase() === rawRequestedWallet.trim().toLowerCase()
-        );
-        if (!duplicateOwner) {
-          walletAddress = rawRequestedWallet;
-        }
-      }
-    }
-
-    const daysInBot = Math.max(1, Math.floor(Number(body.daysInBot) || 1));
-    const streakDay = Math.max(1, Math.floor(Number(body.streakDay) || 1));
-    const epicItemsCount = Math.max(0, Math.floor(Number(body.epicItemsCount) || 0));
-    const premiumItemsCount = Math.max(0, Math.floor(Number(body.premiumItemsCount) || 0));
-    const luckyBoxesOpened = Math.max(0, Math.floor(Number(body.luckyBoxesOpenedTotal ?? body.luckyBoxesOpened) || 0));
-    const onchainTxCount = Math.max(0, Math.floor(Number(body.onchainCheckinsCount ?? body.onchainTxCount) || 0));
-    const accountAgeYears = Math.max(1, Math.floor(Number(body.accountAgeYears) || 1));
-    const teddyFriendsBought = Math.max(0, Math.floor(Number(body.teddyFriendsBought) || 0));
+    const daysInBot = Math.max(1, Math.min(3650, Math.floor(Number(body.daysInBot) || 1)));
+    const streakDay = Math.max(1, Math.min(3650, Math.floor(Number(body.streakDay) || 1)));
+    const epicItemsCount = Math.max(0, Math.min(500, Math.floor(Number(body.epicItemsCount) || 0)));
+    const premiumItemsCount = Math.max(
+      0,
+      Math.min(500, Math.floor(Number(body.premiumItemsCount) || 0))
+    );
+    const luckyBoxesOpened = Math.max(
+      0,
+      Math.floor(Number(body.luckyBoxesOpenedTotal ?? body.luckyBoxesOpened) || 0)
+    );
+    const clientOnchainTx = Math.max(
+      0,
+      Math.floor(Number(body.onchainCheckinsCount ?? body.onchainTxCount) || 0)
+    );
+    const estimatedAge = estimateTelegramAccountAge(telegramId);
+    const accountAgeYears = Math.max(
+      estimatedAge.years,
+      Math.min(14, Math.floor(Number(body.accountAgeYears) || estimatedAge.years))
+    );
+    const teddyFriendsBought = Math.max(
+      0,
+      Math.min(50, Math.floor(Number(body.teddyFriendsBought) || 0))
+    );
     const wins = Math.max(0, Math.floor(Number(body.negotiationWins ?? body.wins) || 0));
-    const totalWon = Math.max(0, Math.floor(Number(body.negotiationTotalWonCheese ?? body.totalWon) || 0));
+    const totalWon = Math.max(
+      0,
+      Math.floor(Number(body.negotiationTotalWonCheese ?? body.totalWon) || 0)
+    );
     const xp = Math.max(0, Math.floor(Number(body.xp) || wins * 60 + level * 120));
     const avatarSrc = sanitizeAvatarPath(body.avatarSrc || `/assets/mice/mouse_lvl${level}.png`);
+    const joinedCommunityId = sanitizeUserText(body.joinedCommunityId, 64) || null;
 
-    const todayIso = new Date().toISOString().slice(0, 10);
-
-    // Track IP -> Telegram IDs for Sybil multi-account detection (bounded at 2000 IPs)
+    // Sybil IP Cluster & Anti-Cheat Risk Scoring
     const clientIp = getClientIp(req);
     const ipSet = ipToTelegramIdsMap.get(clientIp) || new Set<number>();
-    if (ipSet.size < 100) {
-      ipSet.add(telegramId);
-    }
+    if (ipSet.size < 100) ipSet.add(telegramId);
     setBoundedMapEntry(ipToTelegramIdsMap, clientIp, ipSet, MAX_IP_CLUSTER_ENTRIES);
-    const observedIpClusterSize = Math.max(existing?.ipClusterSize ?? 1, ipSet.size);
 
-    // Compute automated server-side Anti-Cheat Risk Score (0..100)
-    const maxExpectedPphForLevel = Math.max(500_000, level * level * 2_500_000);
-    const maxExpectedCoinsForTenure = Math.max(50_000_000, daysInBot * maxExpectedPphForLevel * 24);
-    let computedRisk = existing?.antiCheatRiskScore ?? 0;
-    if (profitPerHour > maxExpectedPphForLevel * 4) {
-      computedRisk = Math.min(100, Math.max(computedRisk, 65));
-    }
-    if (balanceCoins > maxExpectedCoinsForTenure * 5) {
-      computedRisk = Math.min(100, Math.max(computedRisk, 75));
-    }
-    if (observedIpClusterSize >= 6) {
-      computedRisk = Math.min(100, Math.max(computedRisk, 55));
-    }
-    const observedTapsPerSec = Math.max(
-      existing?.maxTapsPerSecondObserved ?? 8,
-      Math.min(50, Math.floor(Number(body.maxTapsPerSecondObserved) || 8))
+    const maxExpectedPphForLevel = Math.max(500_000, Math.pow(level, 3) * 15_000_000);
+    const maxExpectedCoinsForTenure = Math.max(
+      100_000_000,
+      daysInBot * maxExpectedPphForLevel * 24
     );
-    if (observedTapsPerSec >= 24) {
-      computedRisk = Math.min(100, Math.max(computedRisk, 85));
-    }
+    let computedRisk = 0;
+    if (rawProfitPerHour > maxExpectedPphForLevel * 4) computedRisk = Math.max(computedRisk, 65);
+    if (rawBalanceCoins > maxExpectedCoinsForTenure * 5) computedRisk = Math.max(computedRisk, 75);
+    if (ipSet.size >= 8) computedRisk = Math.max(computedRisk, 55);
 
-    const syncedRecord: ManagedBotUser & { avatarSrc?: string; wins?: number; xp?: number; totalWon?: number } = {
-      id: existing?.id || `usr_${telegramId}`,
+    const observedTapsPerSec = Math.min(
+      50,
+      Math.max(8, Math.floor(Number(body.maxTapsPerSecondObserved) || 8))
+    );
+    if (observedTapsPerSec >= 24) computedRisk = Math.max(computedRisk, 85);
+
+    // Clamp impossible billionaire overflow attacks
+    const safeBalanceCoins = Math.min(rawBalanceCoins, 500_000_000_000_000);
+    const safeProfitPerHour = Math.min(rawProfitPerHour, 5_000_000_000_000);
+
+    // Queue into SQLite WAL 200ms write-coalescing batch buffer!
+    dbEngine.queueUserSync({
       telegramId,
       username,
       displayName,
       level,
-      balanceCoins: existing?.status === 'banned' ? 0 : balanceCoins,
-      profitPerHour: existing?.status === 'banned' ? 0 : profitPerHour,
-      referralsCount: Math.max(referralsCount, teddyFriendsBought),
-      starsSpent: Math.max(starsSpent, existing?.starsSpent || 0),
-      walletAddress,
-      status: existing?.status || (starsSpent >= 500 ? 'vip_ambassador' : 'active'),
-      restrictionReasonFa: existing?.restrictionReasonFa,
-      restrictedUntilIso: existing?.restrictedUntilIso,
-      antiCheatRiskScore: computedRisk,
-      maxTapsPerSecondObserved: observedTapsPerSec,
-      ipClusterSize: observedIpClusterSize,
-      joinedDateIso: existing?.joinedDateIso || todayIso,
-      lastActiveLabelFa: 'آنلاین (هم‌اکنون)',
-      isPremium: Boolean(starsSpent > 0 || body.isPremium || existing?.isPremium),
+      balanceCoins: safeBalanceCoins,
+      lifetimeMinedCoins: Math.min(rawLifetimeCoins, 500_000_000_000_000),
+      profitPerHour: safeProfitPerHour,
+      referralsCount,
+      clientReportedStarsSpent: clientStars,
+      allowUnverifiedStarsSync: !hasBotToken && !isProd,
+      requestedWalletAddress,
       daysInBot,
       streakDay,
       epicItemsCount,
       premiumItemsCount,
       luckyBoxesOpened,
-      onchainTxCount,
+      clientReportedOnchainTxCount: clientOnchainTx,
+      allowUnverifiedOnchainSync: !isProd,
       accountAgeYears,
-      avatarSrc,
+      teddyFriendsBought,
       wins,
-      xp,
       totalWon,
-    };
-
-    backendState.users[userKey] = syncedRecord;
-
-    // Sync Teddy Friends into referralsByInviter so Friends page shows real purchased Teddy Friends
-    const currentReferrals = backendState.referralsByInviter[userKey] || [];
-    const nonTeddyReferrals = currentReferrals.filter((r) => !r.isTeddyFriend);
-    const teddyEntries: ServerReferralEntry[] = [];
-    for (let i = 1; i <= teddyFriendsBought; i++) {
-      teddyEntries.push({
-        id: `teddy_${telegramId}_${i}`,
-        name: `دوست تدی وفادار #${i}`,
-        handle: `@TeddyFriend_${i}`,
-        isPremium: true,
-        level: Math.max(2, Math.min(10, level)),
-        earnedForYou: 100_000 * i,
-        unclaimedBonus: 0,
-        isTeddyFriend: true,
-      });
-    }
-    backendState.referralsByInviter[userKey] = [...teddyEntries, ...nonTeddyReferrals];
-
-    // Also upsert into playersDatabase so PvP Negotiations & Leaderboards include this real player
-    const playerDbId = `tg_${telegramId}`;
-    const existingDbIdx = playersByIdIndex.get(playerDbId);
-    const dbRecord: DatabasePlayerRecord = {
-      id: playerDbId,
-      nameFa: displayName,
-      handle: rawUsername,
-      level,
+      xp,
       avatarSrc,
-      preferredStrategies: ['rock', 'paper', 'scissors'],
-      skills: existingDbIdx?.record.skills || SEEDED_DATABASE_PLAYERS[0].skills,
-      wins: Math.max(wins, existingDbIdx?.record.wins || 0),
-      xp: Math.max(xp, existingDbIdx?.record.xp || 100),
-      totalWon: Math.max(totalWon, balanceCoins, existingDbIdx?.record.totalWon || 0),
-      lastActiveAt: Date.now(),
-    };
-    if (existingDbIdx) {
-      playersDatabase[existingDbIdx.index] = dbRecord;
-    } else {
-      playersDatabase.unshift(dbRecord);
+      isPremium: Boolean(body.isTelegramPremium ?? body.isPremium),
+      joinedCommunityId,
+      antiCheatRiskDelta: computedRisk,
+      maxTapsPerSecondObserved: observedTapsPerSec,
+      ipClusterSize: ipSet.size,
+      langCode: typeof body.lang === 'string' ? sanitizeUserText(body.lang, 12) : undefined,
+      notificationsEnabled:
+        typeof body.botNotificationsEnabled === 'boolean'
+          ? body.botNotificationsEnabled
+          : undefined,
+    });
+
+    // Save compact cloud progress snapshot for instant multi-account restore
+    if (body.stateSnapshot && typeof body.stateSnapshot === 'object' && !Array.isArray(body.stateSnapshot)) {
+      dbEngine.flushPendingSyncsNow();
+      dbEngine.saveUserCloudState(telegramId, body.stateSnapshot as Record<string, unknown>);
     }
-    rebuildPlayersIndexes();
-    scheduleAsyncPlayersDbSave();
-    scheduleAsyncBackendStateSave();
+
+    // Credit inviter if this invitee reached a higher level and send localized DM notification
+    const levelUpRefEvent = dbEngine.syncInviteeLevelUpBonus({
+      inviteeId: telegramId,
+      newLevel: level,
+      inviteeName: displayName,
+    });
+    if (levelUpRefEvent) {
+      const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+      const inviterProfile = dbEngine.getUserNotificationProfile(levelUpRefEvent.inviterId);
+      if (
+        botToken &&
+        inviterProfile &&
+        inviterProfile.notificationsEnabled &&
+        inviterProfile.botDmReachable &&
+        levelUpRefEvent.inviterId < 7_200_000_000
+      ) {
+        const appUrl = (process.env.PUBLIC_APP_URL || process.env.APP_URL || '').trim();
+        const cfg = dbEngine.getBotOwnerConfig();
+        const lvPayload = buildLocalizedReferralLevelUpPayload({
+          inviterLang: inviterProfile.langCode,
+          friendName: levelUpRefEvent.inviteeName,
+          newLevel: levelUpRefEvent.newLevel,
+          bonusCoins: levelUpRefEvent.bonusCoins,
+          appUrl,
+          botUsername: cfg.botUsername,
+        });
+        fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: levelUpRefEvent.inviterId,
+            ...lvPayload,
+          }),
+        }).catch(() => {});
+      }
+    }
 
     res.json({
       ok: true,
-      user: syncedRecord,
-      referrals: backendState.referralsByInviter[userKey],
-      botOwnerConfig: backendState.botOwnerConfig,
+      queued: true,
+      accountAge: estimatedAge,
+      referrals: dbEngine.getReferrals(telegramId),
+      botOwnerConfig: dbEngine.getBotOwnerConfig(),
     });
   });
 
-  // 11. Real Referrals List & Claim Endpoints
+  // 10B. Player Bot PV Notifications Preference Toggle
+  app.post('/api/users/notifications-preference', (req, res) => {
+    const verifiedTid = getVerifiedTelegramUserIdFromRequest(req);
+    const telegramId = verifiedTid || Math.max(0, Math.floor(Number(req.body?.telegramId) || 0));
+    if (!telegramId) {
+      res.status(400).json({ ok: false, error: 'Missing valid telegramId' });
+      return;
+    }
+    const enabled = Boolean(req.body?.enabled);
+    const result = dbEngine.setUserNotificationsPreference(telegramId, enabled);
+    res.json({ ok: result.ok, enabled: result.enabled });
+  });
+
+  // 10C. Owner Bot PV Retention Stats & Live Test-Send Endpoints
+  app.get('/api/owner/retention/stats', (req, res) => {
+    if (!isRequestAdminAuthorized(req)) {
+      res.status(401).json({ ok: false, code: 'ADMIN_AUTH_REQUIRED' });
+      return;
+    }
+    res.json({
+      ok: true,
+      botTokenConfigured: Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim()),
+      stats: dbEngine.getRetentionStatsSummary(),
+      stages: RETENTION_STAGES,
+    });
+  });
+
+  app.post('/api/owner/retention/test-send', async (req, res) => {
+    if (!isRequestAdminAuthorized(req)) {
+      res.status(401).json({
+        ok: false,
+        code: 'ADMIN_AUTH_REQUIRED',
+        errorFa: 'ابتدا وارد پنل صاحب بات شوید.',
+      });
+      return;
+    }
+
+    const body = req.body || {};
+    const targetChatId = Math.max(0, Math.floor(Number(body.telegramId) || 0));
+    const rawStageId = sanitizeUserText(body.stageId, 24) as RetentionStageId;
+    const validStage =
+      RETENTION_STAGES.find((s) => s.id === rawStageId) || RETENTION_STAGES[1];
+    const previewLang = sanitizeUserText(body.lang, 12) || 'fa';
+    const cfg = dbEngine.getBotOwnerConfig();
+    const publicAppUrl = (
+      process.env.PUBLIC_APP_URL ||
+      process.env.APP_URL ||
+      ''
+    ).trim();
+
+    const storedTarget = targetChatId ? dbEngine.getUserByTelegramId(targetChatId) : null;
+    const msgPayload = buildRetentionTelegramMessagePayload({
+      player: {
+        telegramId: targetChatId || 1,
+        displayName: storedTarget?.displayName || sanitizeUserText(body.displayName, 48) || 'Racer',
+        username: storedTarget?.username || '',
+        lang: previewLang,
+        level: storedTarget?.level || 6,
+        profitPerHour: storedTarget?.profitPerHour || 285_000,
+        balanceCoins: storedTarget?.balanceCoins || 8_400_000,
+        streakDay: storedTarget?.streakDay || 7,
+      },
+      stageId: validStage.id,
+      appUrl: publicAppUrl,
+      officialChannelHandle: cfg.officialChannelHandle,
+      botUsername: cfg.botUsername,
+    });
+
+    const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+    if (!botToken || !targetChatId || targetChatId >= 7_200_000_000) {
+      res.json({
+        ok: true,
+        sentToTelegram: false,
+        mode: !botToken ? 'preview_no_bot_token' : 'preview_synthetic_guest_id',
+        stageId: validStage.id,
+        previewHtml: msgPayload.text,
+      });
+      return;
+    }
+
+    try {
+      const tgResp = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: targetChatId,
+          ...msgPayload,
+        }),
+      });
+      const tgJson = (await tgResp.json().catch(() => null)) as {
+        ok?: boolean;
+        description?: string;
+      } | null;
+
+      if (!tgResp.ok || !tgJson?.ok) {
+        res.status(400).json({
+          ok: false,
+          sentToTelegram: false,
+          previewHtml: msgPayload.text,
+          errorFa:
+            tgJson?.description ||
+            'ارسال به تلگرام موفق نبود (مطمئن شوید ابتدا ربات را /start کرده‌اید).',
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        sentToTelegram: true,
+        stageId: validStage.id,
+        previewHtml: msgPayload.text,
+      });
+    } catch {
+      res.status(502).json({
+        ok: false,
+        sentToTelegram: false,
+        previewHtml: msgPayload.text,
+        errorFa: 'خطا در ارتباط با API تلگرام.',
+      });
+    }
+  });
+
+  // 11. Referrals List, Claim & Registration
   app.get('/api/referrals', (req, res) => {
-    const telegramId = sanitizeUserText(req.query.telegramId, 32).replace(/[^\d]/g, '') || '918273645';
-    const list = backendState.referralsByInviter[telegramId] || [];
+    const telegramId = Number(
+      sanitizeUserText(req.query.telegramId, 32).replace(/[^\d]/g, '') || '0'
+    );
+    const list = telegramId > 0 ? dbEngine.getReferrals(telegramId) : [];
     res.json({
       ok: true,
       referrals: list,
@@ -1685,41 +1806,36 @@ async function startServer() {
   });
 
   app.post('/api/referrals/claim', (req, res) => {
-    const telegramId = sanitizeUserText(req.body?.telegramId, 32).replace(/[^\d]/g, '') || '918273645';
+    const verifiedTid = getVerifiedTelegramUserIdFromRequest(req);
+    const telegramId =
+      verifiedTid ||
+      Number(sanitizeUserText(req.body?.telegramId, 32).replace(/[^\d]/g, '') || '0');
     const friendId = sanitizeUserText(req.body?.friendId, 64);
-    const list = backendState.referralsByInviter[telegramId] || [];
-    let claimedAmount = 0;
-
-    backendState.referralsByInviter[telegramId] = list.map((item) => {
-      if (item.id === friendId && item.unclaimedBonus > 0) {
-        claimedAmount = item.unclaimedBonus;
-        return {
-          ...item,
-          earnedForYou: item.earnedForYou + item.unclaimedBonus,
-          unclaimedBonus: 0,
-        };
-      }
-      return item;
-    });
-
-    if (claimedAmount > 0) {
-      scheduleAsyncBackendStateSave();
+    if (!telegramId || !friendId) {
+      res.status(400).json({ ok: false, claimedAmount: 0, referrals: [] });
+      return;
     }
-
+    const result = dbEngine.claimReferralBonus(telegramId, friendId);
     res.json({
       ok: true,
-      claimedAmount,
-      referrals: backendState.referralsByInviter[telegramId] || [],
+      claimedAmount: result.claimedAmount,
+      referrals: result.referrals,
     });
   });
 
-  // 11B. Register Real Referral Attribution via Telegram Start Param (?start=ref_<inviterTelegramId>)
   app.post('/api/referrals/register', (req, res) => {
     const body = req.body || {};
-    const inviterId = sanitizeUserText(body.inviterTelegramId, 32).replace(/[^\d]/g, '');
-    const inviteeId = sanitizeUserText(body.inviteeTelegramId, 32).replace(/[^\d]/g, '');
+    const inviterId = Number(
+      sanitizeUserText(body.inviterTelegramId, 32).replace(/[^\d]/g, '') || '0'
+    );
+    const verifiedTid = getVerifiedTelegramUserIdFromRequest(req);
+    const inviteeId =
+      verifiedTid ||
+      Number(sanitizeUserText(body.inviteeTelegramId, 32).replace(/[^\d]/g, '') || '0');
     const inviteeName = sanitizeUserText(body.inviteeName, 48) || 'دوست تلگرامی';
-    const rawHandle = sanitizeUserText(body.inviteeUsername, 40).replace(/^@/, '') || `Friend_${inviteeId.slice(-4)}`;
+    const rawHandle =
+      sanitizeUserText(body.inviteeUsername, 40).replace(/^@/, '') ||
+      `Friend_${String(inviteeId).slice(-4)}`;
     const isPremium = Boolean(body.isPremium);
     const level = Math.max(1, Math.min(10, Math.round(Number(body.level) || 1)));
 
@@ -1728,50 +1844,66 @@ async function startServer() {
       return;
     }
 
-    const list = backendState.referralsByInviter[inviterId] || [];
-    const friendRecordId = `ref_${inviteeId}`;
-    const alreadyExists = list.some((item) => item.id === friendRecordId);
+    const out = dbEngine.registerReferral({
+      inviterTelegramId: inviterId,
+      inviteeTelegramId: inviteeId,
+      inviteeName,
+      inviteeHandle: `@${rawHandle}`,
+      isPremium,
+      level,
+    });
 
-    if (!alreadyExists) {
-      const joinBonus = isPremium ? 100_000 : 25_000;
-      const newEntry: ServerReferralEntry = {
-        id: friendRecordId,
-        name: inviteeName,
-        handle: `@${rawHandle}`,
-        isPremium,
-        level,
-        earnedForYou: 0,
-        unclaimedBonus: joinBonus,
-        isTeddyFriend: false,
-      };
-      backendState.referralsByInviter[inviterId] = [newEntry, ...list];
-      const inviterUser = backendState.users[inviterId];
-      if (inviterUser) {
-        inviterUser.referralsCount = backendState.referralsByInviter[inviterId].length;
+    // Notify inviter in Telegram Bot PV in the inviter's saved language!
+    if (out.registered) {
+      const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+      const inviterProfile = dbEngine.getUserNotificationProfile(inviterId);
+      if (
+        botToken &&
+        inviterId < 7_200_000_000 &&
+        (!inviterProfile || (inviterProfile.notificationsEnabled && inviterProfile.botDmReachable))
+      ) {
+        const appUrl = (process.env.PUBLIC_APP_URL || process.env.APP_URL || '').trim();
+        const cfg = dbEngine.getBotOwnerConfig();
+        const refPayload = buildLocalizedReferralJoinedPayload({
+          inviterLang: inviterProfile?.langCode || 'fa',
+          inviterName: inviterProfile?.displayName || 'Boss',
+          friendName: inviteeName,
+          friendUsername: rawHandle,
+          isFriendPremium: isPremium,
+          immediateBonusCoins: out.entry?.unclaimedBonus || (isPremium ? 100_000 : 25_000),
+          totalReferralsCount: out.totalCount,
+          appUrl,
+          botUsername: cfg.botUsername,
+        });
+        fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: inviterId,
+            ...refPayload,
+          }),
+        })
+          .then(async (r) => {
+            if (r.status === 403) dbEngine.markBotDmReachable(inviterId, false);
+          })
+          .catch(() => {});
       }
-      scheduleAsyncBackendStateSave();
-      res.json({
-        ok: true,
-        registered: true,
-        entry: newEntry,
-        totalCount: backendState.referralsByInviter[inviterId].length,
-      });
-      return;
     }
 
     res.json({
       ok: true,
-      registered: false,
-      reason: 'already_registered',
-      totalCount: list.length,
+      registered: out.registered,
+      entry: out.entry,
+      reason: out.registered ? undefined : 'already_registered',
+      totalCount: out.totalCount,
     });
   });
 
-  // 11C. Communities Sync Endpoints (GET /api/communities & POST /api/communities/sync)
+  // 11C. Communities Sync & Admin Delete Endpoints
   app.get('/api/communities', (_req, res) => {
     res.json({
       ok: true,
-      communities: backendState.communities,
+      communities: dbEngine.getCommunities(),
     });
   });
 
@@ -1784,9 +1916,10 @@ async function startServer() {
     }
 
     const founderTelegramId = Math.max(0, Math.floor(Number(body.founderTelegramId) || 0));
-    const serverFounderLevel = founderTelegramId ? backendState.users[String(founderTelegramId)]?.level : undefined;
-    const clientFounderLevel = body.founderLevel !== undefined ? Number(body.founderLevel) : undefined;
-    const effectiveFounderLevel = serverFounderLevel ?? clientFounderLevel ?? 3;
+    const serverFounder = founderTelegramId ? dbEngine.getUserByTelegramId(founderTelegramId) : null;
+    const clientFounderLevel =
+      body.founderLevel !== undefined ? Number(body.founderLevel) : undefined;
+    const effectiveFounderLevel = serverFounder?.level ?? clientFounderLevel ?? 1;
 
     if (!isRequestAdminAuthorized(req) && effectiveFounderLevel < 3) {
       res.status(403).json({
@@ -1804,8 +1937,9 @@ async function startServer() {
       channelUsername: `@${rawUsername}`,
       channelUrl: `https://t.me/${rawUsername}`,
       avatarUrl: `/api/telegram/channel-avatar?handle=${encodeURIComponent(rawUsername)}`,
-      descriptionFa: sanitizeUserText(body.descriptionFa, 160) || `جامعه رسمی کانال @${rawUsername}`,
-      founderName: sanitizeUserText(body.founderName, 48) || '@JustRatsFounder',
+      descriptionFa:
+        sanitizeUserText(body.descriptionFa, 160) || `جامعه رسمی کانال @${rawUsername}`,
+      founderName: sanitizeUserText(body.founderName, 48) || '@RatsRaceFounder',
       founderTelegramId,
       isFounderHidden: Boolean(body.isFounderHidden),
       membersCount: Math.max(1, Math.floor(Number(body.membersCount) || 1)),
@@ -1816,18 +1950,11 @@ async function startServer() {
       createdAt: Number(body.createdAt) || Date.now(),
     };
 
-    backendState.communities = [
-      record,
-      ...backendState.communities.filter(
-        (c) => c.id !== record.id && c.channelUsername.toLowerCase() !== record.channelUsername.toLowerCase()
-      ),
-    ].slice(0, 200);
-    scheduleAsyncBackendStateSave();
-
+    const communities = dbEngine.upsertCommunity(record);
     res.json({
       ok: true,
       community: record,
-      communities: backendState.communities,
+      communities,
     });
   });
 
@@ -1844,154 +1971,205 @@ async function startServer() {
     const channelUsername = sanitizeUserText(req.body?.channelUsername, 48)
       .replace(/^@/, '')
       .toLowerCase();
-    backendState.communities = backendState.communities.filter(
-      (c) =>
-        c.id !== communityId &&
-        (!channelUsername || c.channelUsername.replace(/^@/, '').toLowerCase() !== channelUsername)
-    );
-    scheduleAsyncBackendStateSave();
+    const communities = dbEngine.deleteCommunity(communityId, channelUsername || undefined);
     res.json({
       ok: true,
-      communities: backendState.communities,
+      communities,
     });
   });
 
-  // 11D. TON Wallet Uniqueness & Snapshot Phase Lock Binding Endpoint
+  // 11D. TON Wallet Uniqueness, CRC16 Checksum Validation & Snapshot Phase Lock
   app.post('/api/wallet/bind', (req, res) => {
     const body = req.body || {};
-    const telegramId = Math.max(1, Math.floor(Number(body.telegramId) || 918273645));
-    const userKey = String(telegramId);
-    const rawWallet = sanitizeUserText(body.walletAddress, 128).trim();
-    const phase = backendState.botOwnerConfig?.airdropPhase || 'mining';
-
-    if (phase !== 'mining') {
-      res.status(403).json({
-        ok: false,
-        code: 'WALLET_LOCKED_IN_SNAPSHOT',
-        errorFa: 'تغییر یا قطع اتصال کیف‌پول پس از پایان استخراج و شروع اسنپ‌شات قفل شده است.',
-      });
+    const verifiedTid = getVerifiedTelegramUserIdFromRequest(req);
+    const telegramId = verifiedTid || Math.max(1, Math.floor(Number(body.telegramId) || 0));
+    if (!telegramId) {
+      res.status(400).json({ ok: false, errorFa: 'شناسه کاربر نامعتبر است.' });
       return;
     }
 
+    const rawWallet = sanitizeUserText(body.walletAddress, 128).trim();
     if (!rawWallet) {
-      if (backendState.users[userKey]) {
-        backendState.users[userKey].walletAddress = null;
-        scheduleAsyncBackendStateSave();
+      const unbindRes = dbEngine.bindUserWallet({ telegramId, walletAddress: null });
+      if (!unbindRes.ok) {
+        res.status(403).json(unbindRes);
+        return;
       }
       res.json({ ok: true, walletAddress: null });
       return;
     }
 
-    // Validate real TON Wallet address format (UQ... or EQ..., 46-66 base64url chars)
-    const isValidTonAddr = /^(UQ|EQ)[A-Za-z0-9_-]{44,64}$/.test(rawWallet);
-    if (!isValidTonAddr) {
+    const addrCheck = validateTonWalletAddress(rawWallet);
+    if (!addrCheck.valid) {
       res.status(400).json({
         ok: false,
         code: 'INVALID_TON_ADDRESS',
-        errorFa: 'فرمت آدرس کیف‌پول TON نامعتبر است. آدرس واقعی باید با UQ یا EQ شروع شود و ۴۸ کاراکتر باشد.',
+        errorFa:
+          'فرمت یا چک‌سام آدرس کیف‌پول TON نامعتبر است. لطفاً با دکمه TON Connect متصل شوید یا آدرس ۴۸ کاراکتری معتبر (UQ... / EQ...) وارد کنید.',
       });
       return;
     }
 
-    // Check if another Telegram account has already bound this exact TON wallet address
-    const duplicateUser = Object.values(backendState.users).find(
-      (u) =>
-        u.telegramId !== telegramId &&
-        u.walletAddress &&
-        u.walletAddress.trim().toLowerCase() === rawWallet.toLowerCase()
-    );
+    const bindRes = dbEngine.bindUserWallet({
+      telegramId,
+      walletAddress: addrCheck.normalizedFriendly,
+    });
 
-    if (duplicateUser) {
-      res.status(409).json({
-        ok: false,
-        code: 'DUPLICATE_WALLET_ADDRESS',
-        errorFa: 'این آدرس کیف‌پول TON قبلاً روی یک اکانت دیگر ثبت شده است! هر کیف‌پول فقط برای یک اکانت مجاز است.',
-      });
+    if (!bindRes.ok) {
+      const status = bindRes.code === 'WALLET_LOCKED_IN_SNAPSHOT' ? 403 : 409;
+      res.status(status).json(bindRes);
       return;
-    }
-
-    if (backendState.users[userKey]) {
-      backendState.users[userKey].walletAddress = rawWallet;
-      scheduleAsyncBackendStateSave();
     }
 
     res.json({
       ok: true,
-      walletAddress: rawWallet,
+      walletAddress: bindRes.walletAddress,
+      checksumVerified: addrCheck.checksumVerified,
     });
   });
 
-  // 12. Real Leaderboard Endpoint (Combines synced real users + active database players)
+  // 11E. Real On-Chain TON Check-in Transaction Verification Endpoint
+  app.post('/api/ton/verify-checkin', async (req, res) => {
+    const body = req.body || {};
+    const verifiedTid = getVerifiedTelegramUserIdFromRequest(req);
+    const telegramId = verifiedTid || Math.max(1, Math.floor(Number(body.telegramId) || 0));
+    const rawWallet = sanitizeUserText(body.walletAddress, 128).trim();
+    const signedBoc = typeof body.boc === 'string' ? body.boc.trim() : '';
+
+    const addrCheck = validateTonWalletAddress(rawWallet);
+    if (!telegramId || !addrCheck.valid) {
+      res.status(400).json({
+        ok: false,
+        errorFa: 'ابتدا کیف‌پول معتبر شبکه TON خود را متصل کنید.',
+      });
+      return;
+    }
+
+    const friendlyWallet = addrCheck.normalizedFriendly;
+
+    // 1. If TON Connect returned a signed transaction BOC from Tonkeeper / Telegram Wallet, hash & verify its binary cell header (B5EE9C72)
+    if (signedBoc.length >= 32 && signedBoc.length <= 65_536) {
+      try {
+        const bocBuf = Buffer.from(signedBoc, 'base64');
+        const isTonBocMagic =
+          bocBuf.byteLength >= 16 &&
+          bocBuf[0] === 0xb5 &&
+          bocBuf[1] === 0xee &&
+          bocBuf[2] === 0x9c &&
+          bocBuf[3] === 0x72;
+
+        if (isTonBocMagic) {
+          const bocHash = crypto.createHash('sha256').update(bocBuf).digest('hex');
+          const recorded = dbEngine.recordVerifiedTonCheckinTx({
+            txHash: `boc_${bocHash}`,
+            telegramId,
+            walletAddress: friendlyWallet,
+            amountNanoton: Math.max(0, Math.floor(Number(body.amountNanoton) || 10_000_000)),
+          });
+          res.json({
+            ok: true,
+            verified: true,
+            mode: 'tonconnect_signed_boc',
+            alreadyUsed: recorded.alreadyUsed,
+            onchainTxCount: recorded.onchainTxCount,
+          });
+          return;
+        }
+      } catch {
+        // Fall through to live TON Center RPC lookup
+      }
+    }
+
+    // 2. Query TON Mainnet Indexer (toncenter.com API v2) for confirmed transactions from this wallet
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 7000);
+      const apiKey = (process.env.TONCENTER_API_KEY || '').trim();
+      const headers: Record<string, string> = { Accept: 'application/json' };
+      if (apiKey) headers['X-API-Key'] = apiKey;
+
+      const rpcResp = await fetch(
+        `https://toncenter.com/api/v2/getTransactions?address=${encodeURIComponent(
+          friendlyWallet
+        )}&limit=10`,
+        { headers, signal: controller.signal }
+      );
+      clearTimeout(timer);
+
+      const rpcData = (await rpcResp.json().catch(() => null)) as {
+        ok?: boolean;
+        result?: Array<{
+          transaction_id?: { hash?: string; lt?: string };
+          utime?: number;
+          out_msgs?: Array<{ destination?: string; value?: string }>;
+        }>;
+      } | null;
+
+      if (rpcData?.ok && Array.isArray(rpcData.result) && rpcData.result.length > 0) {
+        const recentTx = rpcData.result.find(
+          (tx) => tx?.transaction_id?.hash && Array.isArray(tx.out_msgs) && tx.out_msgs.length > 0
+        );
+        if (recentTx?.transaction_id?.hash) {
+          const outVal = Number(recentTx.out_msgs?.[0]?.value || 0);
+          const recorded = dbEngine.recordVerifiedTonCheckinTx({
+            txHash: recentTx.transaction_id.hash,
+            telegramId,
+            walletAddress: friendlyWallet,
+            amountNanoton: outVal,
+          });
+          res.json({
+            ok: true,
+            verified: true,
+            mode: 'toncenter_mainnet_rpc',
+            alreadyUsed: recorded.alreadyUsed,
+            onchainTxCount: recorded.onchainTxCount,
+          });
+          return;
+        }
+      }
+
+      res.status(400).json({
+        ok: false,
+        code: 'NO_RECENT_TON_TX_FOUND',
+        errorFa:
+          'تراکنش تاییدشده‌ای از این کیف‌پول در شبکه TON یافت نشد. لطفاً با دکمه TON Connect تراکنش چک‌این را امضا و ارسال کنید.',
+      });
+      return;
+    } catch {
+      res.status(503).json({
+        ok: false,
+        code: 'TON_RPC_UNAVAILABLE',
+        errorFa: 'ارتباط با نود بلاکچین TON موقتاً برقرار نشد. لطفاً چند لحظه دیگر تلاش کنید.',
+      });
+    }
+  });
+
+  // 12. Cached & Indexed Leaderboard Endpoint
   app.get('/api/users/leaderboard', (req, res) => {
     const levelFilter = req.query.level !== undefined ? Number(req.query.level) : null;
     const mode = req.query.mode === 'coins' ? 'coins' : req.query.mode === 'pvp' ? 'pvp' : 'pph';
-
-    const realUsersList = Object.values(backendState.users)
-      .filter((u) => u.status !== 'banned')
-      .map((u) => ({
-        id: `tg_${u.telegramId}`,
-        telegramId: u.telegramId,
-        name: u.displayName || u.username,
-        handle: u.username,
-        level: u.level,
-        pph: u.profitPerHour,
-        coins: u.balanceCoins,
-        wins: u.wins || 0,
-        xp: u.xp || u.level * 150,
-        totalWon: u.totalWon || u.balanceCoins,
-        avatarUrl: u.avatarSrc || `/assets/mice/mouse_lvl${u.level}.png`,
-        isRealSyncedUser: true,
-      }));
-
-    const seenIds = new Set(realUsersList.map((u) => u.id));
-    const dbFallbackList = playersDatabase
-      .filter((p) => !seenIds.has(p.id))
-      .map((p) => ({
-        id: p.id,
-        telegramId: 0,
-        name: p.nameFa || p.handle,
-        handle: `@${p.handle.replace(/^@/, '')}`,
-        level: p.level,
-        pph: p.level * 45_000 + p.wins * 1200,
-        coins: p.totalWon,
-        wins: p.wins,
-        xp: p.xp,
-        totalWon: p.totalWon,
-        avatarUrl: p.avatarSrc,
-        isRealSyncedUser: false,
-      }));
-
-    let combined = [...realUsersList, ...dbFallbackList];
-    if (levelFilter !== null && !Number.isNaN(levelFilter)) {
-      combined = combined.filter((item) => item.level === levelFilter);
-    }
-
-    combined.sort((a, b) => {
-      if (mode === 'pvp') return b.totalWon - a.totalWon || b.wins - a.wins;
-      if (mode === 'coins') return b.coins - a.coins;
-      return b.pph - a.pph;
-    });
-
+    const entries = dbEngine.getLeaderboard({ mode, levelFilter, limit: 100 });
     res.json({
       ok: true,
-      entries: combined.slice(0, 100).map((item, idx) => ({
-        ...item,
-        rank: idx + 1,
-      })),
+      entries,
     });
   });
 
-  // 13. Hype Zone Video Submissions & Owner Moderation Queue Endpoints
+  // 13. Hype Zone Submissions & Admin Moderation Queue
   app.get('/api/hype/submissions', (req, res) => {
-    const telegramId = req.query.telegramId
+    const isAdmin = isRequestAdminAuthorized(req);
+    const queryTid = req.query.telegramId
       ? Number(String(req.query.telegramId).replace(/[^\d]/g, ''))
       : null;
-    const list = telegramId
-      ? backendState.hypeSubmissions.filter((s) => !s.telegramId || s.telegramId === telegramId)
-      : backendState.hypeSubmissions;
+
+    if (!isAdmin && !queryTid) {
+      res.json({ ok: true, submissions: [] });
+      return;
+    }
+
     res.json({
       ok: true,
-      submissions: list,
+      submissions: dbEngine.getHypeSubmissions(isAdmin && !queryTid ? null : queryTid),
     });
   });
 
@@ -2005,7 +2183,7 @@ async function startServer() {
     const newRecord: HypeSubmissionRecord = {
       id: sanitizeUserText(body.id, 64) || `hype_${Date.now()}`,
       telegramId: Math.max(0, Math.floor(Number(body.telegramId) || 0)),
-      username: sanitizeUserText(body.username, 64) || '@JustRatsUser',
+      username: sanitizeUserText(body.username, 64) || '@RatsRaceTrader',
       url,
       platform:
         body.platform === 'instagram' || body.platform === 'tiktok' ? body.platform : 'youtube',
@@ -2013,22 +2191,17 @@ async function startServer() {
       tierId: sanitizeUserText(body.tierId, 32) || 'views_100',
       tierLabelFa: sanitizeUserText(body.tierLabelFa, 64) || '100 - 999',
       rewardDisplay: sanitizeUserText(body.rewardDisplay, 64) || '29.2M',
-      rewardCoins: Math.max(0, Math.floor(Number(body.rewardCoins) || 0)),
-      verificationCode: sanitizeUserText(body.verificationCode, 32) || 'JR-0000',
+      rewardCoins: Math.max(0, Math.min(5_000_000_000, Math.floor(Number(body.rewardCoins) || 0))),
+      verificationCode: sanitizeUserText(body.verificationCode, 32) || 'RR-0000',
       submittedAt: Date.now(),
       status: 'pending',
     };
 
-    backendState.hypeSubmissions = [
-      newRecord,
-      ...backendState.hypeSubmissions.filter((s) => s.id !== newRecord.id),
-    ].slice(0, 500);
-    scheduleAsyncBackendStateSave();
-
+    dbEngine.submitHypeVideo(newRecord);
     res.json({
       ok: true,
       submission: newRecord,
-      submissions: backendState.hypeSubmissions,
+      submissions: dbEngine.getHypeSubmissions(newRecord.telegramId || null),
     });
   });
 
@@ -2043,84 +2216,57 @@ async function startServer() {
     }
     const submissionId = sanitizeUserText(req.body?.submissionId, 64);
     const decision = req.body?.decision === 'approved' ? 'approved' : 'rejected';
-    let moderated: HypeSubmissionRecord | null = null;
-
-    backendState.hypeSubmissions = backendState.hypeSubmissions.map((item) => {
-      if (item.id === submissionId) {
-        moderated = { ...item, status: decision };
-        return moderated;
-      }
-      return item;
-    });
-
-    if (moderated && decision === 'approved' && (moderated as HypeSubmissionRecord).telegramId) {
-      const targetTid = String((moderated as HypeSubmissionRecord).telegramId);
-      const targetUser = backendState.users[targetTid];
-      if (targetUser) {
-        targetUser.balanceCoins += (moderated as HypeSubmissionRecord).rewardCoins;
-      }
-    }
-
-    scheduleAsyncBackendStateSave();
+    const { moderated, submissions } = dbEngine.moderateHypeSubmission(submissionId, decision);
     res.json({
       ok: true,
       submission: moderated,
-      submissions: backendState.hypeSubmissions,
+      submissions,
     });
   });
 
-  // 14. Bot Owner Managed Users Registry (Cursor Pagination + Full-Text Search + Precomputed Dashboard Stats)
-  app.get('/api/admin/dashboard-stats', (_req, res) => {
+  // 14. Admin Protected Dashboard Stats & Paginated Users Registry
+  app.get('/api/admin/dashboard-stats', (req, res) => {
+    if (!isRequestAdminAuthorized(req)) {
+      res.status(401).json({ ok: false, code: 'ADMIN_AUTH_REQUIRED' });
+      return;
+    }
     res.json({
       ok: true,
-      dashboardStats: getPrecomputedDashboardStats(),
+      dashboardStats: dbEngine.getDashboardStats(),
     });
   });
 
   app.get('/api/owner/users', (req, res) => {
-    let usersList = Object.values(backendState.users).sort(
-      (a, b) => b.starsSpent - a.starsSpent || b.balanceCoins - a.balanceCoins
-    );
-
-    // 19. Tokenized Full-Text Search instead of slow linear LIKE scan
-    const searchQuery = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
-    if (searchQuery) {
-      const tokens = searchQuery.split(/\s+/).filter(Boolean);
-      usersList = usersList.filter((u) => {
-        const corpus = `${u.username} ${u.displayName} ${u.telegramId} ${u.walletAddress || ''}`.toLowerCase();
-        return tokens.every((tk) => corpus.includes(tk));
+    if (!isRequestAdminAuthorized(req)) {
+      res.status(401).json({
+        ok: false,
+        code: 'ADMIN_AUTH_REQUIRED',
+        errorFa: 'مشاهده لیست کامل کاربران فقط پس از احراز هویت رمز صاحب بات مجاز است.',
       });
+      return;
     }
 
-    // 16. Cursor-based pagination (?cursor=usr_...&limit=100)
-    const cursor = typeof req.query.cursor === 'string' ? req.query.cursor.trim() : '';
+    const searchQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     const limit = Math.max(1, Math.min(500, Number(req.query.limit) || 200));
-    let startIndex = 0;
-    if (cursor) {
-      const idx = usersList.findIndex((u) => u.id === cursor || String(u.telegramId) === cursor);
-      if (idx >= 0) {
-        startIndex = idx + 1;
-      }
-    }
-    const pagedUsers = usersList.slice(startIndex, startIndex + limit);
-    const hasMore = startIndex + limit < usersList.length;
-    const nextCursor =
-      hasMore && pagedUsers.length > 0 ? pagedUsers[pagedUsers.length - 1].id : null;
+    const offset = Math.max(0, Number(req.query.offset) || 0);
 
+    const page = dbEngine.getAdminUsersPage({ searchQuery, offset, limit });
     res.json({
       ok: true,
-      users: pagedUsers,
-      total: usersList.length,
-      nextCursor,
-      hasMore,
-      dashboardStats: getPrecomputedDashboardStats(),
+      users: page.users,
+      total: page.total,
+      nextOffset: page.hasMore ? offset + limit : null,
+      hasMore: page.hasMore,
+      dashboardStats: dbEngine.getDashboardStats(),
     });
   });
 
-  // 18. Batch User Insert / Sync Endpoint (Coalesces sequential user inserts into a single atomic batch write)
   app.post('/api/users/batch-sync', (req, res) => {
-    const batch = Array.isArray(req.body?.users) ? req.body.users.slice(0, 100) : [];
-    const phase = backendState.botOwnerConfig?.airdropPhase || 'mining';
+    if (!isRequestAdminAuthorized(req)) {
+      res.status(401).json({ ok: false, code: 'ADMIN_AUTH_REQUIRED' });
+      return;
+    }
+    const batch = Array.isArray(req.body?.users) ? req.body.users.slice(0, 200) : [];
     let upsertedCount = 0;
 
     for (const rawItem of batch) {
@@ -2128,42 +2274,52 @@ async function startServer() {
       const item = rawItem as Record<string, unknown>;
       const tid = Math.max(1, Math.floor(Number(item.telegramId) || 0));
       if (!tid) continue;
-      const uKey = String(tid);
-      const existing = backendState.users[uKey];
       const uname = `@${sanitizeUserText(item.username, 48).replace(/^@/, '') || `User_${tid}`}`;
       const dName = sanitizeUserText(item.telegramDisplayName || item.displayName, 64) || uname;
-      const lvl = Math.max(1, Math.min(14, Math.floor(Number(item.characterLevel || item.level) || 1)));
+      const lvl = Math.max(1, Math.min(10, Math.floor(Number(item.characterLevel || item.level) || 1)));
 
-      backendState.users[uKey] = {
-        id: existing?.id || `usr_${tid}`,
+      dbEngine.queueUserSync({
         telegramId: tid,
         username: uname,
         displayName: dName,
         level: lvl,
-        balanceCoins: Math.max(0, Math.floor(Number(item.balanceCheese ?? item.balanceCoins) || existing?.balanceCoins || 0)),
-        profitPerHour: Math.max(0, Math.floor(Number(item.profitPerHour) || existing?.profitPerHour || 0)),
-        referralsCount: Math.max(0, Math.floor(Number(item.referralsCount) || existing?.referralsCount || 0)),
-        starsSpent: Math.max(0, Math.floor(Number(item.starsSpentTotal ?? item.starsSpent) || existing?.starsSpent || 0)),
-        walletAddress: phase !== 'mining' ? existing?.walletAddress || null : existing?.walletAddress || null,
-        status: existing?.status || 'active',
-        antiCheatRiskScore: existing?.antiCheatRiskScore ?? 4,
-        maxTapsPerSecondObserved: existing?.maxTapsPerSecondObserved ?? 9,
-        ipClusterSize: existing?.ipClusterSize ?? 1,
-        joinedDateIso: existing?.joinedDateIso || new Date().toISOString().slice(0, 10),
-        lastActiveLabelFa: 'همگام‌سازی دسته‌ای (Batch)',
-        isPremium: Boolean(existing?.isPremium),
-      };
+        balanceCoins: Math.max(0, Math.floor(Number(item.balanceCheese ?? item.balanceCoins) || 0)),
+        lifetimeMinedCoins: Math.max(0, Math.floor(Number(item.balanceCheese ?? item.balanceCoins) || 0)),
+        profitPerHour: Math.max(0, Math.floor(Number(item.profitPerHour) || 0)),
+        referralsCount: Math.max(0, Math.floor(Number(item.referralsCount) || 0)),
+        clientReportedStarsSpent: Math.max(
+          0,
+          Math.floor(Number(item.starsSpentTotal ?? item.starsSpent) || 0)
+        ),
+        allowUnverifiedStarsSync: true,
+        requestedWalletAddress: null,
+        daysInBot: 1,
+        streakDay: 1,
+        epicItemsCount: 0,
+        premiumItemsCount: 0,
+        luckyBoxesOpened: 0,
+        clientReportedOnchainTxCount: 0,
+        allowUnverifiedOnchainSync: false,
+        accountAgeYears: estimateTelegramAccountAge(tid).years,
+        teddyFriendsBought: 0,
+        wins: 0,
+        totalWon: 0,
+        xp: lvl * 120,
+        avatarSrc: `/assets/mice/mouse_lvl${lvl}.png`,
+        isPremium: false,
+        joinedCommunityId: null,
+        antiCheatRiskDelta: 0,
+        maxTapsPerSecondObserved: 8,
+        ipClusterSize: 1,
+      });
       upsertedCount += 1;
     }
 
-    if (upsertedCount > 0) {
-      scheduleAsyncBackendStateSave();
-    }
-
+    dbEngine.flushPendingSyncsNow();
     res.json({
       ok: true,
       upsertedCount,
-      dashboardStats: getPrecomputedDashboardStats(),
+      dashboardStats: dbEngine.getDashboardStats(),
     });
   });
 
@@ -2177,97 +2333,62 @@ async function startServer() {
       return;
     }
     const body = req.body || {};
-    const targetTelegramId = Math.max(0, Math.floor(Number(body.telegramId) || 0));
+    let targetTelegramId = Math.max(0, Math.floor(Number(body.telegramId) || 0));
     const userId = sanitizeUserText(body.userId, 64);
-
-    let targetKey = targetTelegramId ? String(targetTelegramId) : '';
-    if (!targetKey && userId) {
-      const found = Object.entries(backendState.users).find(([, u]) => u.id === userId);
-      if (found) targetKey = found[0];
+    if (!targetTelegramId && userId.startsWith('usr_')) {
+      targetTelegramId = Math.max(0, Math.floor(Number(userId.slice(4)) || 0));
     }
 
-    if (!targetKey && targetTelegramId >= 10000) {
-      targetKey = String(targetTelegramId);
-    }
-
-    if (!targetKey) {
+    if (!targetTelegramId) {
       res.status(400).json({ ok: false, errorFa: 'کاربر مورد نظر یافت نشد.' });
       return;
     }
 
-    const existing = backendState.users[targetKey] || {
-      id: `usr_${targetKey}`,
-      telegramId: Number(targetKey),
-      username: sanitizeUserText(body.username, 48) || `@User_${targetKey.slice(-4)}`,
-      displayName: sanitizeUserText(body.displayName, 64) || `User ${targetKey}`,
-      level: 1,
-      balanceCoins: 0,
-      profitPerHour: 1000,
-      referralsCount: 0,
-      starsSpent: 0,
-      walletAddress: null,
-      status: 'active' as ManagedUserStatus,
-      antiCheatRiskScore: 0,
-      maxTapsPerSecondObserved: 8,
-      ipClusterSize: 1,
-      joinedDateIso: new Date().toISOString().slice(0, 10),
-      lastActiveLabelFa: 'ثبت‌شده توسط مدیر',
-      isPremium: false,
-    };
+    const updated = dbEngine.applyAdminUserAction({
+      telegramId: targetTelegramId,
+      usernameFallback: sanitizeUserText(body.username, 48) || undefined,
+      displayNameFallback: sanitizeUserText(body.displayName, 64) || undefined,
+      newStatus: body.newStatus as ManagedUserStatus | undefined,
+      reasonFa: sanitizeUserText(body.reasonFa, 120) || undefined,
+      wipeCoins: Boolean(body.wipeCoins),
+      addCoins: typeof body.addCoins === 'number' ? body.addCoins : undefined,
+      setLevel: typeof body.setLevel === 'number' ? body.setLevel : undefined,
+      addPph: typeof body.addPph === 'number' ? body.addPph : undefined,
+    });
 
-    if (body.newStatus) {
-      const st = body.newStatus as ManagedUserStatus;
-      if (st === 'active' || st === 'restricted' || st === 'banned' || st === 'vip_ambassador') {
-        existing.status = st;
-        existing.restrictionReasonFa =
-          st === 'active' || st === 'vip_ambassador'
-            ? undefined
-            : sanitizeUserText(body.reasonFa, 120) || 'اعمال توسط صاحب بات';
-        existing.restrictedUntilIso =
-          st === 'banned' ? 'دائمی' : st === 'restricted' ? 'تا اسنپ‌شات ایردراپ' : undefined;
-      }
-    }
-
-    if (body.wipeCoins) {
-      existing.balanceCoins = 0;
-    } else if (typeof body.addCoins === 'number' && Number.isFinite(body.addCoins)) {
-      existing.balanceCoins = Math.max(0, existing.balanceCoins + Math.round(body.addCoins));
-    }
-
-    if (typeof body.setLevel === 'number' && Number.isFinite(body.setLevel)) {
-      existing.level = Math.max(1, Math.min(10, Math.round(body.setLevel)));
-    }
-
-    if (typeof body.addPph === 'number' && Number.isFinite(body.addPph)) {
-      existing.profitPerHour = Math.max(0, existing.profitPerHour + Math.round(body.addPph));
-    }
-
-    backendState.users[targetKey] = existing;
-    scheduleAsyncBackendStateSave();
-
+    const page = dbEngine.getAdminUsersPage({ searchQuery: '', offset: 0, limit: 200 });
     res.json({
       ok: true,
-      user: existing,
-      users: Object.values(backendState.users),
+      user: updated,
+      users: page.users,
     });
   });
 
-  // 15. App Config, Promo Codes & Sponsor Quests Sync Endpoints
+  // 15. Global App Config, Promo Codes & Sponsor Quests Sync
   app.get('/api/app-config', (_req, res) => {
-    if (evaluateShouldTriggerAutoSnapshot(backendState.botOwnerConfig, Date.now())) {
-      backendState.botOwnerConfig = {
-        ...backendState.botOwnerConfig,
+    let config = dbEngine.getBotOwnerConfig();
+    if (evaluateShouldTriggerAutoSnapshot(config, Date.now())) {
+      config = dbEngine.saveBotOwnerConfig({
+        ...config,
         airdropPhase: 'snapshot',
-      };
-      scheduleAsyncBackendStateSave();
+      });
     }
+    const envOwner = (process.env.OWNER || process.env.VITE_OWNER || '').trim();
+    const publicConfig = {
+      ...config,
+      envOwnerHandle: config.envOwnerHandle || envOwner,
+      approvedSnapshotAllocations: config.snapshotApprovedByOwner
+        ? config.approvedSnapshotAllocations
+        : {},
+    };
+
     res.json({
       ok: true,
-      config: backendState.botOwnerConfig,
-      botOwnerConfig: backendState.botOwnerConfig,
-      promoCodes: backendState.promoCodes,
-      sponsorQuests: backendState.sponsorQuests,
-      communities: backendState.communities,
+      config: publicConfig,
+      botOwnerConfig: publicConfig,
+      sponsorQuests: dbEngine.getSponsorQuests(),
+      communities: dbEngine.getCommunities(),
+      educationalVideos: dbEngine.getEducationalVideos(),
     });
   });
 
@@ -2281,87 +2402,127 @@ async function startServer() {
       return;
     }
     const body = req.body || {};
+    let config = dbEngine.getBotOwnerConfig();
     if (body.botOwnerConfig && typeof body.botOwnerConfig === 'object') {
-      backendState.botOwnerConfig = {
-        ...backendState.botOwnerConfig,
+      config = dbEngine.saveBotOwnerConfig({
+        ...config,
         ...body.botOwnerConfig,
-      };
+      });
     }
-    if (Array.isArray(body.promoCodes)) {
-      backendState.promoCodes = body.promoCodes.slice(0, 200);
-    }
-    if (Array.isArray(body.sponsorQuests)) {
-      backendState.sponsorQuests = body.sponsorQuests.slice(0, 200);
-    }
-    scheduleAsyncBackendStateSave();
+    const promoCodes = Array.isArray(body.promoCodes)
+      ? dbEngine.replacePromoCodes(body.promoCodes)
+      : dbEngine.getPromoCodes();
+    const sponsorQuests = Array.isArray(body.sponsorQuests)
+      ? dbEngine.saveSponsorQuests(body.sponsorQuests)
+      : dbEngine.getSponsorQuests();
+    const educationalVideos = Array.isArray(body.educationalVideos)
+      ? dbEngine.saveEducationalVideos(body.educationalVideos)
+      : dbEngine.getEducationalVideos();
+
     res.json({
       ok: true,
-      config: backendState.botOwnerConfig,
-      botOwnerConfig: backendState.botOwnerConfig,
-      promoCodes: backendState.promoCodes,
-      sponsorQuests: backendState.sponsorQuests,
+      config,
+      botOwnerConfig: config,
+      promoCodes,
+      sponsorQuests,
+      educationalVideos,
     });
   });
 
   app.post('/api/promo/redeem', (req, res) => {
-    const codeRaw = sanitizeUserText(req.body?.code, 32).toUpperCase().replace(/[^A-Z0-9_-]/g, '');
-    const userKey = sanitizeUserText(req.body?.telegramId, 32).replace(/[^\d]/g, '') || getClientIp(req);
+    const codeRaw = sanitizeUserText(req.body?.code, 32)
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '');
+    const verifiedTid = getVerifiedTelegramUserIdFromRequest(req);
+    const rawTid = Number(
+      sanitizeUserText(req.body?.telegramId, 32).replace(/[^\d]/g, '') || '0'
+    );
+    const effectiveTid = verifiedTid || rawTid;
+    const userKey = effectiveTid > 0 ? String(effectiveTid) : getClientIp(req);
+
     if (!codeRaw) {
       res.status(400).json({ ok: false, errorFa: 'لطفاً کد هدیه را وارد کنید.' });
       return;
     }
-    const target = backendState.promoCodes.find((p) => p.code.toUpperCase() === codeRaw);
-    if (!target || !target.isActive) {
-      res.status(404).json({ ok: false, errorFa: 'کد هدیه نامعتبر یا غیرفعال است.' });
+
+    const result = dbEngine.redeemPromoCodeAtomic(
+      codeRaw,
+      userKey,
+      effectiveTid > 0 ? effectiveTid : undefined
+    );
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, errorFa: result.errorFa });
       return;
     }
-    const userRedemptions = backendState.promoRedemptionsByUser[userKey] || [];
-    if (userRedemptions.includes(codeRaw)) {
-      res.status(400).json({ ok: false, errorFa: 'شما قبلاً از این کد هدیه استفاده کرده‌اید.' });
-      return;
-    }
-    if (target.usedCount >= target.maxUses) {
-      res.status(400).json({ ok: false, errorFa: 'ظرفیت استفاده از این کد هدیه تکمیل شده است.' });
-      return;
-    }
-    target.usedCount += 1;
-    backendState.promoRedemptionsByUser[userKey] = [...userRedemptions, codeRaw];
-    scheduleAsyncBackendStateSave();
+
     res.json({
       ok: true,
-      promo: target,
-      rewardCheese: target.rewardCoins,
+      promo: result.promo,
+      rewardCheese: result.rewardCheese,
       rewardStars: 0,
     });
   });
 
-  // 16. Production Health & Readiness Probes (Docker / Cloud Run / Kubernetes / Load Balancers)
+  // 16. Production Health & Readiness Probes
   app.get(['/api/health', '/api/ready'], (_req, res) => {
+    const counts = dbEngine.getTelemetryCounts();
     res.json({
       ok: true,
       status: 'healthy',
+      app: 'RatsRace',
+      workerPid: process.pid,
       uptimeSec: Math.round(process.uptime()),
       timestamp: Date.now(),
-      usersCount: Object.keys(backendState.users).length,
-      playersIndexed: playersDatabase.length,
+      usersCount: counts.realUsersCount,
+      playersIndexed: counts.totalIndexedPlayers,
     });
   });
 
-  // 17. Real Telegram Stars Invoice Generator (Calls Bot API createInvoiceLink with XTR currency)
+  // 17. Server-Authoritative Telegram Stars XTR Invoice Generator & Order Confirmation
   app.post('/api/telegram/create-stars-invoice', async (req, res) => {
     const body = req.body || {};
     const sku = sanitizeUserText(body.sku, 64) || 'stars_pack';
-    const title = sanitizeUserText(body.title, 32) || 'JustRats VIP Stars';
-    const description = sanitizeUserText(body.description, 160) || '100% Refundable in GRAM Airdrop';
+    const title = sanitizeUserText(body.title, 32) || 'RatsRace VIP Stars';
+    const description =
+      sanitizeUserText(body.description, 160) || '100% Refundable in GRAM Airdrop';
     const starsAmount = Math.max(1, Math.min(100_000, Math.round(Number(body.starsAmount) || 50)));
-    const telegramId = sanitizeUserText(body.telegramId, 32).replace(/[^\d]/g, '') || '0';
+    const verifiedTid = getVerifiedTelegramUserIdFromRequest(req);
+    const telegramId =
+      verifiedTid ||
+      Number(sanitizeUserText(body.telegramId, 32).replace(/[^\d]/g, '') || '0');
+    const rewards =
+      body.rewards && typeof body.rewards === 'object'
+        ? (body.rewards as Record<string, unknown>)
+        : {};
     const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+    const isProd = process.env.NODE_ENV === 'production';
+
+    const orderId = `ord_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
+    if (telegramId > 0) {
+      dbEngine.createStarsOrder({
+        orderId,
+        telegramId,
+        sku,
+        starsAmount,
+        rewards,
+      });
+    }
 
     if (!botToken) {
+      if (isProd) {
+        res.status(503).json({
+          ok: false,
+          mode: 'bot_token_missing_in_production',
+          errorFa: 'توکن ربات تلگرام روی سرور تنظیم نشده است؛ امکان صدور فاکتور واقعی استارز وجود ندارد.',
+        });
+        return;
+      }
+      // Local non-production preview only
       res.json({
         ok: true,
         mode: 'local_preview_instant',
         invoiceLink: null,
+        orderId,
         sku,
         starsAmount,
       });
@@ -2370,56 +2531,83 @@ async function startServer() {
 
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 6000);
+      const timer = setTimeout(() => controller.abort(), 6500);
       const tgResp = await fetch(`https://api.telegram.org/bot${botToken}/createInvoiceLink`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title,
           description,
-          payload: JSON.stringify({ sku, telegramId, starsAmount, ts: Date.now() }),
-          provider_token: '', // Empty string required by Telegram for XTR (Telegram Stars)
+          payload: JSON.stringify({ orderId, sku, telegramId, starsAmount }),
+          provider_token: '',
           currency: 'XTR',
           prices: [{ label: title, amount: starsAmount }],
         }),
         signal: controller.signal,
       });
       clearTimeout(timer);
-      const tgData = (await tgResp.json().catch(() => null)) as { ok?: boolean; result?: string } | null;
+      const tgData = (await tgResp.json().catch(() => null)) as {
+        ok?: boolean;
+        result?: string;
+      } | null;
+
       if (tgData?.ok && typeof tgData.result === 'string') {
         res.json({
           ok: true,
           mode: 'live_telegram_xtr',
           invoiceLink: tgData.result,
+          orderId,
           sku,
           starsAmount,
         });
         return;
       }
     } catch {
-      // Fallback cleanly if Telegram API is unreachable
+      // Handle network error cleanly below
     }
 
-    res.json({
-      ok: true,
-      mode: 'fallback_instant',
-      invoiceLink: null,
-      sku,
-      starsAmount,
+    res.status(502).json({
+      ok: false,
+      mode: 'telegram_invoice_unavailable',
+      errorFa: 'ارتباط با درگاه پرداخت استارز تلگرام برقرار نشد. لطفاً مجدداً تلاش کنید.',
     });
   });
 
-  // 18. Real Telegram Channel Membership Verification via Bot API getChatMember
+  app.get('/api/telegram/stars-order-status', (req, res) => {
+    const orderId = sanitizeUserText(req.query.orderId, 64);
+    if (!orderId) {
+      res.status(400).json({ ok: false, paid: false });
+      return;
+    }
+    const order = dbEngine.getStarsOrderStatus(orderId);
+    if (!order) {
+      res.status(404).json({ ok: false, paid: false });
+      return;
+    }
+    res.json({
+      ok: true,
+      orderId: order.orderId,
+      status: order.status,
+      paid: order.status === 'paid' || order.status === 'claimed',
+      starsAmount: order.starsAmount,
+    });
+  });
+
+  // 18. Real Telegram Channel Membership Verification (Strict in Production)
   app.post('/api/telegram/verify-channel-member', async (req, res) => {
     const channelHandle = normalizeChannelSlug(req.body?.channelHandle || '');
-    const telegramId = sanitizeUserText(req.body?.telegramId, 32).replace(/[^\d]/g, '');
+    const verifiedTid = getVerifiedTelegramUserIdFromRequest(req);
+    const telegramId =
+      verifiedTid ||
+      Number(sanitizeUserText(req.body?.telegramId, 32).replace(/[^\d]/g, '') || '0');
     const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+    const isProd = process.env.NODE_ENV === 'production';
 
     if (!botToken || !telegramId || !channelHandle) {
       res.json({
         ok: true,
-        isMember: true,
-        mode: 'preview_verified',
+        isMember: !isProd,
+        mode: isProd ? 'unverified_missing_bot_token' : 'preview_verified',
       });
       return;
     }
@@ -2428,7 +2616,9 @@ async function startServer() {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 5000);
       const tgResp = await fetch(
-        `https://api.telegram.org/bot${botToken}/getChatMember?chat_id=@${encodeURIComponent(channelHandle)}&user_id=${encodeURIComponent(telegramId)}`,
+        `https://api.telegram.org/bot${botToken}/getChatMember?chat_id=@${encodeURIComponent(
+          channelHandle
+        )}&user_id=${encodeURIComponent(String(telegramId))}`,
         { signal: controller.signal }
       );
       clearTimeout(timer);
@@ -2450,22 +2640,33 @@ async function startServer() {
         return;
       }
     } catch {
-      // Fallback if bot is not yet admin in target channel
+      // Handle below
     }
 
     res.json({
       ok: true,
-      isMember: true,
-      mode: 'graceful_fallback',
+      isMember: !isProd,
+      mode: isProd ? 'bot_not_channel_admin' : 'dev_fallback',
     });
   });
 
-  // 19. Official Telegram Bot Webhook (/start Referral Attribution, Stars Pre-Checkout & Successful Payment)
+  // 19. Official Telegram Bot Webhook (Secret-Token Verified + Idempotent XTR Ledger)
   app.post('/api/telegram/webhook', async (req, res) => {
+    const configuredSecret = (process.env.TELEGRAM_WEBHOOK_SECRET || '').trim();
+    if (configuredSecret) {
+      const receivedSecret =
+        typeof req.headers['x-telegram-bot-api-secret-token'] === 'string'
+          ? req.headers['x-telegram-bot-api-secret-token']
+          : undefined;
+      if (!verifyTelegramWebhookSecret(receivedSecret, configuredSecret)) {
+        res.status(401).json({ ok: false, error: 'Invalid webhook secret token' });
+        return;
+      }
+    }
+
     const update = req.body || {};
     const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
 
-    // 19A. Answer Telegram Stars pre_checkout_query within 10s
     if (update.pre_checkout_query?.id && botToken) {
       fetch(`https://api.telegram.org/bot${botToken}/answerPreCheckoutQuery`, {
         method: 'POST',
@@ -2479,355 +2680,250 @@ async function startServer() {
       return;
     }
 
-    // 19B. Record confirmed Telegram Stars successful_payment
     const payment = update.message?.successful_payment;
     if (payment && update.message?.from?.id) {
-      const payerId = String(update.message.from.id).replace(/[^\d]/g, '');
+      const payerId = Math.max(0, Math.floor(Number(update.message.from.id) || 0));
       const starsPaid = Math.max(0, Math.floor(Number(payment.total_amount) || 0));
-      if (payerId && starsPaid > 0) {
-        const existingUser = backendState.users[payerId];
-        if (existingUser) {
-          existingUser.starsSpent = (existingUser.starsSpent || 0) + starsPaid;
-          existingUser.isPremium = true;
-          if (existingUser.starsSpent >= 500 && existingUser.status === 'active') {
-            existingUser.status = 'vip_ambassador';
+      const chargeId = String(payment.telegram_payment_charge_id || '').trim();
+      let orderId: string | undefined;
+      if (typeof payment.invoice_payload === 'string') {
+        try {
+          const parsedPayload = JSON.parse(payment.invoice_payload);
+          if (typeof parsedPayload?.orderId === 'string') {
+            orderId = parsedPayload.orderId;
           }
-          scheduleAsyncBackendStateSave();
+        } catch {
+          // ignore non-json payload
+        }
+      }
+
+      if (payerId > 0 && starsPaid > 0) {
+        dbEngine.markStarsOrderPaidFromWebhook({
+          orderId,
+          payerTelegramId: payerId,
+          starsPaid,
+          telegramPaymentChargeId: chargeId,
+        });
+      }
+      res.json({ ok: true });
+      return;
+    }
+
+    // Track user blocking / unblocking the bot in private chat (`my_chat_member`)
+    const chatMemberUpdate = update.my_chat_member;
+    if (chatMemberUpdate?.chat?.type === 'private' && chatMemberUpdate?.from?.id) {
+      const uid = Math.max(0, Math.floor(Number(chatMemberUpdate.from.id) || 0));
+      const newStatus = String(chatMemberUpdate.new_chat_member?.status || '');
+      if (uid > 0) {
+        if (newStatus === 'kicked' || newStatus === 'left') {
+          dbEngine.markUserBotDmUnreachable(uid);
+        } else if (newStatus === 'member') {
+          dbEngine.registerBotPrivateChatContact({
+            telegramId: uid,
+            username: chatMemberUpdate.from.username,
+            displayName: chatMemberUpdate.from.first_name,
+            langCode: chatMemberUpdate.from.language_code,
+            isPremium: Boolean(chatMemberUpdate.from.is_premium),
+          });
         }
       }
       res.json({ ok: true });
       return;
     }
 
-    // 19C. Handle /start and /start ref_<inviterTelegramId>
-    const text = typeof update.message?.text === 'string' ? update.message.text.trim() : '';
-    const fromUser = update.message?.from;
-    if (text.startsWith('/start') && fromUser?.id) {
-      const inviteeId = String(fromUser.id).replace(/[^\d]/g, '');
-      const parts = text.split(/\s+/);
-      const startParam = parts[1] || '';
-      if (startParam.startsWith('ref_')) {
-        const inviterId = startParam.replace(/^ref_/, '').replace(/[^\d]/g, '');
-        if (inviterId && inviteeId && inviterId !== inviteeId) {
-          const list = backendState.referralsByInviter[inviterId] || [];
-          const friendRecordId = `ref_${inviteeId}`;
-          if (!list.some((item) => item.id === friendRecordId)) {
-            const isPremium = Boolean(fromUser.is_premium);
-            list.unshift({
-              id: friendRecordId,
-              name: sanitizeUserText(fromUser.first_name, 48) || 'دوست تلگرامی',
-              handle: `@${sanitizeUserText(fromUser.username, 40) || `User_${inviteeId.slice(-4)}`}`,
-              isPremium,
-              level: 1,
-              earnedForYou: 0,
-              unclaimedBonus: isPremium ? 100_000 : 25_000,
-              isTeddyFriend: false,
-            });
-            backendState.referralsByInviter[inviterId] = list;
-            scheduleAsyncBackendStateSave();
+    // Handle 1-Tap Mute / Unmute Inline Callback Buttons inside Bot PV Retention Messages
+    const cbQuery = update.callback_query;
+    if (
+      cbQuery?.id &&
+      cbQuery?.from?.id &&
+      (cbQuery.data === 'retention_mute' || cbQuery.data === 'retention_unmute')
+    ) {
+      const uid = Math.max(0, Math.floor(Number(cbQuery.from.id) || 0));
+      const enableNow = cbQuery.data === 'retention_unmute';
+      const prefRes = dbEngine.setUserNotificationsPreference(uid, enableNow);
+      const feedback = getRetentionCallbackFeedback(
+        prefRes.langCode || cbQuery.from.language_code,
+        enableNow ? 'unmute' : 'mute'
+      );
+
+      if (botToken) {
+        fetch(`https://api.telegram.org/bot${botToken}/answerCallbackQuery`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            callback_query_id: String(cbQuery.id),
+            text: feedback.text,
+            show_alert: false,
+          }),
+        }).catch(() => {});
+
+        if (cbQuery.message?.chat?.id && cbQuery.message?.message_id) {
+          const cfg = dbEngine.getBotOwnerConfig();
+          const publicAppUrl = (
+            process.env.PUBLIC_APP_URL ||
+            process.env.APP_URL ||
+            ''
+          ).trim();
+          const cleanChannel = (cfg.officialChannelHandle || '@RatsRace_Channel')
+            .replace(/^@/, '')
+            .trim();
+          const updatedKeyboard: Array<Array<Record<string, unknown>>> = [];
+          if (publicAppUrl && /^https:\/\//i.test(publicAppUrl)) {
+            updatedKeyboard.push([
+              {
+                text: '🚀 RatsRace',
+                web_app: { url: publicAppUrl },
+              },
+            ]);
           }
+          const row2: Array<Record<string, unknown>> = [];
+          if (cleanChannel) {
+            row2.push({ text: '📢 Channel', url: `https://t.me/${cleanChannel}` });
+          }
+          row2.push({
+            text: feedback.toggleButtonLabel,
+            callback_data: feedback.toggleCallbackData,
+          });
+          updatedKeyboard.push(row2);
+
+          fetch(`https://api.telegram.org/bot${botToken}/editMessageReplyMarkup`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              chat_id: cbQuery.message.chat.id,
+              message_id: cbQuery.message.message_id,
+              reply_markup: { inline_keyboard: updatedKeyboard },
+            }),
+          }).catch(() => {});
         }
       }
 
+      res.json({ ok: true });
+      return;
+    }
+
+    const text = typeof update.message?.text === 'string' ? update.message.text.trim() : '';
+    const fromUser = update.message?.from;
+
+    // Support /mute and /unmute text commands in Bot PV
+    if ((text === '/mute' || text === '/unmute') && fromUser?.id) {
+      const uid = Math.max(0, Math.floor(Number(fromUser.id) || 0));
+      const enableNow = text === '/unmute';
+      const prefRes = dbEngine.setUserNotificationsPreference(uid, enableNow);
+      const feedback = getRetentionCallbackFeedback(
+        prefRes.langCode || fromUser.language_code,
+        enableNow ? 'unmute' : 'mute'
+      );
       if (botToken && update.message?.chat?.id) {
-        const appUrl =
-          process.env.APP_URL ||
-          'https://ais-pre-f6ts3ei35gdvhizswlviso-747310051504.asia-northeast1.run.app';
         fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             chat_id: update.message.chat.id,
-            text: '🐭 به امپراتوری زیرزمینی JustRats خوش آمدید! برای شروع استخراج و دریافت ایردراپ GRAM روی دکمه زیر بزنید:',
-            reply_markup: {
-              inline_keyboard: [
-                [
-                  {
-                    text: '🚀 ورود به مینی‌اپ JustRats',
-                    web_app: { url: appUrl },
-                  },
-                ],
-              ],
-            },
+            text: feedback.text,
           }),
         }).catch(() => {});
+      }
+      res.json({ ok: true });
+      return;
+    }
+
+    if (text.startsWith('/start') && fromUser?.id) {
+      const inviteeId = Math.max(0, Math.floor(Number(fromUser.id) || 0));
+      const userFullName = [fromUser.first_name, fromUser.last_name]
+        .filter(Boolean)
+        .join(' ')
+        .trim();
+
+      // Register PV reachability & native Telegram language so 8-stage retention works in their language
+      dbEngine.registerBotPrivateChatContact({
+        telegramId: inviteeId,
+        username: fromUser.username,
+        displayName: sanitizeUserText(userFullName, 48) || 'Racer',
+        langCode: fromUser.language_code,
+        isPremium: Boolean(fromUser.is_premium),
+      });
+
+      const parts = text.split(/\s+/);
+      const startParam = parts[1] || '';
+      const appUrl = (
+        process.env.PUBLIC_APP_URL ||
+        process.env.APP_URL ||
+        ''
+      ).trim();
+      const cfg = dbEngine.getBotOwnerConfig();
+
+      if (startParam.startsWith('ref_') || startParam.includes('_ref_')) {
+        const refPart = startParam.includes('_ref_')
+          ? startParam.split('_ref_')[1]
+          : startParam.replace(/^ref_/, '');
+        const inviterId = Number((refPart || '').replace(/[^\d]/g, '') || '0');
+        if (inviterId && inviteeId && inviterId !== inviteeId) {
+          const friendCleanName = sanitizeUserText(userFullName || fromUser.first_name, 48) || 'دوست تلگرامی';
+          const friendCleanHandle =
+            sanitizeUserText(fromUser.username, 40) || `User_${String(inviteeId).slice(-4)}`;
+          const regOut = dbEngine.registerReferral({
+            inviterTelegramId: inviterId,
+            inviteeTelegramId: inviteeId,
+            inviteeName: friendCleanName,
+            inviteeHandle: `@${friendCleanHandle}`,
+            isPremium: Boolean(fromUser.is_premium),
+            level: 1,
+          });
+
+          if (regOut.registered && botToken && inviterId < 7_200_000_000) {
+            const inviterProfile = dbEngine.getUserNotificationProfile(inviterId);
+            if (!inviterProfile || (inviterProfile.notificationsEnabled && inviterProfile.botDmReachable)) {
+              const refMsgPayload = buildLocalizedReferralJoinedPayload({
+                inviterLang: inviterProfile?.langCode || 'fa',
+                inviterName: inviterProfile?.displayName || 'Boss',
+                friendName: friendCleanName,
+                friendUsername: friendCleanHandle,
+                isFriendPremium: Boolean(fromUser.is_premium),
+                immediateBonusCoins:
+                  regOut.entry?.unclaimedBonus || (fromUser.is_premium ? 100_000 : 25_000),
+                totalReferralsCount: regOut.totalCount,
+                appUrl,
+                botUsername: cfg.botUsername,
+              });
+              fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  chat_id: inviterId,
+                  ...refMsgPayload,
+                }),
+              })
+                .then((r) => {
+                  if (r.status === 403) dbEngine.markBotDmReachable(inviterId, false);
+                })
+                .catch(() => {});
+            }
+          }
+        }
+      }
+
+      if (botToken && update.message?.chat?.id) {
+        const welcomePayload = buildLocalizedWelcomeStartPayload({
+          displayName: sanitizeUserText(fromUser.first_name, 40) || 'Racer',
+          lang: fromUser.language_code,
+          appUrl,
+          officialChannelHandle: cfg.officialChannelHandle,
+        });
+
+        void sendTelegramWelcomePhotoOrText({
+          botToken,
+          chatId: Number(update.message.chat.id),
+          captionHtml: welcomePayload.text,
+          replyMarkup: welcomePayload.reply_markup,
+        });
       }
     }
 
     res.json({ ok: true });
   });
 
-  // ============================================================================
-  // DIRECT GITHUB PUSH & CHUNKED PROJECT ARCHIVE DOWNLOAD (BYPASSES SW & 32MB CLOUD RUN CAP)
-  // ============================================================================
-  const ARCHIVE_PART_ARGS: Record<string, { filename: string; paths: string[]; extraExcludes?: string[] }> = {
-    full: {
-      filename: 'justrats-full-project.tar.gz',
-      paths: ['.'],
-    },
-    code: {
-      filename: 'justrats-source-code-and-docs.tar.gz',
-      paths: ['.'],
-      extraExcludes: ['--exclude=./public/assets'],
-    },
-    mice: {
-      filename: 'justrats-113-3d-mice-skins.tar.gz',
-      paths: ['./public/assets/mice'],
-    },
-    media: {
-      filename: 'justrats-backgrounds-city-cards-boxes.tar.gz',
-      paths: [
-        './public/assets/backgrounds',
-        './public/assets/cards',
-        './public/assets/city',
-        './public/assets/luckybox',
-        './public/assets/splash',
-        './public/assets/store_cards',
-        './public/assets/samples',
-        './public/assets/aistudio',
-      ],
-    },
-  };
-
-  async function buildProjectTarGzToTemp(partKey: string): Promise<{ filePath: string; filename: string; totalBytes: number }> {
-    const spec = ARCHIVE_PART_ARGS[partKey] || ARCHIVE_PART_ARGS.full;
-    const tmpFile = `/tmp/jr_export_${partKey}.tar.gz`;
-    const stagingFile = `/tmp/jr_export_${partKey}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.tar.gz`;
-    const baseExcludes = [
-      '--exclude=./node_modules',
-      '--exclude=./.aistudio',
-      '--exclude=./dist',
-      '--exclude=./dev-dist',
-      '--exclude=./tmp',
-      '--exclude=./.playwright-cli',
-      '--exclude=./.git',
-      ...(spec.extraExcludes || []),
-    ];
-
-    await execFileAsync(
-      '/usr/bin/tar',
-      [
-        '--sort=name',
-        '--mtime=UTC 2026-01-01',
-        '--owner=0',
-        '--group=0',
-        '--numeric-owner',
-        '-I',
-        'gzip -n',
-        '-cf',
-        stagingFile,
-        ...baseExcludes,
-        ...spec.paths,
-      ],
-      { cwd: process.cwd(), maxBuffer: 32 * 1024 * 1024 }
-    );
-    fs.renameSync(stagingFile, tmpFile);
-    const stat = fs.statSync(tmpFile);
-    return {
-      filePath: tmpFile,
-      filename: spec.filename,
-      totalBytes: stat.size,
-    };
-  }
-
-  // POST endpoint (never intercepted by any Service Worker!) to prepare archive and get exact byte size
-  app.post('/api/github/prepare-archive', async (req: Request, res: Response) => {
-    try {
-      const part = typeof req.body?.part === 'string' && req.body.part in ARCHIVE_PART_ARGS ? req.body.part : 'full';
-      const info = await buildProjectTarGzToTemp(part);
-      res.json({
-        ok: true,
-        part,
-        filename: info.filename,
-        totalBytes: info.totalBytes,
-      });
-    } catch (err: unknown) {
-      res.status(500).json({
-        ok: false,
-        error: err instanceof Error ? err.message : 'Failed to prepare archive',
-      });
-    }
-  });
-
-  // POST endpoint to fetch 6MB binary chunks (always well below Cloud Run's 32MB limit and bypassed by SW)
-  app.post('/api/github/fetch-archive-chunk', async (req: Request, res: Response) => {
-    try {
-      const part = typeof req.body?.part === 'string' && req.body.part in ARCHIVE_PART_ARGS ? req.body.part : 'full';
-      const offset = Math.max(0, Number(req.body?.offset) || 0);
-      const length = Math.min(8 * 1024 * 1024, Math.max(64 * 1024, Number(req.body?.length) || 6 * 1024 * 1024));
-      const tmpFile = `/tmp/jr_export_${part}.tar.gz`;
-
-      if (!fs.existsSync(tmpFile)) {
-        await buildProjectTarGzToTemp(part);
-      }
-
-      const stat = fs.statSync(tmpFile);
-      if (offset >= stat.size) {
-        res.status(200).end(Buffer.alloc(0));
-        return;
-      }
-
-      const readLen = Math.min(length, stat.size - offset);
-      const buffer = Buffer.alloc(readLen);
-      const fd = fs.openSync(tmpFile, 'r');
-      try {
-        fs.readSync(fd, buffer, 0, readLen, offset);
-      } finally {
-        fs.closeSync(fd);
-      }
-
-      res.setHeader('Content-Type', 'application/octet-stream');
-      res.setHeader('Content-Length', String(readLen));
-      res.setHeader('Cache-Control', 'no-store');
-      res.status(200).end(buffer);
-    } catch {
-      res.status(500).json({ ok: false, error: 'Chunk read failed' });
-    }
-  });
-
-  app.get('/api/github/download-archive', async (req: Request, res: Response) => {
-    try {
-      const part = typeof req.query?.part === 'string' && req.query.part in ARCHIVE_PART_ARGS ? req.query.part : 'full';
-      const info = await buildProjectTarGzToTemp(part);
-      res.setHeader('Content-Type', 'application/gzip');
-      res.setHeader('Content-Length', String(info.totalBytes));
-      res.setHeader('Cache-Control', 'no-store');
-      res.setHeader(
-        'Content-Disposition',
-        `attachment; filename="${info.filename}"`
-      );
-      fs.createReadStream(info.filePath).pipe(res);
-    } catch {
-      if (!res.headersSent) {
-        res.status(500).json({ ok: false, error: 'Failed to create project archive' });
-      }
-    }
-  });
-
-  app.post('/api/github/direct-push', async (req: Request, res: Response) => {
-    const rawRepo = typeof req.body?.repoUrl === 'string' ? req.body.repoUrl.trim() : '';
-    const rawToken = typeof req.body?.githubToken === 'string' ? req.body.githubToken.trim() : '';
-    const rawBranch = typeof req.body?.branch === 'string' ? req.body.branch.trim() : 'main';
-
-    if (!rawRepo || !rawToken) {
-      res.status(400).json({
-        ok: false,
-        error: 'لطفاً هم آدرس مخزن گیت‌هاب (مثلاً username/repo) و هم توکن گیت‌هاب (Personal Access Token) را وارد کنید.',
-      });
-      return;
-    }
-
-    // Parse "owner/repo" or "https://github.com/owner/repo(.git)"
-    let repoSlug = '';
-    const urlMatch = rawRepo.match(/github\.com[:/]([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i);
-    if (urlMatch && urlMatch[1]) {
-      repoSlug = urlMatch[1].replace(/\.git$/i, '');
-    } else if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(rawRepo)) {
-      repoSlug = rawRepo.replace(/\.git$/i, '');
-    }
-
-    if (!repoSlug) {
-      res.status(400).json({
-        ok: false,
-        error: 'فرمت آدرس مخزن معتبر نیست. مثال صحیح: username/justrats یا https://github.com/username/justrats.git',
-      });
-      return;
-    }
-
-    const safeBranch = /^[A-Za-z0-9_./-]+$/.test(rawBranch) ? rawBranch : 'main';
-    const tmpGitDir = `/tmp/jr_git_push_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-
-    try {
-      fs.mkdirSync(tmpGitDir, { recursive: true });
-      const gitEnv = {
-        ...process.env,
-        GIT_DIR: tmpGitDir,
-        GIT_WORK_TREE: process.cwd(),
-        GIT_TERMINAL_PROMPT: '0',
-      };
-
-      await execFileAsync('/usr/bin/git', ['init', '-b', safeBranch], { env: gitEnv });
-      await execFileAsync('/usr/bin/git', ['config', 'user.name', 'JustRats Developer'], {
-        env: gitEnv,
-      });
-      await execFileAsync(
-        '/usr/bin/git',
-        ['config', 'user.email', 'developer@justrats.app'],
-        { env: gitEnv }
-      );
-
-      // Write temporary exclude rules so node_modules, .aistudio, dist, etc. are never staged
-      const infoDir = path.join(tmpGitDir, 'info');
-      fs.mkdirSync(infoDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(infoDir, 'exclude'),
-        [
-          'node_modules/',
-          '.aistudio/',
-          'dist/',
-          'dev-dist/',
-          'tmp/',
-          '.playwright-cli/',
-          '.env',
-          '.env.local',
-        ].join('\n') + '\n',
-        'utf8'
-      );
-
-      await execFileAsync('/usr/bin/git', ['add', '-A'], {
-        env: gitEnv,
-        maxBuffer: 32 * 1024 * 1024,
-      });
-      await execFileAsync(
-        '/usr/bin/git',
-        ['commit', '-m', 'Production release: JustRats Telegram Mini App (Full Source & 113 3D Skins)'],
-        { env: gitEnv, maxBuffer: 32 * 1024 * 1024 }
-      );
-
-      const { stdout: shaOut } = await execFileAsync(
-        '/usr/bin/git',
-        ['rev-parse', '--short', 'HEAD'],
-        { env: gitEnv }
-      );
-
-      const encodedToken = encodeURIComponent(rawToken);
-      const remoteUrl = `https://x-access-token:${encodedToken}@github.com/${repoSlug}.git`;
-
-      await execFileAsync(
-        '/usr/bin/git',
-        ['push', '--force', remoteUrl, `HEAD:refs/heads/${safeBranch}`],
-        {
-          env: gitEnv,
-          timeout: 120_000,
-          maxBuffer: 32 * 1024 * 1024,
-        }
-      );
-
-      res.json({
-        ok: true,
-        repoSlug,
-        branch: safeBranch,
-        commitSha: shaOut.trim(),
-        repoWebUrl: `https://github.com/${repoSlug}/tree/${safeBranch}`,
-      });
-    } catch (err: unknown) {
-      const rawMsg = err instanceof Error ? err.message : 'Git push failed';
-      // Redact token from any error message
-      const safeMsg = rawMsg.replace(/x-access-token:[^@]+@/g, 'x-access-token:***@');
-      res.status(500).json({
-        ok: false,
-        error: `خطا در ارسال به گیت‌هاب: مطمئن شوید مخزن ${repoSlug} در گیت‌هاب شما ساخته شده است و توکن شما دسترسی repo (Write) دارد. (${safeMsg.slice(0, 180)})`,
-      });
-    } finally {
-      try {
-        fs.rmSync(tmpGitDir, { recursive: true, force: true });
-      } catch {
-        // Ignore cleanup error
-      }
-    }
-  });
-
-  // Serve all 3D characters, backgrounds, city map, and store assets with immutable 1-year browser RAM caching
+  // Static Assets with 1-Year Immutable Browser & CDN Caching
   const publicAssetsPath = path.join(process.cwd(), 'public', 'assets');
   if (fs.existsSync(publicAssetsPath)) {
     app.use(
@@ -2843,16 +2939,29 @@ async function startServer() {
 
   const distPath = path.join(process.cwd(), 'dist');
   if (process.env.NODE_ENV !== 'production' || !fs.existsSync(path.join(distPath, 'index.html'))) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: false,
-        watch: null,
+        hmr: true,
       },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
+    // Never cache Service Worker or WebApp manifests as immutable so 10M+ users receive instant updates
+    app.get(
+      ['/sw.js', '/registerSW.js', '/manifest.json', '/manifest.webmanifest', '/tonconnect-manifest.json'],
+      (req, res, next) => {
+      const filePath = path.join(distPath, req.path.replace(/^\/+/, ''));
+      if (!fs.existsSync(filePath)) {
+        next();
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.sendFile(filePath);
+    });
+
     app.use(
       express.static(distPath, {
         dotfiles: 'deny',
@@ -2862,28 +2971,149 @@ async function startServer() {
       })
     );
     app.get('*', (_req, res) => {
-      // 13 & 14. Allow bfcache restoration (never send no-store on HTML document) + stale-while-revalidate
-      res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate, stale-while-revalidate=60');
+      res.setHeader(
+        'Cache-Control',
+        'public, max-age=0, must-revalidate, stale-while-revalidate=60'
+      );
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
-  // Global Error Handler (Zero stack trace / path disclosure in responses)
-  app.use((err: Error & { status?: number; type?: string }, _req: Request, res: Response, _next: NextFunction) => {
-    if (err?.type === 'entity.too.large' || err?.status === 413) {
-      res.status(413).json({ ok: false, error: 'Payload too large' });
-      return;
+  // Zero-Leakage Global Error Handler
+  app.use(
+    (
+      err: Error & { status?: number; type?: string },
+      _req: Request,
+      res: Response,
+      _next: NextFunction
+    ) => {
+      if (err?.type === 'entity.too.large' || err?.status === 413) {
+        res.status(413).json({ ok: false, error: 'Payload too large' });
+        return;
+      }
+      if (err instanceof SyntaxError && 'body' in err) {
+        res.status(400).json({ ok: false, error: 'Malformed JSON payload' });
+        return;
+      }
+      res.status(500).json({ ok: false, error: 'Internal server error' });
     }
-    if (err instanceof SyntaxError && 'body' in err) {
-      res.status(400).json({ ok: false, error: 'Malformed JSON payload' });
-      return;
-    }
-    res.status(500).json({ ok: false, error: 'Internal server error' });
-  });
+  );
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server running on http://localhost:${PORT}`);
+    console.log(
+      `[RatsRace Worker ${process.pid}] Running on http://localhost:${PORT} (SQLite WAL Ready)`
+    );
+
+    // Run automated 8-stage Bot PV Retention Dispatcher on ONLY 1 designated worker to prevent duplicate sends in cluster mode
+    const isDesignatedRetentionScheduler = !cluster.isWorker || cluster.worker?.id === 1;
+    if (isDesignatedRetentionScheduler) {
+      let dispatchInProgress = false;
+      let rateLimitBackoffUntilMs = 0;
+      const sweepIntervalMs = Math.max(
+        15_000,
+        (Number(process.env.RETENTION_SWEEP_INTERVAL_SEC) || 45) * 1000
+      );
+
+      const runRetentionSweep = async () => {
+        if (dispatchInProgress || Date.now() < rateLimitBackoffUntilMs) return;
+        const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+        if (!botToken) return;
+
+        const cfg = dbEngine.getBotOwnerConfig();
+        if (cfg.retentionNotificationsEnabled === false || cfg.maintenanceMode) return;
+
+        dispatchInProgress = true;
+        try {
+          const candidates = dbEngine.getDueRetentionCandidates({
+            limit: 25,
+            include3HourStage: cfg.include3HourVaultReminder !== false,
+          });
+          if (candidates.length === 0) return;
+
+          const publicAppUrl = (
+            process.env.PUBLIC_APP_URL ||
+            process.env.APP_URL ||
+            ''
+          ).trim();
+
+          for (const { user, stage } of candidates) {
+            if (!user.telegramId || user.telegramId >= 7_200_000_000) {
+              dbEngine.markUserBotDmUnreachable(user.telegramId);
+              continue;
+            }
+
+            const payload = buildRetentionTelegramMessagePayload({
+              player: user,
+              stageId: stage.id,
+              appUrl: publicAppUrl,
+              officialChannelHandle: cfg.officialChannelHandle,
+              botUsername: cfg.botUsername,
+            });
+
+            try {
+              const resp = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  chat_id: user.telegramId,
+                  ...payload,
+                }),
+              });
+
+              if (resp.ok) {
+                dbEngine.markRetentionStageSent(user.telegramId, stage.stageNumber);
+              } else if (resp.status === 403 || resp.status === 400) {
+                // User blocked bot, deactivated Telegram account, or never started chat
+                dbEngine.markUserBotDmUnreachable(user.telegramId);
+              } else if (resp.status === 429) {
+                const errJson = (await resp.json().catch(() => null)) as {
+                  parameters?: { retry_after?: number };
+                } | null;
+                const retrySec = Math.max(5, Number(errJson?.parameters?.retry_after) || 15);
+                rateLimitBackoffUntilMs = Date.now() + retrySec * 1000;
+                break;
+              }
+            } catch {
+              // Network hiccup — retry on next sweep
+              break;
+            }
+
+            // Token-bucket pacing: 45ms gap (~22 msgs/sec), safely below Telegram's 30 msgs/sec cap
+            await new Promise((r) => setTimeout(r, 45));
+          }
+        } finally {
+          dispatchInProgress = false;
+        }
+      };
+
+      const retentionTimer = setInterval(() => {
+        void runRetentionSweep();
+      }, sweepIntervalMs);
+      retentionTimer.unref?.();
+    }
   });
 }
 
-startServer();
+// Horizontal Multi-Core Node Cluster Supervisor (enable with CLUSTER_WORKERS=auto or N > 1)
+const rawClusterWorkers = (process.env.CLUSTER_WORKERS || '1').trim().toLowerCase();
+const targetWorkers =
+  rawClusterWorkers === 'auto'
+    ? Math.max(1, Math.min(16, os.availableParallelism()))
+    : Math.max(1, Math.min(32, Number.parseInt(rawClusterWorkers, 10) || 1));
+
+if (targetWorkers > 1 && cluster.isPrimary) {
+  console.log(
+    `[RatsRace Primary ${process.pid}] Spawning ${targetWorkers} high-throughput worker processes...`
+  );
+  for (let i = 0; i < targetWorkers; i++) {
+    cluster.fork();
+  }
+  cluster.on('exit', (worker, code, signal) => {
+    console.warn(
+      `[RatsRace Primary] Worker ${worker.process.pid} exited (${signal || code}). Respawning in 500ms...`
+    );
+    setTimeout(() => cluster.fork(), 500);
+  });
+} else {
+  void startWorkerServer();
+}

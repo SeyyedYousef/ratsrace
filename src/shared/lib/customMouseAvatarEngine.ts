@@ -766,9 +766,9 @@ export async function analyzeUserPhotoDataUrl(
 }
 
 /**
- * Renders a 3D Pixar / X-Empire Mouse Character in the rolled pose,
+ * Renders a 3D Pixar / RatsRace Mouse Character in the rolled pose,
  * incorporating either the server-side Gemini 3D image result or local studio 3D compositing
- * with the user's real photo aura and verified portrait cameo badge.
+ * with the user's real photo aura and verified golden portrait cameo medallion.
  */
 export async function renderCustomMouseAvatarDataUrl(options: {
   userPhotoDataUrl: string;
@@ -778,9 +778,9 @@ export async function renderCustomMouseAvatarDataUrl(options: {
   serverGeneratedDataUrl?: string | null;
   dominantColorHex?: string;
 }): Promise<string> {
-  const { pose, serverGeneratedDataUrl } = options;
+  const { userPhotoDataUrl, pose, serverGeneratedDataUrl, dominantColorHex = '#38BDF8' } = options;
 
-  const primarySrc = serverGeneratedDataUrl || `${pose.baseMouseImageUrl}?v=42`;
+  const primarySrc = serverGeneratedDataUrl || `${pose.baseMouseImageUrl.split('?')[0]}?v=75`;
   const baseBodyImg = await loadImageElement(primarySrc);
 
   const canvas = document.createElement('canvas');
@@ -788,6 +788,19 @@ export async function renderCustomMouseAvatarDataUrl(options: {
   canvas.height = 620;
   const ctx = canvas.getContext('2d');
   if (!ctx) return pose.baseMouseImageUrl;
+
+  // When running local fallback studio render (no server-side Gemini generation),
+  // paint a subtle color-matched studio aura behind the 3D mouse based on the user's photo palette.
+  if (!serverGeneratedDataUrl) {
+    const tierAccentHex =
+      pose.tier === 'epic' ? '#F59E0B' : pose.tier === 'premium' ? '#A855F7' : '#38BDF8';
+    const aura = ctx.createRadialGradient(280, 290, 28, 280, 290, 255);
+    aura.addColorStop(0, `${dominantColorHex}66`);
+    aura.addColorStop(0.55, `${tierAccentHex}33`);
+    aura.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = aura;
+    ctx.fillRect(0, 0, 560, 620);
+  }
 
   // Render the pure 3D Mouse character cleanly centered with full aspect preservation
   const sw = baseBodyImg.naturalWidth || baseBodyImg.width || 1024;
@@ -800,7 +813,92 @@ export async function renderCustomMouseAvatarDataUrl(options: {
 
   ctx.drawImage(baseBodyImg, dx, dy, drawW, drawH);
 
-  return canvas.toDataURL('image/png');
+  // If rendered locally (fallback without Gemini), composite a crisp 24K golden portrait
+  // likeness medallion of the user's real photo so their uploaded face is visibly embedded.
+  if (!serverGeneratedDataUrl && userPhotoDataUrl) {
+    try {
+      const userImg = await loadImageElement(userPhotoDataUrl);
+      const uw = userImg.naturalWidth || userImg.width || 256;
+      const uh = userImg.naturalHeight || userImg.height || 256;
+      const side = Math.min(uw, uh);
+      const cx = 468;
+      const cy = 516;
+      const radius = 64;
+
+      // Soft drop shadow behind medallion
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius + 7, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.68)';
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
+      ctx.shadowBlur = 18;
+      ctx.fill();
+      ctx.restore();
+
+      // Circular portrait clip
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.closePath();
+      ctx.clip();
+      ctx.drawImage(
+        userImg,
+        (uw - side) / 2,
+        Math.max(0, (uh - side) * 0.35),
+        side,
+        side,
+        cx - radius,
+        cy - radius,
+        radius * 2,
+        radius * 2
+      );
+      ctx.restore();
+
+      // 24K gold metallic bevel ring
+      const ringGrad = ctx.createLinearGradient(cx - radius, cy - radius, cx + radius, cy + radius);
+      ringGrad.addColorStop(0, '#FEF08A');
+      ringGrad.addColorStop(0.45, '#F59E0B');
+      ringGrad.addColorStop(0.75, '#B45309');
+      ringGrad.addColorStop(1, '#FDE047');
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius + 2, 0, Math.PI * 2);
+      ctx.lineWidth = 6.5;
+      ctx.strokeStyle = ringGrad;
+      ctx.stroke();
+
+      // Tiny inner specular ring
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius - 1.5, 0, Math.PI * 2);
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+      ctx.stroke();
+
+      // Crown star badge at top of medallion
+      ctx.beginPath();
+      ctx.arc(cx, cy - radius - 2, 13, 0, Math.PI * 2);
+      ctx.fillStyle = '#0F172A';
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = '#FACC15';
+      ctx.stroke();
+      ctx.fillStyle = '#FDE047';
+      ctx.font = 'bold 14px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('★', cx, cy - radius - 1);
+      ctx.restore();
+    } catch {
+      // If user image fails CORS/decode, keep clean 3D mouse render
+    }
+  }
+
+  try {
+    return canvas.toDataURL('image/png');
+  } catch {
+    return primarySrc;
+  }
 }
 
 /**

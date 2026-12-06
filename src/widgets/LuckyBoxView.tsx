@@ -17,6 +17,13 @@ import {
 } from '../shared/lib/daily365CalendarEngine';
 import { FramedAvatarBox } from '../shared/config/avatarFramesCatalog';
 import { useGameStore } from '../entities/user/model/useGameStore';
+import { playSoundAndHaptic } from '../shared/audio/soundAndHaptics';
+import { isRtlLanguage } from '../shared/i18n/dictionaries';
+import {
+  getFullAppPack,
+  getLocalizedLootItemDisplay,
+  getLocalizedLuckyBoxTitle,
+} from '../shared/i18n/fullAppI18n';
 
 interface LuckyBoxViewProps {
   onBackToCity: () => void;
@@ -357,6 +364,9 @@ function getCompactQuantityLabel(item: LuckyBoxLootItem): string | null {
 
 export const LuckyBoxView: React.FC<LuckyBoxViewProps> = ({ onBackToCity }) => {
   const {
+    lang,
+    soundEnabled,
+    hapticsEnabled,
     characterLevel,
     profitPerHour,
     cardLevels,
@@ -368,14 +378,41 @@ export const LuckyBoxView: React.FC<LuckyBoxViewProps> = ({ onBackToCity }) => {
     luckyBoxesOpenedTotal,
     luckyBoxInventory,
     lastFreeDailyBoxClaimDate,
+    ownedSkins,
+    ownedBackgrounds,
+    ownedFrames,
+    pendingLuckyBoxHighlightId,
+    setPendingLuckyBoxHighlightId,
     buyLuckyBoxPack,
     openLuckyBoxAndApplyReward,
     addToast,
   } = useGameStore();
 
-  const [selectedBoxId, setSelectedBoxId] = useState<LuckyBoxId | null>(null);
+  const isRtl = isRtlLanguage(lang);
+  const fp = getFullAppPack(lang);
+
+  const [selectedBoxId, setSelectedBoxId] = useState<LuckyBoxId | null>(
+    () => pendingLuckyBoxHighlightId || null
+  );
+  const [lootCategoryFilter, setLootCategoryFilter] = useState<
+    'all' | 'avatar' | 'background' | 'frame' | 'boost'
+  >('all');
+  const [inspectedLootItem, setInspectedLootItem] = useState<LuckyBoxLootItem | null>(null);
+
+  useEffect(() => {
+    if (pendingLuckyBoxHighlightId) {
+      setSelectedBoxId(pendingLuckyBoxHighlightId);
+      setPendingLuckyBoxHighlightId(null);
+    }
+  }, [pendingLuckyBoxHighlightId, setPendingLuckyBoxHighlightId]);
+
+  useEffect(() => {
+    setLootCategoryFilter('all');
+    setInspectedLootItem(null);
+  }, [selectedBoxId]);
   const [modalStage, setModalStage] = useState<'none' | 'opening' | 'revealed'>('none');
   const [isCaseShaking, setIsCaseShaking] = useState(false);
+  const [isPurchasingBox, setIsPurchasingBox] = useState(false);
   const [wonItem, setWonItem] = useState<LuckyBoxLootItem | null>(null);
   const [secondsUntilMidnight, setSecondsUntilMidnight] = useState<number>(() =>
     getSecondsUntilNextUtcMidnight()
@@ -436,22 +473,62 @@ export const LuckyBoxView: React.FC<LuckyBoxViewProps> = ({ onBackToCity }) => {
 
   useEffect(() => {
     if (modalStage !== 'opening' || !selectedBoxId || !wonItem) return;
-    const shakeTimer = setTimeout(() => setIsCaseShaking(true), 220);
+    playSoundAndHaptic('box_shake', soundEnabled, hapticsEnabled);
+    const shakeTimer = setTimeout(() => setIsCaseShaking(true), 180);
+    const tickIntervals = [320, 560, 820, 1080, 1340].map((ms) =>
+      setTimeout(() => playSoundAndHaptic('box_tick', soundEnabled, hapticsEnabled), ms)
+    );
     const revealTimer = setTimeout(() => {
       const boxSpec = getScaledLuckyBoxById(selectedBoxId, userEconomyContext);
-      openLuckyBoxAndApplyReward(selectedBoxId, wonItem, boxSpec.starPrice);
+      const ok = openLuckyBoxAndApplyReward(selectedBoxId, wonItem, boxSpec.starPrice);
+      if (!ok) {
+        setModalStage('none');
+        setWonItem(null);
+        setIsCaseShaking(false);
+        return;
+      }
       setModalStage('revealed');
       setIsCaseShaking(false);
-    }, 1600);
+    }, 1550);
 
     return () => {
       clearTimeout(shakeTimer);
       clearTimeout(revealTimer);
+      tickIntervals.forEach(clearTimeout);
     };
-  }, [modalStage, selectedBoxId, wonItem, openLuckyBoxAndApplyReward, userEconomyContext]);
+  }, [
+    modalStage,
+    selectedBoxId,
+    wonItem,
+    openLuckyBoxAndApplyReward,
+    userEconomyContext,
+    soundEnabled,
+    hapticsEnabled,
+  ]);
 
-  const handleStartOpenBox = () => {
-    if (!selectedBox) return;
+  const handleStartOpenBox = async () => {
+    if (!selectedBox || isPurchasingBox) return;
+
+    const liveState = useGameStore.getState();
+    const isFreeBox = selectedBox.id === 'free_daily';
+    const liveFreeClaimed = liveState.lastFreeDailyBoxClaimDate === getUtcDateKey();
+
+    if (isFreeBox) {
+      if (liveFreeClaimed) {
+        playSoundAndHaptic('error', soundEnabled, hapticsEnabled);
+        return;
+      }
+    } else {
+      const liveOwned = liveState.luckyBoxInventory?.[selectedBox.id] ?? 0;
+      if (liveOwned <= 0) {
+        // Paid crate with 0 inventory MUST complete verified Telegram Stars payment BEFORE rolling/opening!
+        setIsPurchasingBox(true);
+        const paid = await buyLuckyBoxPack(selectedBox.id, 1, selectedBox.starPrice);
+        setIsPurchasingBox(false);
+        if (!paid) return;
+      }
+    }
+
     const rolled = rollLuckyBoxItem(selectedBox.id, Math.random(), userEconomyContext);
     setWonItem(rolled);
     setIsCaseShaking(false);
@@ -460,18 +537,29 @@ export const LuckyBoxView: React.FC<LuckyBoxViewProps> = ({ onBackToCity }) => {
 
   const handleInstantRevealClick = () => {
     if (modalStage !== 'opening' || !selectedBox || !wonItem) return;
-    openLuckyBoxAndApplyReward(selectedBox.id, wonItem, selectedBox.starPrice);
+    const ok = openLuckyBoxAndApplyReward(selectedBox.id, wonItem, selectedBox.starPrice);
+    if (!ok) {
+      setModalStage('none');
+      setWonItem(null);
+      setIsCaseShaking(false);
+      return;
+    }
     setModalStage('revealed');
     setIsCaseShaking(false);
   };
 
-  const handleBuyPack = (qty: 1 | 5 | 10) => {
-    if (!selectedBox) return;
+  const handleBuyPack = async (qty: 1 | 5 | 10) => {
+    if (!selectedBox || isPurchasingBox) return;
     const cost = calculatePackStarCost(selectedBox.id, qty);
-    buyLuckyBoxPack(selectedBox.id, qty, cost);
+    setIsPurchasingBox(true);
+    const paid = await buyLuckyBoxPack(selectedBox.id, qty, cost);
+    setIsPurchasingBox(false);
+    if (!paid) return;
+    const localizedBoxName = getLocalizedLuckyBoxTitle(selectedBox.id, lang);
+    const updatedOwned = useGameStore.getState().luckyBoxInventory?.[selectedBox.id] ?? qty;
     addToast(
-      `${qty} عدد ${selectedBox.titleFa} اضافه شد!`,
-      `موجودی جدید شما: ${(luckyBoxInventory?.[selectedBox.id] ?? 0) + qty} جعبه`,
+      fp.boxesAddedToast(qty, localizedBoxName),
+      `${fp.yourInventoryLabel}: ${fp.boxesUnit(updatedOwned)}`,
       'stars'
     );
   };
@@ -623,7 +711,7 @@ export const LuckyBoxView: React.FC<LuckyBoxViewProps> = ({ onBackToCity }) => {
 
   return (
     <div
-      dir="rtl"
+      dir={isRtl ? 'rtl' : 'ltr'}
       data-testid="lucky-box-view"
       className="relative w-full h-[calc(100dvh-68px)] overflow-y-auto overflow-x-hidden select-none bg-[#141E30] text-white pt-[74px] pb-20"
     >
@@ -634,7 +722,7 @@ export const LuckyBoxView: React.FC<LuckyBoxViewProps> = ({ onBackToCity }) => {
         <div className="max-w-md mx-auto px-3.5">
           <div className="text-center py-1.5 mb-3">
             <h1 className="text-[22px] font-black tracking-tight text-white">
-              جعبه شانس
+              {fp.luckyBoxHeader}
             </h1>
           </div>
 
@@ -647,13 +735,17 @@ export const LuckyBoxView: React.FC<LuckyBoxViewProps> = ({ onBackToCity }) => {
                   : 1
                 : (luckyBoxInventory?.[box.id] ?? 0);
               const style = getCrateVisualStyle(box.id);
+              const boxTitle = getLocalizedLuckyBoxTitle(box.id, lang);
 
               return (
                 <button
                   key={box.id}
                   type="button"
                   data-testid={`lucky-box-card-${box.id}`}
-                  onClick={() => setSelectedBoxId(box.id)}
+                  onClick={() => {
+                    playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+                    setSelectedBoxId(box.id);
+                  }}
                   style={{ backgroundColor: style.studioBackdrop }}
                   className={`group relative rounded-[22px] pt-3 pb-3 px-3 flex flex-col items-center justify-between min-h-[252px] text-center border transition-transform active:scale-[0.98] overflow-hidden ${
                     isFreeDaily ? 'col-span-2 min-h-[210px]' : ''
@@ -661,8 +753,13 @@ export const LuckyBoxView: React.FC<LuckyBoxViewProps> = ({ onBackToCity }) => {
                 >
                   {/* Clean Dedicated Header Row Above the Chest */}
                   <div className="relative z-10 w-full text-center pb-0.5">
-                    <span className="text-[14px] font-black text-white tracking-tight">
-                      {box.titleFa}
+                    <span className="text-[13.5px] font-black text-white tracking-tight block truncate">
+                      {boxTitle}
+                    </span>
+                    <span className="text-[9.5px] font-bold text-slate-300/80 block mt-0.5">
+                      {box.lootTable.filter((i) => i.rewardType === 'avatar').length} کاراکتر •{' '}
+                      {box.lootTable.filter((i) => i.rewardType === 'background').length} پس‌زمینه •{' '}
+                      {box.lootTable.filter((i) => i.rewardType === 'frame').length} فریم
                     </span>
                   </div>
 
@@ -670,7 +767,7 @@ export const LuckyBoxView: React.FC<LuckyBoxViewProps> = ({ onBackToCity }) => {
                   <div className="relative w-[156px] h-[142px] my-auto flex items-center justify-center overflow-hidden">
                     <img
                       src={box.heroImageUrl}
-                      alt={box.titleFa}
+                      alt={boxTitle}
                       draggable={false}
                       style={{
                         WebkitMaskImage:
@@ -692,11 +789,11 @@ export const LuckyBoxView: React.FC<LuckyBoxViewProps> = ({ onBackToCity }) => {
                               ? 'bg-slate-800/80 text-slate-300 border border-white/10 font-mono-num'
                               : 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40'
                           }`}
-                          dir={isFreeDailyBoxClaimedToday ? 'ltr' : 'rtl'}
+                          dir={isFreeDailyBoxClaimedToday ? 'ltr' : isRtl ? 'rtl' : 'ltr'}
                         >
                           {isFreeDailyBoxClaimedToday
                             ? formatCountdownHHMMSS(secondsUntilMidnight)
-                            : 'رایگان (هر ۲۴ ساعت)'}
+                            : fp.freeEvery24h}
                         </span>
                       </div>
                     ) : (
@@ -724,7 +821,7 @@ export const LuckyBoxView: React.FC<LuckyBoxViewProps> = ({ onBackToCity }) => {
           <button
             type="button"
             onClick={onBackToCity}
-            aria-label="بازگشت به شهر"
+            aria-label={fp.closeBtn}
             data-testid="lucky-box-back-to-city-btn"
             className="fixed bottom-20 left-0 z-40 w-11 h-11 rounded-r-xl bg-[#24324B]/95 hover:bg-[#2F4160] border border-l-0 border-white/15 flex items-center justify-center text-white shadow-lg active:scale-95 transition"
           >
@@ -740,6 +837,7 @@ export const LuckyBoxView: React.FC<LuckyBoxViewProps> = ({ onBackToCity }) => {
         (() => {
           const style = getCrateVisualStyle(selectedBox.id);
           const isFreeDaily = selectedBox.id === 'free_daily';
+          const selectedTitle = getLocalizedLuckyBoxTitle(selectedBox.id, lang);
 
           return (
             <div
@@ -752,13 +850,13 @@ export const LuckyBoxView: React.FC<LuckyBoxViewProps> = ({ onBackToCity }) => {
                   type="button"
                   data-testid="lucky-box-detail-close"
                   onClick={() => setSelectedBoxId(null)}
-                  aria-label="بستن"
+                  aria-label={fp.closeBtn}
                   className="absolute right-1 w-8 h-8 rounded-full bg-black/25 hover:bg-black/40 flex items-center justify-center text-slate-200 hover:text-white text-base font-bold active:scale-95 transition"
                 >
                   ✕
                 </button>
-                <h2 className="text-[19px] font-black text-white tracking-tight">
-                  {selectedBox.titleFa}
+                <h2 className="text-[19px] font-black text-white tracking-tight px-9 text-center">
+                  {selectedTitle}
                 </h2>
               </div>
 
@@ -767,15 +865,15 @@ export const LuckyBoxView: React.FC<LuckyBoxViewProps> = ({ onBackToCity }) => {
                 <Box3DArtwork box={selectedBox} />
               </div>
 
-              {/* Centered Orange-Gold / Emerald Pill Button: باز کردن جعبه */}
+              {/* Centered Orange-Gold / Emerald Pill Button */}
               <div className="flex justify-center mt-1 mb-3.5">
                 <button
                   type="button"
                   data-testid="open-lucky-box-btn"
-                  disabled={isFreeDaily && isFreeDailyBoxClaimedToday}
-                  onClick={handleStartOpenBox}
+                  disabled={(isFreeDaily && isFreeDailyBoxClaimedToday) || isPurchasingBox}
+                  onClick={() => void handleStartOpenBox()}
                   className={`min-w-[230px] py-3 px-8 rounded-full transition font-black text-[15px] text-white flex items-center justify-center gap-2 ${
-                    isFreeDaily && isFreeDailyBoxClaimedToday
+                    (isFreeDaily && isFreeDailyBoxClaimedToday) || isPurchasingBox
                       ? 'bg-slate-700/80 border border-white/15 text-slate-300 cursor-not-allowed'
                       : 'bg-gradient-to-b from-[#FFBF3B] via-[#FAA019] to-[#E87C06] hover:brightness-105 active:scale-95 shadow-[0_6px_20px_rgba(245,158,11,0.4)] border border-amber-200/45'
                   }`}
@@ -786,14 +884,14 @@ export const LuckyBoxView: React.FC<LuckyBoxViewProps> = ({ onBackToCity }) => {
                         ⏳ {formatCountdownHHMMSS(secondsUntilMidnight)}
                       </span>
                     ) : (
-                      <span>باز کردن رایگان (شانس امروز)</span>
+                      <span>{fp.openFreeTodayBtn}</span>
                     )
                   ) : (
                     <>
                       <span>
                         {ownedCount > 0
-                          ? 'باز کردن جعبه'
-                          : `باز کردن جعبه (${selectedBox.starPrice})`}
+                          ? fp.openBoxBtn
+                          : fp.openBoxWithStarsBtn(selectedBox.starPrice)}
                       </span>
                       {ownedCount === 0 && <StarGoldSvg className="w-4 h-4" />}
                     </>
@@ -804,32 +902,30 @@ export const LuckyBoxView: React.FC<LuckyBoxViewProps> = ({ onBackToCity }) => {
               {/* Clean Owned Count & Multi-Pack Purchase Panel (or 24h Reset Info for Free Box) */}
               {isFreeDaily ? (
                 <div className="rounded-2xl bg-[#111A2B]/90 border border-white/[0.08] px-3.5 py-2.5 flex items-center justify-between gap-2">
-                  <div className="text-right">
-                    <div className="text-[11px] font-medium text-slate-400">وضعیت سهمیه ۲۴ ساعته</div>
+                  <div className={isRtl ? 'text-right' : 'text-left'}>
+                    <div className="text-[11px] font-medium text-slate-400">{fp.quotaStatusLabel}</div>
                     <div className="text-[13px] font-black text-emerald-300">
-                      {isFreeDailyBoxClaimedToday
-                        ? 'امروز استفاده شده ✓'
-                        : '۱ شانس رایگان آماده باز شدن'}
+                      {isFreeDailyBoxClaimedToday ? fp.usedTodayLabel : fp.oneFreeReadyLabel}
                     </div>
                   </div>
-                  <div className="text-left">
-                    <div className="text-[11px] font-medium text-slate-400">ریست بعدی</div>
+                  <div className={isRtl ? 'text-left' : 'text-right'}>
+                    <div className="text-[11px] font-medium text-slate-400">{fp.nextResetLabel}</div>
                     <div dir="ltr" className="text-[13.5px] font-black text-white font-mono-num">
                       {formatCountdownHHMMSS(secondsUntilMidnight)}
                     </div>
                   </div>
                 </div>
               ) : (
-                <div className="rounded-2xl bg-[#111A2B]/90 border border-white/[0.08] px-3.5 py-2.5 flex items-center justify-between gap-2">
-                  <div className="text-right">
-                    <div className="text-[11px] font-medium text-slate-400">موجودی شما</div>
+                <div className="rounded-2xl bg-[#111A2B]/90 border border-white/[0.08] px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap">
+                  <div className={isRtl ? 'text-right' : 'text-left'}>
+                    <div className="text-[11px] font-medium text-slate-400">{fp.yourInventoryLabel}</div>
                     <div className="text-[14px] font-black text-white">
-                      {ownedCount} جعبه
+                      {fp.boxesUnit(ownedCount)}
                     </div>
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-slate-300">خرید:</span>
+                    <span className="text-xs font-bold text-slate-300">{fp.buyLabel}</span>
                     <div className="flex items-center gap-1.5" dir="ltr">
                       {([1, 5, 10] as const).map((qty) => {
                         const packStars = calculatePackStarCost(selectedBox.id, qty);
@@ -837,12 +933,13 @@ export const LuckyBoxView: React.FC<LuckyBoxViewProps> = ({ onBackToCity }) => {
                           <button
                             key={qty}
                             type="button"
+                            disabled={isPurchasingBox}
                             data-testid={`buy-box-pack-${qty}`}
-                            onClick={() => handleBuyPack(qty)}
-                            className="min-w-[64px] px-2.5 py-1.5 rounded-xl bg-[#2B84EA] hover:bg-[#2074D6] active:scale-95 transition flex flex-col items-center justify-center text-white shadow-xs"
+                            onClick={() => void handleBuyPack(qty)}
+                            className="min-w-[64px] px-2.5 py-1.5 rounded-xl bg-[#2B84EA] hover:bg-[#2074D6] disabled:opacity-50 active:scale-95 transition flex flex-col items-center justify-center text-white shadow-xs"
                           >
-                            <span className="text-[11px] font-black leading-tight" dir="rtl">
-                              {qty} جعبه
+                            <span className="text-[11px] font-black leading-tight" dir={isRtl ? 'rtl' : 'ltr'}>
+                              {fp.boxesUnit(qty)}
                             </span>
                             <span className="flex items-center gap-0.5 text-[11px] font-black font-mono-num leading-tight mt-0.5">
                               <span>{formatStarPrice(packStars)}</span>
@@ -856,45 +953,128 @@ export const LuckyBoxView: React.FC<LuckyBoxViewProps> = ({ onBackToCity }) => {
                 </div>
               )}
 
-              {/* Clean Loot Section Header */}
-              <h3 className="text-center text-[14px] font-bold text-slate-200 mt-4 mb-2.5">
-                آیتم‌های داخل جعبه:
-              </h3>
+              {/* Clean Loot Section Header + Category Filter Pills */}
+              <div className="mt-4 mb-2.5 space-y-2">
+                <h3 className="text-center text-[14px] font-bold text-slate-200">
+                  {fp.itemsInsideBoxTitle} ({selectedBox.lootTable.length})
+                </h3>
+                <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                  {(
+                    [
+                      { id: 'all', label: lang === 'fa' ? 'همه' : 'All' },
+                      { id: 'avatar', label: lang === 'fa' ? 'کاراکترها' : 'Avatars' },
+                      { id: 'background', label: lang === 'fa' ? 'پس‌زمینه‌ها' : 'Stages' },
+                      { id: 'frame', label: lang === 'fa' ? 'فریم‌ها' : 'Frames' },
+                      { id: 'boost', label: lang === 'fa' ? 'آیتم‌ها' : 'Items' },
+                    ] as const
+                  ).map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => {
+                        playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+                        setLootCategoryFilter(cat.id);
+                      }}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold transition ${
+                        lootCategoryFilter === cat.id
+                          ? 'bg-amber-400 text-slate-950 shadow'
+                          : 'bg-black/30 text-slate-300 border border-white/10 hover:text-white'
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Inspected Loot Item Preview Bar */}
+              {inspectedLootItem && (
+                <div className="mb-3 rounded-2xl bg-black/45 border border-amber-400/35 px-3 py-2.5 flex items-center justify-between gap-2.5">
+                  <div className="min-w-0 text-start">
+                    <div className="text-[12.5px] font-black text-white truncate">
+                      {getLocalizedLootItemDisplay(inspectedLootItem, lang).title}
+                    </div>
+                    <div className="text-[10.5px] font-bold text-amber-300 mt-0.5 line-clamp-1">
+                      {getLocalizedLootItemDisplay(inspectedLootItem, lang).subtitle}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setInspectedLootItem(null)}
+                    className="w-6 h-6 rounded-full bg-white/10 text-[11px] font-black text-slate-300 shrink-0"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
 
               {/* 3-Column Rounded Square Loot Grid */}
               <div className="grid grid-cols-3 gap-2.5">
-                {selectedBox.lootTable.map((item) => {
-                  const qtyLabel = getCompactQuantityLabel(item);
-                  return (
-                    <div
-                      key={item.id}
-                      data-testid={`loot-item-${item.id}`}
-                      className={`relative aspect-square rounded-[20px] border overflow-hidden flex items-center justify-center shadow-sm ${getRarityCardClasses(
-                        item.rarity
-                      )}`}
-                    >
-                      {renderLootItemVisual(item, 'grid')}
+                {selectedBox.lootTable
+                  .filter((item) => {
+                    if (lootCategoryFilter === 'all') return true;
+                    if (lootCategoryFilter === 'boost') {
+                      return (
+                        item.rewardType !== 'avatar' &&
+                        item.rewardType !== 'background' &&
+                        item.rewardType !== 'frame'
+                      );
+                    }
+                    return item.rewardType === lootCategoryFilter;
+                  })
+                  .map((item) => {
+                    const qtyLabel = getCompactQuantityLabel(item);
+                    const isAlreadyOwned =
+                      (item.rewardType === 'avatar' &&
+                        item.skinId &&
+                        (ownedSkins || []).includes(item.skinId)) ||
+                      (item.rewardType === 'background' &&
+                        item.backgroundId &&
+                        (ownedBackgrounds || []).includes(item.backgroundId)) ||
+                      (item.rewardType === 'frame' &&
+                        item.frameId &&
+                        (ownedFrames || []).includes(item.frameId));
+                    return (
+                      <button
+                        type="button"
+                        key={item.id}
+                        data-testid={`loot-item-${item.id}`}
+                        onClick={() => {
+                          playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+                          setInspectedLootItem(item);
+                        }}
+                        className={`relative aspect-square rounded-[20px] border overflow-hidden flex items-center justify-center shadow-sm transition active:scale-95 ${
+                          inspectedLootItem?.id === item.id ? 'ring-2 ring-amber-300' : ''
+                        } ${getRarityCardClasses(item.rarity)}`}
+                      >
+                        {renderLootItemVisual(item, 'grid')}
 
-                      {/* Only show compact quantity/duration pill for stackable items */}
-                      {qtyLabel && (
+                        {isAlreadyOwned && (
+                          <div className="absolute top-1.5 left-1.5 z-20 w-5 h-5 rounded-full bg-emerald-500/90 text-white text-[10px] font-black flex items-center justify-center shadow">
+                            ✓
+                          </div>
+                        )}
+
+                        {/* Only show compact quantity/duration pill for stackable items */}
+                        {qtyLabel && (
+                          <div
+                            dir="ltr"
+                            className="absolute top-1.5 right-1.5 z-20 px-1.5 py-0.5 rounded-md bg-black/65 backdrop-blur-xs border border-white/15 text-[10px] font-black text-amber-300 font-mono-num leading-none"
+                          >
+                            {qtyLabel}
+                          </div>
+                        )}
+
+                        {/* Clean Drop Percentage Pill */}
                         <div
                           dir="ltr"
-                          className="absolute top-1.5 right-1.5 z-20 px-1.5 py-0.5 rounded-md bg-black/65 backdrop-blur-xs border border-white/15 text-[10px] font-black text-amber-300 font-mono-num leading-none"
+                          className="absolute bottom-1.5 left-1.5 z-20 px-2 py-0.5 rounded-md bg-black/65 backdrop-blur-xs text-[10px] font-bold text-white font-mono-num leading-tight border border-white/10"
                         >
-                          {qtyLabel}
+                          {item.dropBadgeText}
                         </div>
-                      )}
-
-                      {/* Clean Drop Percentage Pill */}
-                      <div
-                        dir="ltr"
-                        className="absolute bottom-1.5 left-1.5 z-20 px-2 py-0.5 rounded-md bg-black/65 backdrop-blur-xs text-[10px] font-bold text-white font-mono-num leading-tight border border-white/10"
-                      >
-                        {item.dropBadgeText}
-                      </div>
-                    </div>
-                  );
-                })}
+                      </button>
+                    );
+                  })}
               </div>
             </div>
           );
@@ -960,12 +1140,19 @@ export const LuckyBoxView: React.FC<LuckyBoxViewProps> = ({ onBackToCity }) => {
               </div>
 
               <div className="mt-5 text-center space-y-1">
-                <div className="text-[18px] font-black text-white">
-                  {wonItem.titleFa}
-                </div>
-                <div className="text-[12.5px] font-bold text-amber-300">
-                  {wonItem.subtitleFa}
-                </div>
+                {(() => {
+                  const locWon = getLocalizedLootItemDisplay(wonItem, lang);
+                  return (
+                    <>
+                      <div className="text-[18px] font-black text-white">
+                        {locWon.title}
+                      </div>
+                      <div className="text-[12.5px] font-bold text-amber-300">
+                        {locWon.subtitle}
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             </div>
           )}
@@ -977,7 +1164,7 @@ export const LuckyBoxView: React.FC<LuckyBoxViewProps> = ({ onBackToCity }) => {
                 onClick={handleInstantRevealClick}
                 className="text-[14px] font-bold text-slate-300/90 hover:text-white transition"
               >
-                در حال باز کردن جعبه...
+                {fp.openingCrateStatus}
               </button>
             ) : (
               <div className="flex flex-col items-center gap-2.5 w-full max-w-[240px]">
@@ -990,17 +1177,24 @@ export const LuckyBoxView: React.FC<LuckyBoxViewProps> = ({ onBackToCity }) => {
                   }}
                   className="w-full py-3 rounded-full bg-[#2B84EA] hover:bg-[#2074D6] active:scale-95 transition font-black text-[15px] text-white shadow-[0_8px_24px_rgba(43,132,234,0.4)]"
                 >
-                  تایید
+                  {fp.confirmBtn}
                 </button>
                 {selectedBox.id !== 'free_daily' && (
                   <button
                     type="button"
+                    disabled={isPurchasingBox}
                     data-testid="lucky-box-open-again-btn"
-                    onClick={handleStartOpenBox}
-                    className="w-full py-2.5 rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 active:scale-95 transition font-bold text-[13px] text-white flex items-center justify-center gap-1.5"
+                    onClick={() => {
+                      setModalStage('none');
+                      setWonItem(null);
+                      void handleStartOpenBox();
+                    }}
+                    className="w-full py-2.5 rounded-full bg-white/[0.08] hover:bg-white/[0.14] disabled:opacity-50 border border-white/15 active:scale-95 transition font-bold text-[13px] text-white flex items-center justify-center gap-1.5"
                   >
-                    <span>باز کردن مجدد ({selectedBox.starPrice})</span>
-                    <StarGoldSvg className="w-3.5 h-3.5" />
+                    <span>
+                      {ownedCount > 0 ? fp.openBoxBtn : fp.openAgainBtn(selectedBox.starPrice)}
+                    </span>
+                    {ownedCount === 0 && <StarGoldSvg className="w-3.5 h-3.5" />}
                   </button>
                 )}
               </div>

@@ -12,12 +12,14 @@ import {
   buildSplashPreloadAssetsList,
   calculateMiningDaysRemaining,
   computeSplashAnagramState,
+  getLocalizedCountdownHeadline,
   getLocalizedMysteryHint,
+  getSplashLoadingStageLabel,
 } from '../shared/lib/splashScreenEngine';
 import {
+  normalizeCanonicalAssetUrl,
   preloadAllAppChunks,
   preloadImageIntoRam,
-  warmTierAssetsInRam,
 } from '../shared/lib/persistentAssetCache';
 
 interface SplashScreenOverlayProps {
@@ -56,15 +58,12 @@ export const SplashScreenOverlay: React.FC<SplashScreenOverlayProps> = ({ onComp
     return 'authentic_trio';
   });
 
-  // 1. Dynamic 365-Day Mining Countdown (Jan 1 = 365 days left, Jan 2 = 364 days left, etc.)
+  // 1. Dynamic 365-Day Mining Countdown (Localized across all 15 languages)
   const countdown = useMemo(() => calculateMiningDaysRemaining(new Date()), []);
-
-  const countdownHeadline = useMemo(() => {
-    if (lang === 'en') return countdown.headlineEn;
-    if (lang === 'ar') return countdown.headlineAr;
-    if (lang === 'ru') return countdown.headlineRu;
-    return countdown.headlineFa;
-  }, [countdown, lang]);
+  const countdownHeadline = useMemo(
+    () => getLocalizedCountdownHeadline(countdown, lang),
+    [countdown, lang]
+  );
 
   // 2. ONE Single Enigmatic Airdrop Hint Per Boot (No mid-splash jumping so the user can read it completely)
   const [hintIndex, setHintIndex] = useState<number>(() => {
@@ -98,7 +97,7 @@ export const SplashScreenOverlay: React.FC<SplashScreenOverlayProps> = ({ onComp
     setHintIndex((prev) => (prev + 1) % SPLASH_MYSTERY_HINTS_CATALOG.length);
   };
 
-  // 3. "JUST STAR" -> "JUST RATS" 3D Orbital Anagram Reversal Timeline
+  // 3. "STAR RACE" -> "RATS RACE" 3D Orbital Anagram Reversal Timeline
   const [anagramElapsedMs, setAnagramElapsedMs] = useState<number>(() => {
     if (typeof window !== 'undefined') {
       const forcedPhase = new URLSearchParams(window.location.search).get('wordmarkPhase');
@@ -168,11 +167,13 @@ export const SplashScreenOverlay: React.FC<SplashScreenOverlayProps> = ({ onComp
     [anagramElapsedMs]
   );
 
-  // 4. Real Asset & Route Preloader + Minimum Cinematic Hold
-  const [progress, setProgress] = useState<number>(14);
+  // 4. Staged Real Asset & Route Preloader (Guarantees 100% Decoded Character & Stage on First Visit)
+  const [progress, setProgress] = useState<number>(12);
+  const [heroLoaded, setHeroLoaded] = useState<boolean>(false);
   const [isFadingOut, setIsFadingOut] = useState<boolean>(false);
 
   const completedRef = useRef(false);
+  const mustHaveDoneRef = useRef(false);
   const assetsDoneRef = useRef(false);
 
   const triggerFinish = () => {
@@ -182,7 +183,7 @@ export const SplashScreenOverlay: React.FC<SplashScreenOverlayProps> = ({ onComp
     setIsFadingOut(true);
     window.setTimeout(() => {
       onComplete();
-    }, 360);
+    }, 340);
   };
 
   useEffect(() => {
@@ -191,107 +192,134 @@ export const SplashScreenOverlay: React.FC<SplashScreenOverlayProps> = ({ onComp
     const skinSpec = SKINS_CATALOG.find((s) => s.id === equippedSkin);
     const bgSpec = TRADER_BACKGROUNDS_CATALOG.find((b) => b.id === equippedBackground);
 
-    const equippedRatSrc =
+    const rawRatSrc =
       equippedSkin !== 'default_rat' && skinSpec?.cutoutImage
-        ? `${skinSpec.cutoutImage}?v=42`
-        : `${activeLvl.ratImage}?v=42`;
+        ? skinSpec.cutoutImage
+        : activeLvl.ratImage;
+    const equippedRatSrc = normalizeCanonicalAssetUrl(rawRatSrc);
 
     const rawBgSrc = bgSpec
       ? buildTraderBackgroundSvgString(bgSpec)
       : activeLvl.bgImage;
-    const equippedBgSrc = rawBgSrc.startsWith('/assets/backgrounds/')
-      ? `${rawBgSrc}?v=55`
-      : rawBgSrc;
+    const equippedBgSrc = normalizeCanonicalAssetUrl(rawBgSrc);
 
     const preloadUrls = buildSplashPreloadAssetsList({
       equippedRatSrc,
       equippedBgSrc,
     });
 
-    let loaded = 0;
-    const preloadOneImage = (src: string): Promise<void> =>
-      preloadImageIntoRam(src, 'high').then(() => {
-        loaded += 1;
+    const totalTasks = preloadUrls.length + 2; // +1 route chunks, +1 web fonts
+    let loadedTasks = 0;
+
+    const preloadOneImage = (src: string, priority: 'high' | 'low' = 'high'): Promise<void> =>
+      preloadImageIntoRam(src, priority).then((img) => {
+        loadedTasks += 1;
+        if (img && src.includes('splash_authentic_ingame_trio')) {
+          setHeroLoaded(true);
+        }
       });
 
-    // Preload all lazy route & City Hub widget modules in parallel so tab/store switching is 0ms inside the app
-    const preloadRoutesPromise = preloadAllAppChunks();
-    warmTierAssetsInRam();
-
-    const fontsReadyPromise =
-      typeof document !== 'undefined' && 'fonts' in document
-        ? (document as Document & { fonts: { ready: Promise<unknown> } }).fonts.ready.catch(
-            () => {}
-          )
-        : Promise.resolve();
-
-    const splashStageHeroUrls = [
-      '/assets/splash/splash_authentic_ingame_trio.jpg?v=60',
-      '/assets/splash/splash_trio_royal_gold.jpg?v=60',
-    ];
-    const remainingAssetUrls = preloadUrls.filter(
-      (u) => !splashStageHeroUrls.includes(u)
+    // Stage A: Strict blocking must-have assets for Splash + immediate Mining Home Page
+    const mustHaveStageAUrls = Array.from(
+      new Set([
+        '/assets/splash/splash_authentic_ingame_trio.jpg?v=60',
+        equippedRatSrc,
+        equippedBgSrc,
+        '/assets/mice/mouse_lvl1.png?v=75',
+      ])
+    );
+    const remainingStageBUrls = preloadUrls.filter(
+      (u) => !mustHaveStageAUrls.includes(u)
     );
 
-    let rafId: number;
+    let rafId = 0;
     let isCancelled = false;
     const holdSplashForInspection =
       typeof window !== 'undefined' &&
       new URLSearchParams(window.location.search).get('holdSplash') === '1';
 
-    Promise.race([
-      Promise.allSettled(splashStageHeroUrls.map(preloadOneImage)),
-      new Promise((r) => window.setTimeout(r, 700)),
-    ]).then(() => {
-      if (isCancelled) return;
+    // Start animation progress ticker immediately so UI feels responsive at 60fps from frame 1
+    const MIN_HOLD_MS = 4500;
+    const MAX_WAIT_CEILING_MS = 11_500;
+    const startTime = performance.now();
 
-      Promise.all([
-        Promise.allSettled(remainingAssetUrls.map(preloadOneImage)),
-        preloadRoutesPromise,
-        fontsReadyPromise,
-      ]).then(() => {
-        assetsDoneRef.current = true;
+    const tickProgress = (now: number) => {
+      if (completedRef.current || isCancelled) return;
+      const elapsed = now - startTime;
+      const timeRatio = Math.min(1, elapsed / MIN_HOLD_MS);
+
+      const easedTime =
+        timeRatio < 0.35
+          ? (timeRatio / 0.35) * 0.42
+          : timeRatio < 0.75
+          ? 0.42 + ((timeRatio - 0.35) / 0.4) * 0.42
+          : 0.84 + ((timeRatio - 0.75) / 0.25) * 0.16;
+
+      const realAssetRatio = Math.min(1, loadedTasks / Math.max(1, totalTasks));
+      // Real asset progress carries 55% weight so bar genuinely reflects network downloads on first visit!
+      const rawCombined = Math.round((easedTime * 0.45 + realAssetRatio * 0.55) * 100);
+      const capBeforeReady = mustHaveDoneRef.current ? 99 : 84;
+      const combinedPct = Math.min(
+        holdSplashForInspection ? 62 : capBeforeReady,
+        Math.max(12, rawCombined)
+      );
+
+      const readyToEnter =
+        !holdSplashForInspection &&
+        timeRatio >= 1 &&
+        ((mustHaveDoneRef.current && (assetsDoneRef.current || elapsed >= MIN_HOLD_MS + 1800)) ||
+          elapsed >= MAX_WAIT_CEILING_MS);
+
+      if (readyToEnter) {
+        triggerFinish();
+        return;
+      }
+
+      setProgress((prev) => Math.max(prev, combinedPct));
+      rafId = requestAnimationFrame(tickProgress);
+    };
+
+    rafId = requestAnimationFrame(tickProgress);
+
+    // Execute Stage A FIRST with zero socket contention, then Stage B + Route Chunks!
+    (async () => {
+      await Promise.allSettled(mustHaveStageAUrls.map((u) => preloadOneImage(u, 'high')));
+      if (isCancelled) return;
+      mustHaveDoneRef.current = true;
+
+      // Register Service Worker quietly after critical first-screen bytes are safely in RAM
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js').catch(() => {});
+      }
+
+      const fontsPromise =
+        typeof document !== 'undefined' && 'fonts' in document
+          ? (document as Document & { fonts: { ready: Promise<unknown> } }).fonts.ready
+              .catch(() => {})
+              .finally(() => {
+                loadedTasks += 1;
+              })
+          : Promise.resolve().then(() => {
+              loadedTasks += 1;
+            });
+
+      const chunksPromise = preloadAllAppChunks().finally(() => {
+        loadedTasks += 1;
       });
 
-      // Hold 5.8 seconds so the player clearly sees "JUST STAR" hold, flip into "JUST RATS", and can read the mystery hint
-      const MIN_HOLD_MS = 5800;
-      const startTime = performance.now();
+      // Download Stage B assets in clean batches of 4 to avoid mobile socket saturation
+      const batchSize = 4;
+      for (let i = 0; i < remainingStageBUrls.length; i += batchSize) {
+        if (isCancelled) return;
+        const slice = remainingStageBUrls.slice(i, i + batchSize);
+        await Promise.allSettled(slice.map((u) => preloadOneImage(u, 'low')));
+      }
 
-      const tickProgress = (now: number) => {
-        if (completedRef.current || isCancelled) return;
-        const elapsed = now - startTime;
-        const timeRatio = Math.min(1, elapsed / MIN_HOLD_MS);
-
-        const easedTime =
-          timeRatio < 0.35
-            ? (timeRatio / 0.35) * 0.44
-            : timeRatio < 0.75
-            ? 0.44 + ((timeRatio - 0.35) / 0.4) * 0.42
-            : 0.86 + ((timeRatio - 0.75) / 0.25) * 0.14;
-
-        const assetRatio =
-          preloadUrls.length > 0 ? Math.min(1, Math.max(0.28, loaded / preloadUrls.length)) : 1;
-
-        const combinedPct = Math.min(
-          holdSplashForInspection ? 62 : 99,
-          Math.round((easedTime * 0.78 + assetRatio * 0.22) * 100)
-        );
-
-        if (
-          !holdSplashForInspection &&
-          timeRatio >= 1 &&
-          (assetsDoneRef.current || elapsed >= MIN_HOLD_MS + 900)
-        ) {
-          triggerFinish();
-          return;
-        }
-
-        setProgress((prev) => Math.max(prev, combinedPct));
-        rafId = requestAnimationFrame(tickProgress);
-      };
-
-      rafId = requestAnimationFrame(tickProgress);
-    });
+      await Promise.allSettled([fontsPromise, chunksPromise]);
+      if (!isCancelled) {
+        assetsDoneRef.current = true;
+      }
+    })();
 
     return () => {
       isCancelled = true;
@@ -324,27 +352,37 @@ export const SplashScreenOverlay: React.FC<SplashScreenOverlayProps> = ({ onComp
       <div
         data-testid="splash-character-trio"
         className="absolute inset-0 pointer-events-none overflow-hidden"
+        style={{
+          background:
+            'radial-gradient(ellipse 85% 55% at 50% 28%, rgba(245,158,11,0.22) 0%, rgba(30,41,59,0.55) 42%, #07050A 85%)',
+        }}
       >
         <img
           src={heroKeyArtSrc}
-          alt="JustRats 3D Underground Vault Trio"
+          alt=""
+          aria-hidden="true"
+          fetchPriority="high"
+          decoding="sync"
+          onLoad={() => setHeroLoaded(true)}
           referrerPolicy="no-referrer"
-          className="w-full h-full object-cover object-top transition-opacity duration-300"
+          className={`w-full h-full object-cover object-top transition-opacity duration-500 ${
+            heroLoaded ? 'opacity-100' : 'opacity-0'
+          }`}
         />
 
         {/* Hidden preloaded sprite anchors so DOM queries for the 3 core in-game characters always succeed */}
         <img
-          src="/assets/mice/prem_marta_wallstreet.png?v=42"
+          src="/assets/mice/prem_marta_wallstreet.png?v=75"
           alt="Wall Street Executive"
           className="sr-only"
         />
         <img
-          src="/assets/mice/tycoon_pavel_durov.png?v=42"
+          src="/assets/mice/tycoon_pavel_durov.png?v=75"
           alt="Underground Founder"
           className="sr-only"
         />
         <img
-          src="/assets/mice/hero_iron_stark.png?v=42"
+          src="/assets/mice/hero_iron_stark.png?v=75"
           alt="Armored Empire Hero"
           className="sr-only"
         />
@@ -375,7 +413,7 @@ export const SplashScreenOverlay: React.FC<SplashScreenOverlayProps> = ({ onComp
         ))}
       </div>
 
-      {/* 2. GOLDEN RATIO FOCAL ANCHOR (bottom 210px): 3D METALLIC "JUST STAR -> JUST RATS" LOGO + 365-DAY COUNTDOWN */}
+      {/* 2. GOLDEN RATIO FOCAL ANCHOR (bottom 210px): 3D METALLIC "STAR RACE -> RATS RACE" LOGO + 365-DAY COUNTDOWN */}
       <div className="absolute inset-x-0 bottom-[206px] sm:bottom-[216px] z-30 flex flex-col items-center text-center px-4 pointer-events-none">
         {/* Soft Elliptical Aura Behind Logo & Countdown */}
         <div
@@ -386,7 +424,7 @@ export const SplashScreenOverlay: React.FC<SplashScreenOverlayProps> = ({ onComp
           }}
         />
 
-        {/* 3D Metallic Brand Emblem + Kinetic "JUST STAR -> JUST RATS" Orbital Anagram Wordmark */}
+        {/* 3D Metallic Brand Emblem + Kinetic "STAR RACE -> RATS RACE" Orbital Anagram Wordmark */}
         <button
           type="button"
           data-testid="splash-edition-toggle"
@@ -398,7 +436,7 @@ export const SplashScreenOverlay: React.FC<SplashScreenOverlayProps> = ({ onComp
           {/* Screen-reader & snapshot semantic text mirror */}
           <span className="sr-only">{anagramState.accessibleTitle}</span>
 
-          {/* 3D Morphing Emblem: Golden Celestial Star (0..50%) -> 3D Metallic JustRats Crown/Whiskers (50..100%) */}
+          {/* 3D Morphing Emblem: Golden Celestial Star (0..50%) -> 3D Metallic RatsRace Crown/Whiskers (50..100%) */}
           <div
             className="relative w-11 h-11 flex items-center justify-center shrink-0"
             style={{
@@ -427,7 +465,7 @@ export const SplashScreenOverlay: React.FC<SplashScreenOverlayProps> = ({ onComp
               className="relative w-11 h-10 flex items-center justify-center"
             >
               {anagramState.flipProgress < 0.5 ? (
-                /* ACT 1: 3D Faceted Golden Star Emblem ("JUST STAR") */
+                /* ACT 1: 3D Faceted Golden Star Emblem ("STAR RACE") */
                 <svg viewBox="0 0 56 56" className="w-11 h-11 overflow-visible">
                   <defs>
                     <linearGradient id="splashStarGoldMain" x1="0" y1="0" x2="1" y2="1">
@@ -462,51 +500,66 @@ export const SplashScreenOverlay: React.FC<SplashScreenOverlayProps> = ({ onComp
                   <circle cx="28" cy="27" r="3.2" fill="#FFFFFF" />
                 </svg>
               ) : (
-                /* ACT 2 & 3: 3D Metallic JustRats Crown & Whiskers Emblem */
+                /* ACT 2 & 3: Original 3D Metallic RatsRace Royal Crown & Vault Shield Emblem (Zero Competitor X Geometry!) */
                 <svg
-                  viewBox="0 0 56 48"
-                  className="w-11 h-10 overflow-visible"
+                  viewBox="0 0 56 52"
+                  className="w-11 h-11 overflow-visible drop-shadow-[0_4px_12px_rgba(250,204,21,0.45)]"
+                  data-testid="splash-ratsrace-crown-emblem"
                 >
                   <defs>
-                    <linearGradient id="splashMetalGradTop" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#FFFFFF" />
-                      <stop offset="55%" stopColor="#E2E8F0" />
-                      <stop offset="100%" stopColor="#94A3B8" />
+                    <linearGradient id="splashCrownGold" x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0%" stopColor="#FFFBEB" />
+                      <stop offset="35%" stopColor="#FDE047" />
+                      <stop offset="75%" stopColor="#F59E0B" />
+                      <stop offset="100%" stopColor="#B45309" />
                     </linearGradient>
-                    <linearGradient id="splashAccentGold" x1="0" y1="0" x2="1" y2="1">
-                      <stop offset="0%" stopColor="#FEF08A" />
-                      <stop offset="50%" stopColor="#FACC15" />
-                      <stop offset="100%" stopColor="#EA580C" />
+                    <linearGradient id="splashShieldNavy" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#1E3A8A" />
+                      <stop offset="100%" stopColor="#0B1324" />
                     </linearGradient>
-                    <linearGradient id="splashAccentBlue" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#38BDF8" />
+                    <linearGradient id="splashGemCyan" x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0%" stopColor="#E0F2FE" />
+                      <stop offset="55%" stopColor="#38BDF8" />
                       <stop offset="100%" stopColor="#0284C7" />
                     </linearGradient>
                   </defs>
-                  <polygon points="19,5 28,15 37,5 28,9" fill="url(#splashAccentGold)" />
-                  <polygon points="19,43 28,33 37,43 28,39" fill="url(#splashAccentBlue)" />
-                  <polygon points="2,13 19,13 26,22 15,22" fill="url(#splashMetalGradTop)" />
-                  <polygon points="54,13 37,13 30,22 41,22" fill="url(#splashMetalGradTop)" />
-                  <polygon points="2,35 19,35 26,26 15,26" fill="url(#splashMetalGradTop)" />
-                  <polygon points="54,35 37,35 30,26 41,26" fill="url(#splashMetalGradTop)" />
+                  {/* Royal Shield Crest Backing */}
+                  <path
+                    d="M28 15 L47 21 V33 C47 42.5 38.8 48.2 28 51 C17.2 48.2 9 42.5 9 33 V21 L28 15 Z"
+                    fill="url(#splashShieldNavy)"
+                    stroke="url(#splashCrownGold)"
+                    strokeWidth="2.4"
+                    strokeLinejoin="round"
+                  />
+                  {/* Bespoke 3-Peak Royal Sovereign Crown Resting on Top */}
+                  <path
+                    d="M12 20 L15 7 L23 15 L28 4 L33 15 L41 7 L44 20 Z"
+                    fill="url(#splashCrownGold)"
+                    stroke="#FEF9C3"
+                    strokeWidth="1.2"
+                    strokeLinejoin="round"
+                  />
+                  {/* Crown Jewels */}
+                  <circle cx="28" cy="4" r="2.6" fill="#FEF08A" />
+                  <circle cx="15" cy="7.5" r="2" fill="#38BDF8" />
+                  <circle cx="41" cy="7.5" r="2" fill="#38BDF8" />
+                  {/* Inner Golden Mouse-Ear Crest Silhouette & Center Diamond */}
+                  <circle cx="20.5" cy="29" r="4.2" fill="url(#splashCrownGold)" opacity="0.9" />
+                  <circle cx="35.5" cy="29" r="4.2" fill="url(#splashCrownGold)" opacity="0.9" />
+                  <polygon
+                    points="28,25 35,34 28,43 21,34"
+                    fill="url(#splashGemCyan)"
+                    stroke="#FEF08A"
+                    strokeWidth="1.3"
+                    strokeLinejoin="round"
+                  />
                 </svg>
               )}
             </div>
           </div>
 
-          {/* 3D Wordmark Lockup: Static "JUST" + Choreographed 3D Orbital Anagram Stage ("STAR" ⇄ "RATS") */}
+          {/* 3D Wordmark Lockup: Choreographed 3D Orbital Anagram Stage ("STAR" ⇄ "RATS") + Static "RACE" */}
           <div className="relative flex items-center gap-2.5">
-            {/* "JUST" in Brushed Platinum 3D Metallic Display Type */}
-            <span
-              className="text-[34px] sm:text-[37px] font-black tracking-[0.14em] uppercase leading-none bg-gradient-to-b from-white via-[#F1F5F9] to-[#94A3B8] bg-clip-text text-transparent whitespace-nowrap"
-              style={{
-                fontFamily: "'Outfit', 'Vazirmatn', sans-serif",
-                textShadow: '0 6px 20px rgba(0,0,0,0.95)',
-              }}
-            >
-              JUST
-            </span>
-
             {/* 4-Slot 3D Orbital Reversal Stage for S-T-A-R -> R-A-T-S */}
             <div
               data-testid="splash-anagram-stage"
@@ -638,6 +691,17 @@ export const SplashScreenOverlay: React.FC<SplashScreenOverlayProps> = ({ onComp
                 );
               })}
             </div>
+
+            {/* "RACE" in Brushed Platinum 3D Metallic Display Type */}
+            <span
+              className="text-[34px] sm:text-[37px] font-black tracking-[0.14em] uppercase leading-none bg-gradient-to-b from-white via-[#F1F5F9] to-[#94A3B8] bg-clip-text text-transparent whitespace-nowrap"
+              style={{
+                fontFamily: "'Outfit', 'Vazirmatn', sans-serif",
+                textShadow: '0 6px 20px rgba(0,0,0,0.95)',
+              }}
+            >
+              RACE
+            </span>
           </div>
         </button>
 
@@ -678,33 +742,41 @@ export const SplashScreenOverlay: React.FC<SplashScreenOverlayProps> = ({ onComp
           </p>
         </button>
 
-        {/* Loading... (13.5px) + Golden-Ratio Width Progress Bar (216px x 9px) */}
+        {/* Live Stage Status + Percentage + Golden-Ratio Progress Bar */}
         <div
           data-testid="splash-loading-bar"
           onClick={() => {
-            if (progress >= 95) triggerFinish();
+            if (progress >= 95 && mustHaveDoneRef.current) triggerFinish();
           }}
-          className="w-[216px] flex flex-col items-center space-y-2"
+          className="w-[248px] flex flex-col items-center space-y-1.5"
         >
           <div
-            className="text-[13.5px] font-bold text-[#E2E8F0]/90 tracking-[0.02em] whitespace-nowrap"
+            className="text-[11.5px] font-bold text-[#CBD5E1]/90 tracking-[0.01em] text-center line-clamp-1"
             style={{
               fontFamily: "'Vazirmatn', 'Outfit', sans-serif",
               textShadow: '0 2px 8px rgba(0,0,0,0.98)',
             }}
           >
-            {lang === 'fa' ? 'در حال بارگذاری...' : 'Loading...'}
+            {getSplashLoadingStageLabel(progress, lang)}
           </div>
 
           {/* Horizontal Progress Bar Track */}
           <div
             dir="ltr"
-            className="w-full h-[9px] rounded-full bg-[#1C1824]/95 p-[1px] overflow-hidden border border-amber-400/20 shadow-[inset_0_2px_5px_rgba(0,0,0,0.95)]"
+            className="w-[216px] h-[9px] rounded-full bg-[#1C1824]/95 p-[1px] overflow-hidden border border-amber-400/25 shadow-[inset_0_2px_5px_rgba(0,0,0,0.95)]"
           >
             <div
-              style={{ width: `${Math.max(14, Math.min(100, progress))}%` }}
+              style={{ width: `${Math.max(12, Math.min(100, progress))}%` }}
               className="h-full rounded-full bg-gradient-to-r from-[#FEF9C3] via-[#FDE047] to-[#F59E0B] shadow-[0_0_16px_rgba(253,224,71,0.95)] transition-[width] duration-150 ease-out"
             />
+          </div>
+
+          <div
+            dir="ltr"
+            className="text-[11px] font-extrabold font-mono-num text-amber-300/90"
+            style={{ textShadow: '0 2px 6px rgba(0,0,0,0.95)' }}
+          >
+            {Math.max(12, Math.min(100, progress))}%
           </div>
         </div>
       </div>

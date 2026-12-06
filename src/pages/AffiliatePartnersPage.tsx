@@ -1,6 +1,9 @@
 import React, { useState } from 'react';
 import { useGameStore } from '../entities/user/model/useGameStore';
 import { LEVEL_SPECS } from '../shared/config/gameData';
+import { isRtlLanguage } from '../shared/i18n/dictionaries';
+import { getFullAppPack } from '../shared/i18n/fullAppI18n';
+import { playSoundAndHaptic } from '../shared/audio/soundAndHaptics';
 
 const Star3DIcon: React.FC<{ className?: string; idSuffix: string }> = ({
   className = 'w-12 h-12',
@@ -39,15 +42,22 @@ const Star3DIcon: React.FC<{ className?: string; idSuffix: string }> = ({
 
 export const AffiliatePartnersPage: React.FC = () => {
   const {
+    lang,
     referralsCount,
     referredFriendsStarsSpentTotal,
     starsSpentTotal,
     botOwnerConfig,
+    soundEnabled,
+    hapticsEnabled,
     addToast,
   } = useGameStore();
   const [copied, setCopied] = useState(false);
+  const isFa = lang === 'fa';
+  const isRtl = isRtlLanguage(lang);
+  const fT = getFullAppPack(lang);
 
-  const partnerHandle = botOwnerConfig?.affiliatePartnerHandle || '@JustRats_Partner';
+  const partnerHandle = botOwnerConfig?.affiliatePartnerHandle || '@RatsRace_Partner';
+  const cleanPartnerSlug = partnerHandle.replace(/^@/, '').trim();
   const earnedPartnerStars =
     referralsCount * 10 +
     Math.floor((referredFriendsStarsSpentTotal || 0) * 0.15) +
@@ -55,147 +65,224 @@ export const AffiliatePartnersPage: React.FC = () => {
   const approxUsdt = ((earnedPartnerStars / 50) * 0.65).toFixed(2);
 
   const handleCopyPartnerUsername = async () => {
+    playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
     try {
       await navigator.clipboard.writeText(partnerHandle);
     } catch {
       // ignore clipboard fallback in iframe
     }
     setCopied(true);
-    addToast(
-      'نام کاربری همکاری کپی شد',
-      `${partnerHandle} — در تلگرام پیام دهید`,
-      'success'
-    );
+    addToast(fT.copiedToast(partnerHandle), partnerHandle, 'success');
     window.setTimeout(() => setCopied(false), 2500);
+  };
+
+  const handleMessagePartner = () => {
+    playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+    const url = `https://t.me/${cleanPartnerSlug}`;
+    const tgWebApp = (
+      window as unknown as {
+        Telegram?: {
+          WebApp?: {
+            openTelegramLink?: (u: string) => void;
+            openLink?: (u: string) => void;
+          };
+        };
+      }
+    )?.Telegram?.WebApp;
+    if (tgWebApp?.openTelegramLink) {
+      tgWebApp.openTelegramLink(url);
+    } else if (tgWebApp?.openLink) {
+      tgWebApp.openLink(url);
+    } else {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
   };
 
   return (
     <div
       data-testid="affiliate-partners-page"
-      dir="rtl"
-      className="relative min-h-[calc(100vh-76px)] w-full flex flex-col justify-between overflow-hidden select-none pt-[76px] pb-7 px-5 text-center"
+      dir={isRtl ? 'rtl' : 'ltr'}
+      className="relative min-h-[calc(100vh-76px)] w-full flex flex-col justify-between overflow-x-hidden select-none pt-[72px] pb-24 px-4 text-center"
     >
-      {/* =====================================================================
-          1. FULL-BLEED CINEMATIC BACKGROUND + FRAMING SYNDICATE RATS
-          (Matches image_32361775.png visual depth and character framing)
-          ===================================================================== */}
-      <div className="absolute inset-0 z-0 pointer-events-none overflow-hidden">
+      {/* 1. FULL-BLEED CINEMATIC BACKGROUND + FRAMING SYNDICATE RATS */}
+      <div className="fixed inset-0 max-w-md mx-auto z-0 pointer-events-none overflow-hidden">
         <img
           src={LEVEL_SPECS[9].bgImage}
           alt="Affiliate Empire Background"
           className="w-full h-full object-cover object-center scale-105"
         />
-        {/* Framing real characters from LEVEL_SPECS on the left and right edges */}
         <img
           src={LEVEL_SPECS[5].ratImage}
           alt=""
-          className="absolute -right-14 bottom-12 w-56 h-72 object-contain opacity-45 blur-[0.5px]"
+          className="absolute -right-14 bottom-12 w-56 h-72 object-contain opacity-40 blur-[0.5px]"
         />
         <img
           src={LEVEL_SPECS[7].ratImage}
           alt=""
-          className="absolute -left-14 bottom-12 w-56 h-72 object-contain opacity-45 blur-[0.5px]"
+          className="absolute -left-14 bottom-12 w-56 h-72 object-contain opacity-40 blur-[0.5px]"
         />
-
-        {/* Warm Golden-Amber & Dark Vignette Overlay so text is 100% legible */}
         <div
           className="absolute inset-0"
           style={{
             background:
-              'linear-gradient(180deg, rgba(16,23,40,0.72) 0%, rgba(35,27,15,0.52) 36%, rgba(18,16,14,0.78) 70%, rgba(12,17,29,0.94) 100%)',
+              'linear-gradient(180deg, rgba(12,18,34,0.78) 0%, rgba(30,22,12,0.58) 34%, rgba(14,17,26,0.86) 68%, rgba(10,15,26,0.97) 100%)',
           }}
         />
-        <div className="absolute top-[22%] left-1/2 -translate-x-1/2 w-64 h-64 rounded-full bg-amber-400/25 blur-3xl" />
+        <div className="absolute top-[18%] left-1/2 -translate-x-1/2 w-64 h-64 rounded-full bg-amber-400/20 blur-3xl" />
       </div>
 
-      {/* =====================================================================
-          2. TOP SECTION: SUBTITLE + 3 GOLDEN 3D STARS + STATS
-          ===================================================================== */}
-      <div className="relative z-10 flex flex-col items-center pt-3">
-        {/* Top Subtitle (Matches "کمیسیون معرف شما" placement in image_32361775.png) */}
+      {/* 2. TOP SECTION: EXECUTIVE BADGE + 3 GOLDEN 3D STARS + LIVE PARTNER METRICS */}
+      <div className="relative z-10 flex flex-col items-center pt-1">
+        <span className="px-3 py-1 rounded-full bg-amber-400/15 border border-amber-300/40 text-[10.5px] font-black text-amber-200 tracking-wide shadow">
+          {isFa ? '👑 ویژه سفیران، مدیران کانال و رسانه‌ها' : '👑 Official Creators & Ambassadors Program'}
+        </span>
+
         <h1
           data-testid="affiliate-page-title"
-          className="text-[19px] sm:text-[20px] font-extrabold text-white tracking-tight drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)]"
+          className="mt-2 text-[20px] sm:text-[22px] font-black text-white tracking-tight drop-shadow-[0_2px_10px_rgba(0,0,0,0.95)]"
         >
-          همکاری ویژه و کمیسیون سفیران
+          {isFa ? 'همکاری ویژه و سفیران رسمی RatsRace' : fT.affiliateTitle}
         </h1>
 
-        {/* 3 Glowing 3D Golden Stars (Exact arrangement of image_32361775.png) */}
-        <div className="mt-6 mb-2.5 flex items-end justify-center gap-3.5">
+        <div className="mt-4 mb-2 flex items-end justify-center gap-3.5">
           <div className="transform -rotate-12 translate-y-1.5 drop-shadow-[0_6px_18px_rgba(251,191,36,0.65)]">
-            <Star3DIcon idSuffix="right" className="w-[46px] h-[46px]" />
+            <Star3DIcon idSuffix="right" className="w-[42px] h-[42px]" />
           </div>
           <div className="transform -translate-y-1.5 scale-110 drop-shadow-[0_10px_28px_rgba(251,191,36,0.85)]">
-            <Star3DIcon idSuffix="center" className="w-[68px] h-[68px]" />
+            <Star3DIcon idSuffix="center" className="w-[62px] h-[62px]" />
           </div>
           <div className="transform rotate-12 translate-y-1.5 drop-shadow-[0_6px_18px_rgba(251,191,36,0.65)]">
-            <Star3DIcon idSuffix="left" className="w-[46px] h-[46px]" />
+            <Star3DIcon idSuffix="left" className="w-[42px] h-[42px]" />
           </div>
         </div>
 
-        {/* Centerpiece Number & Label (Matches "67 / Telegram Stars / ~0.9 USDT") */}
         <div
           dir="ltr"
-          className="text-[48px] sm:text-[52px] font-black text-white leading-none font-mono-num drop-shadow-[0_4px_14px_rgba(0,0,0,0.9)]"
+          className="text-[44px] sm:text-[48px] font-black text-white leading-none font-mono-num drop-shadow-[0_4px_14px_rgba(0,0,0,0.9)]"
         >
           {earnedPartnerStars}
         </div>
-        <div
-          dir="ltr"
-          className="mt-1 text-[16px] font-bold text-white/95 tracking-tight drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]"
-        >
-          Telegram Stars
-        </div>
-        <div
-          dir="ltr"
-          className="mt-0.5 text-[13px] font-bold text-white/75 font-mono-num drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]"
-        >
-          ~{approxUsdt} USDT
+        <div className="mt-1 flex items-center justify-center gap-2 text-[13px] font-bold">
+          <span dir="ltr" className="text-amber-200">
+            Telegram Stars
+          </span>
+          <span className="text-white/40">•</span>
+          <span dir="ltr" className="text-emerald-300 font-mono-num">
+            ~{approxUsdt} USDT
+          </span>
         </div>
       </div>
 
-      {/* =====================================================================
-          3. MAIN PERSUASIVE INFLUENCER / CHANNEL OWNER COPY + USERNAME
-          ===================================================================== */}
-      <div className="relative z-10 max-w-[355px] mx-auto space-y-3.5 mt-3">
+      {/* 3. EXECUTIVE PITCH & 3 HIGH-IMPACT AMBASSADOR PERKS */}
+      <div className="relative z-10 max-w-[365px] mx-auto space-y-3 mt-4">
         <p
           data-testid="affiliate-main-pitch"
-          className="text-[14px] sm:text-[14.5px] font-bold text-white leading-[1.8] drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)]"
+          className="text-[13px] sm:text-[13.5px] font-bold text-slate-100 leading-[1.85] drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)]"
         >
-          اگر صاحب کانال، رسانه یا کامیونیتی فعالی در{' '}
-          <span className="text-[#FFE599] font-black">تلگرام، یوتیوب، اینستاگرام، تیک‌تاک یا توییتر (X)</span>{' '}
-          هستید و می‌خواهید به عنوان سفیر رسمی، کمپین اختصاصی ماموریت و جامعه تاییدشده در بات داشته باشید و{' '}
-          <span className="text-[#FFE599] font-black">
-            سهمی ویژه از ایردراپ بزرگ ما در بلاکچین تون (TON)
-          </span>{' '}
-          دریافت کنید، همین حالا پیام بدهید:
+          {isFa ? (
+            <>
+              اگر صاحب کانال، رسانه، پیج یا جامعه‌ای پویا در{' '}
+              <span className="text-[#FFE599] font-black">
+                تلگرام، یوتیوب، اینستاگرام یا تیک‌تاک
+              </span>{' '}
+              هستید، اکنون فرصت آن است که مخاطبان خود را وارد یک امپراتوری واقعی کنید و به‌عنوان{' '}
+              <span className="text-[#FFE599] font-black">سفیر رسمی RatsRace</span>{' '}
+              از مزایای انحصاری، درآمد مستمر و رشد دوطرفه بهره‌مند شوید.
+            </>
+          ) : (
+            <>
+              Lead an active audience on{' '}
+              <span className="text-[#FFE599] font-black">
+                Telegram, YouTube, Instagram, or TikTok
+              </span>
+              ? Join the official{' '}
+              <span className="text-[#FFE599] font-black">RatsRace Ambassador Circle</span>{' '}
+              for custom verified campaigns, direct Stars commissions, and VIP partner privileges.
+            </>
+          )}
         </p>
 
-        {/* Prominent Clickable Username Handle */}
-        <div className="pt-0.5 pb-0.5 flex flex-col items-center gap-1">
-          <button
-            type="button"
-            data-testid="affiliate-contact-handle"
-            onClick={handleCopyPartnerUsername}
-            dir="ltr"
-            className="px-5 py-2 rounded-full bg-black/45 hover:bg-black/60 active:scale-95 border border-[#FFE599]/55 backdrop-blur-md text-[19px] sm:text-[20px] font-black text-white tracking-wide shadow-[0_4px_20px_rgba(0,0,0,0.75)] transition flex items-center gap-2"
-          >
-            <bdi dir="ltr">{partnerHandle}</bdi>
-          </button>
-          <span className="text-[11px] font-bold text-[#FFE599] drop-shadow">
-            {copied ? '✅ نام کاربری کپی شد!' : 'برای کپی نام کاربری روی آن بزنید'}
-          </span>
+        {/* 3 Crisp Partner Benefit Cards */}
+        <div className="space-y-2 text-start">
+          {[
+            {
+              icon: '⭐',
+              titleFa: 'درآمد مستقیم و مستمر از استارز',
+              descFa:
+                'پورسانت شفاف از خریدهای استارز و فعالیت اعضای دعوت‌شده توسط جامعه شما، همراه با گزارش دقیق عملکرد.',
+              titleEn: 'Direct Ongoing Stars Commissions',
+              descEn:
+                'Transparent commissions on Stars purchases and growth generated by your invited community.',
+            },
+            {
+              icon: '📣',
+              titleFa: 'کمپین اختصاصی و جذب عضو واقعی',
+              descFa:
+                'ثبت ماموریت رسمی، تیک تایید جامعه و معرفی کانال شما به هزاران کاربر فعال داخل ربات.',
+              titleEn: 'Verified Quests & Real Audience Growth',
+              descEn:
+                'Launch custom in-app quests and verified squad badges to grow your channel with real active members.',
+            },
+            {
+              icon: '💎',
+              titleFa: 'جایگاه VIP شرکای استراتژیک',
+              descFa:
+                'دسترسی زودهنگام به رویدادها، پشتیبانی اختصاصی مدیریت و تخصیص ویژه برای سفیران برتر هر فصل.',
+              titleEn: 'VIP Strategic Partner Status',
+              descEn:
+                'Priority manager support, early event access, and exclusive partner allocations for top ambassadors.',
+            },
+          ].map((perk, idx) => (
+            <div
+              key={idx}
+              className="rounded-2xl bg-[#152038]/85 backdrop-blur-md border border-amber-300/20 px-3.5 py-2.5 flex items-start gap-2.5 shadow-lg"
+            >
+              <span className="text-lg shrink-0 mt-0.5">{perk.icon}</span>
+              <div className="min-w-0">
+                <div className="text-[12.5px] font-black text-amber-200">
+                  {isFa ? perk.titleFa : perk.titleEn}
+                </div>
+                <p className="text-[11px] font-medium text-slate-200/90 leading-relaxed mt-0.5">
+                  {isFa ? perk.descFa : perk.descEn}
+                </p>
+              </div>
+            </div>
+          ))}
         </div>
 
-        {/* Bottom Commission & Tokenomics Note */}
-        <p className="text-[13px] font-semibold text-white/90 leading-[1.75] drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)] pt-0.5">
-          سفیران و معرف‌ها علاوه بر{' '}
-          <span className="text-[#FFE599] font-bold">سهمیه VIP ایردراپ سالانه و ثبت ماموریت‌های زمان‌دار</span>، به ازای هر خرید استارز توسط دوستان دعوت‌شده{' '}
-          <bdi dir="ltr" className="font-bold text-white">
-            5%
-          </bdi>{' '}
-          پورسانت مستقیم استارز در امتیاز ایردراپ نهایی خود دریافت می‌کنند.
-        </p>
+        {/* Direct Telegram Contact + Copy Handle Actions */}
+        <div className="pt-1 space-y-2">
+          <button
+            type="button"
+            onClick={handleMessagePartner}
+            className="w-full py-3 px-5 rounded-2xl bg-gradient-to-r from-[#F59E0B] via-[#FBBF24] to-[#D97706] hover:brightness-110 active:scale-98 text-slate-950 font-black text-[13.5px] shadow-[0_8px_24px_rgba(245,158,11,0.45)] transition flex items-center justify-center gap-2"
+          >
+            <span>📩</span>
+            <span>
+              {isFa ? 'ارسال پیام مستقیم برای شروع همکاری' : 'Message Partner Desk Now'}
+            </span>
+          </button>
+
+          <div className="flex flex-col items-center gap-1">
+            <button
+              type="button"
+              data-testid="affiliate-contact-handle"
+              onClick={handleCopyPartnerUsername}
+              dir="ltr"
+              className="px-5 py-1.5 rounded-full bg-black/50 hover:bg-black/65 active:scale-95 border border-[#FFE599]/50 backdrop-blur-md text-[15px] font-black text-white tracking-wide shadow transition flex items-center gap-2"
+            >
+              <bdi dir="ltr">{partnerHandle}</bdi>
+              <span className="text-[11px] text-amber-300">{copied ? '✓' : '📋'}</span>
+            </button>
+            <span className="text-[10.5px] font-bold text-[#FFE599]/90 drop-shadow">
+              {copied
+                ? `✅ ${fT.copiedToast(partnerHandle)}`
+                : isFa
+                ? 'برای کپی آیدی رسمی مدیریت همکاری روی آن بزنید'
+                : 'Tap official partner handle to copy'}
+            </span>
+          </div>
+        </div>
       </div>
     </div>
   );

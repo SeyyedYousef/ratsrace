@@ -2,8 +2,7 @@ import { TelegramCommunity } from './communitiesEngine';
 
 export type AirdropPhase = 'mining' | 'snapshot' | 'claim';
 
-export const DEFAULT_ENV_OWNER = 'GodratTrader,918273645';
-export const MASTER_OWNER_SECURITY_PASSWORD = 'mta@88';
+export const DEFAULT_ENV_OWNER = '';
 
 export type SponsorQuestCategory =
   | 'telegram_channel'
@@ -96,7 +95,7 @@ export const SPONSOR_QUEST_CATEGORIES: SponsorQuestCategorySpec[] = [
     groupLabelFa: 'تلگرام',
     badgeType: 'telegram_boost',
     defaultVerification: 'auto_redirect',
-    placeholderHandle: 'https://t.me/JustRatsBot',
+    placeholderHandle: 'https://t.me/RatsRaceBot',
     defaultDescFa: (t) => `پوستر دعوت ربات (${t}) را در استوری تلگرام خود منتشر کنید.`,
   },
   {
@@ -294,6 +293,59 @@ export interface OwnerPromoCode {
   createdAtIso: string;
 }
 
+export interface EducationalVideoItem {
+  id: string;
+  episodeNumber: number;
+  titleFa: string;
+  descFa: string;
+  videoUrl: string;
+  durationLabel: string;
+  thumbnailUrl?: string;
+  categoryLabelFa?: string;
+  createdAtIso: string;
+}
+
+export function createEducationalVideoItem(params: {
+  titleFa: string;
+  descFa?: string;
+  videoUrl: string;
+  durationLabel?: string;
+  thumbnailUrl?: string;
+  categoryLabelFa?: string;
+  episodeNumber?: number;
+}): EducationalVideoItem | null {
+  const cleanTitle = (params.titleFa || '').trim();
+  const rawUrl = (params.videoUrl || '').trim();
+  if (!cleanTitle || !rawUrl) return null;
+
+  const normalizedUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+  try {
+    const parsed = new URL(normalizedUrl);
+    if (!parsed.hostname || !parsed.hostname.includes('.')) return null;
+  } catch {
+    return null;
+  }
+
+  const rawThumb = (params.thumbnailUrl || '').trim();
+  const normalizedThumb = rawThumb
+    ? /^https?:\/\//i.test(rawThumb)
+      ? rawThumb
+      : `https://${rawThumb}`
+    : undefined;
+
+  return {
+    id: `edu_vid_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    episodeNumber: Math.max(1, Math.floor(Number(params.episodeNumber) || 1)),
+    titleFa: cleanTitle,
+    descFa: (params.descFa || '').trim() || 'ویدیوی آموزشی رسمی منتشرشده توسط مدیریت RatsRace',
+    videoUrl: normalizedUrl,
+    durationLabel: (params.durationLabel || '').trim() || '۰۳:۰۰',
+    thumbnailUrl: normalizedThumb,
+    categoryLabelFa: (params.categoryLabelFa || '').trim() || 'آموزش رسمی',
+    createdAtIso: new Date().toISOString().slice(0, 10),
+  };
+}
+
 export interface BroadcastHistoryItem {
   id: string;
   message: string;
@@ -334,6 +386,9 @@ export interface BotOwnerConfig {
   snapshotApprovedByOwner?: boolean;
   approvedSnapshotAtIso?: string;
   approvedSnapshotAllocations?: Record<string, ApprovedUserAirdropAllocation>;
+  // Automated 8-Stage Bot PV Retention Notification System
+  retentionNotificationsEnabled?: boolean;
+  include3HourVaultReminder?: boolean;
 }
 
 export interface ApprovedUserAirdropAllocation {
@@ -370,17 +425,17 @@ export interface ProductionLaunchStep {
 
 export const DEFAULT_BOT_OWNER_CONFIG: BotOwnerConfig = {
   envOwnerHandle: DEFAULT_ENV_OWNER,
-  botUsername: '@JustRatsBot',
-  officialChannelHandle: '@JustRats_Channel',
-  supportAdminHandle: '@JustRats_Support',
-  affiliatePartnerHandle: '@JustRats_Partner',
-  tonTreasuryWallet: 'UQDAf9JustRatsVaultTonkeepervrUCR',
+  botUsername: '@RatsRaceBot',
+  officialChannelHandle: '@RatsRace_Channel',
+  supportAdminHandle: '@RatsRace_Support',
+  affiliatePartnerHandle: '@RatsRace_Partner',
+  tonTreasuryWallet: 'UQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqEBI',
   airdropPhase: 'mining',
   globalMiningMultiplier: 1,
   maintenanceMode: false,
   estimatedTokenListingPriceUsd: 0.015,
   dailyMorseWord: 'AUTO',
-  dailyYoutubeCode: 'RATALPHA',
+  dailyYoutubeCode: 'RATSRACE',
   dailyComboRoiPercent: 280,
   dailyStockComboOverrideIds: [],
   antiCheatAutoBanEnabled: true,
@@ -398,6 +453,8 @@ export const DEFAULT_BOT_OWNER_CONFIG: BotOwnerConfig = {
   snapshotApprovedByOwner: false,
   approvedSnapshotAtIso: '',
   approvedSnapshotAllocations: {},
+  retentionNotificationsEnabled: true,
+  include3HourVaultReminder: true,
 };
 
 /**
@@ -491,7 +548,7 @@ export function buildAdminAuthHeaders(
 ): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    'X-Requested-With': 'JustRatsAdmin',
+    'X-Requested-With': 'RatsRaceAdmin',
     ...extraHeaders,
   };
   if (inMemoryAdminSessionToken) {
@@ -502,22 +559,24 @@ export function buildAdminAuthHeaders(
 }
 
 /**
- * Verifies the owner's security password.
+ * Verifies a candidate owner password against an explicit expected password (never hardcoded in client bundle).
  */
 export function verifyOwnerSecurityPassword(
   inputPassword: string,
-  expectedPassword = MASTER_OWNER_SECURITY_PASSWORD
+  expectedPassword: string
 ): boolean {
+  if (!expectedPassword) return false;
   return String(inputPassword || '').trim() === expectedPassword;
 }
 
 /**
- * Two-factor verification when clicking the Owner Panel button:
- * 1) Verifies the security password
+ * Two-factor verification helper (used by server/tests with explicit expectedPassword):
+ * 1) Verifies the security password against explicit expectedPassword
  * 2) Re-verifies the owner's numeric Telegram ID (`telegramId`) against `env.OWNER`
  */
 export function verifyOwnerFullGate(params: {
   password: string;
+  expectedPassword: string;
   telegramId: number | string;
   username?: string;
   envOwnerRaw?: string;
@@ -532,7 +591,7 @@ export function verifyOwnerFullGate(params: {
     };
   }
 
-  if (!verifyOwnerSecurityPassword(params.password)) {
+  if (!verifyOwnerSecurityPassword(params.password, params.expectedPassword)) {
     return {
       ok: false,
       verifiedNumericId: '',

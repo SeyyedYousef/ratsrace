@@ -15,6 +15,7 @@ import {
   computeProgressiveBarState,
   calculateUserActivityMultiplier,
   calculateDynamicScaledReward,
+  evaluateCharacterLevelProgression,
   simulate365DayProgressionTimeline,
   calculateInactivityAssetBurn,
   evaluateCardMaintenanceStatus,
@@ -381,25 +382,49 @@ test('getScaledLuckyBoxById scales Lucky Box coin packs and PPH boosters dynamic
   assert.ok(lvl7PphItem.amount > lvl1PphItem.amount * 50);
 });
 
-test('365-Day Macroeconomic Progression Timeline prevents 1-month completion and paces Level 10 around ~1 full year', () => {
-  assert.equal(LEVEL_SPECS[9].minLifetimeCheese, 35_000_000_000_000);
+test('365-Day Macroeconomic Progression Timeline prevents fast leveling and paces Level 10 at >= 365 days', () => {
+  assert.equal(LEVEL_SPECS[9].minLifetimeCheese, 50_000_000_000_000);
   const sim = simulate365DayProgressionTimeline(LEVEL_SPECS);
 
-  // In 1 month (Day 30), average active user reaches Level 4 or 5 — nowhere near completing Level 10!
+  // In 1 month (Day 30), average active user reaches Level 3 or 4 — nowhere near completing Level 10!
   assert.ok(
-    sim.day30Level >= 4 && sim.day30Level <= 5,
-    `Expected Day 30 level to be 4-5, got ${sim.day30Level}`
+    sim.day30Level >= 2 && sim.day30Level <= 4,
+    `Expected Day 30 level to be 2-4, got ${sim.day30Level}`
   );
-  // In 6 months (Day 180), average active user is around Level 7 or 8
+  // In 6 months (Day 180), average active user is around Level 6 to 8
   assert.ok(
-    sim.day180Level >= 7 && sim.day180Level <= 8,
-    `Expected Day 180 level to be 7-8, got ${sim.day180Level}`
+    sim.day180Level >= 6 && sim.day180Level <= 8,
+    `Expected Day 180 level to be 6-8, got ${sim.day180Level}`
   );
-  // Reaching Level 10 (35 Trillion coins) takes ~330 to 365 days (~1 full year of daily play)
+  // Reaching Level 10 (50 Trillion coins + 5B PPH + 680 card levels) requires a full year (>= 360 days)
   assert.ok(
-    sim.estimatedDaysToLevel10 >= 320 && sim.estimatedDaysToLevel10 <= 375,
-    `Expected Level 10 completion around 365 days, got Day ${sim.estimatedDaysToLevel10}`
+    sim.estimatedDaysToLevel10 >= 365 && sim.estimatedDaysToLevel10 <= 450,
+    `Expected Level 10 completion around 365+ days, got Day ${sim.estimatedDaysToLevel10}`
   );
+
+  // Triple-Gate security: even if a Day-1 user gets 50M coins, they CANNOT skip to Level 2/3 without PPH & Academy Card Levels!
+  const blockedJump = evaluateCharacterLevelProgression({
+    currentLevel: 1,
+    currentEnergyMax: 1000,
+    lifetimeMinedCheese: 50_000_000,
+    profitPerHour: 200,
+    cardLevels: { m01_energy: 1 },
+    levelSpecs: LEVEL_SPECS,
+  });
+  assert.equal(blockedJump.newLevel, 1);
+  assert.equal(blockedJump.leveledUp, false);
+
+  // When all 3 gates for Level 2 are genuinely satisfied (1.5M+ coins, 6,500+ PPH, 12+ card levels), Level 2 unlocks!
+  const validLevel2 = evaluateCharacterLevelProgression({
+    currentLevel: 1,
+    currentEnergyMax: 1000,
+    lifetimeMinedCheese: 1_600_000,
+    profitPerHour: 7_000,
+    cardLevels: { m01_energy: 6, m02_profit_per_tap: 6 },
+    levelSpecs: LEVEL_SPECS,
+  });
+  assert.equal(validLevel2.newLevel, 2);
+  assert.equal(validLevel2.leveledUp, true);
 });
 
 test('calculateInactivityAssetBurn enforces 7-day grace period and burns 5% per day after 7 days unless protected by shield', () => {
@@ -510,6 +535,68 @@ test('10-Point Octalysis Gamification Engines work deterministically across all 
   assert.equal(evalPos.isMatured, true);
   assert.equal(evalPos.accruedYieldCheese, 32_000);
   assert.equal(evalPos.totalMaturityPayoutCheese, 132_000);
+});
+
+test('computePersonalizedQuestRewardProfile scales rewards distinctly based on player abilities (#22)', async () => {
+  const { computePersonalizedQuestRewardProfile, calculateDynamicScaledReward } = await import(
+    './economyEngine'
+  );
+
+  const rookieActivity = {
+    streakDay: 1,
+    totalCardLevels: 2,
+    negotiationWins: 0,
+    referralsCount: 0,
+    completedQuestsCount: 0,
+    ownedCollectionCount: 1,
+    totalTapsLifetime: 50,
+    tapBonusPower: 1,
+  };
+
+  const veteranActivity = {
+    streakDay: 14,
+    totalCardLevels: 65,
+    negotiationWins: 18,
+    referralsCount: 8,
+    completedQuestsCount: 12,
+    ownedCollectionCount: 14,
+    totalTapsLifetime: 15_000,
+    tapBonusPower: 15,
+  };
+
+  const rookieProfile = computePersonalizedQuestRewardProfile({
+    characterLevel: 1,
+    profitPerHour: 120,
+    activitySnapshot: rookieActivity,
+  });
+  const veteranProfile = computePersonalizedQuestRewardProfile({
+    characterLevel: 5,
+    profitPerHour: 1_800_000,
+    activitySnapshot: veteranActivity,
+  });
+
+  assert.equal(rookieProfile.pillars.length, 6);
+  assert.equal(veteranProfile.pillars.length, 6);
+  assert.ok(veteranProfile.abilityScore > rookieProfile.abilityScore);
+  assert.ok(veteranProfile.totalEffectiveMultiplier > rookieProfile.totalEffectiveMultiplier * 1.4);
+
+  const rookieReward = calculateDynamicScaledReward({
+    multiplier: 1.5,
+    characterLevel: 1,
+    profitPerHour: 120,
+    activitySnapshot: rookieActivity,
+  });
+  const veteranReward = calculateDynamicScaledReward({
+    multiplier: 1.5,
+    characterLevel: 5,
+    profitPerHour: 1_800_000,
+    activitySnapshot: veteranActivity,
+  });
+
+  assert.ok(
+    veteranReward > rookieReward * 5,
+    `Expected veteran reward (${veteranReward}) to substantially exceed rookie reward (${rookieReward})`
+  );
 });
 
 

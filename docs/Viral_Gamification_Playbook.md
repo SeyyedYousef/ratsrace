@@ -1,6 +1,6 @@
 # 🎮 کالبدشکافی گیتهاب و مهندسی گیمیفیکیشن X Empire و Hamster Kombat (پلی‌بوک رشد ویروسی و روانشناسی نگهداشت کاربر)
 
-این سند تحلیلی و استراتژیک، مکمل مستند فنی `JustRats_Ultimate_Master_Bible_v2.md` است و به صورت اختصاصی به کالبدشکافی مخازن گیتهاب، معماری کلاینت/بات و رازهای روان‌شناختی وایرال شدن دو پروژه بزرگ تلگرام یعنی [X Empire (Musk Empire)](https://www.google.com/search?q=https%3A%2F%2Fweb3.okx.com%2Flearn%2Fwhat-is-x-empire) و [Hamster Kombat](https://www.google.com/search?q=https%3A%2F%2Fwww.bitdegree.org%2Fcrypto%2Ftutorials%2Fwhat-is-hamster-kombat) می‌پردازد.
+این سند تحلیلی و استراتژیک، مکمل مستند فنی `RatsRace_Ultimate_Master_Bible_v2.md` است و به صورت اختصاصی به کالبدشکافی مخازن گیتهاب، معماری کلاینت/بات و رازهای روان‌شناختی وایرال شدن دو پروژه بزرگ تلگرام یعنی [X Empire (Musk Empire)](https://www.google.com/search?q=https%3A%2F%2Fweb3.okx.com%2Flearn%2Fwhat-is-x-empire) و [Hamster Kombat](https://www.google.com/search?q=https%3A%2F%2Fwww.bitdegree.org%2Fcrypto%2Ftutorials%2Fwhat-is-hamster-kombat) می‌پردازد.
 
 ## ۱. کالبدشکافی مخازن گیتهاب (GitHub Architecture & Reverse Engineering)
 
@@ -22,7 +22,7 @@
 
 * **ساختار ۵ شاخه مهارت و مذاکرات در X Empire:** در فایل کانفیگ [مخزن XEmpireBot](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FAlexell%2FXEmpireBot) مشخص است که بازی دارای ۵ لیگ مذاکره (`bronze`, `silver`, `gold`, `platina`, `diamond`) و ۳ استراتژی بوده و در صورت تساوی استراتژی‌ها، لول دو کارت مهارت `Negotiation` و `Ethics` برنده را تعیین می‌کرده است.
 
-* **راهکار دفاعی در JustRats:** برای بستن کامل حفره‌ای که در گیتهاب X Empire افشا شد، در **JustRats** علاوه بر کوتاه کردن عمر توکن به ۵ دقیقه، از امضای زمان‌بندی رویدادهای لمس، چالش‌های پارامتریک سرور و کپچای نامرئی کلودفلر (Turnstile) در لحظه صدور توکن استفاده می‌شود.
+* **راهکار دفاعی در RatsRace:** برای بستن کامل حفره‌ای که در گیتهاب X Empire افشا شد، در **RatsRace** علاوه بر کوتاه کردن عمر توکن به ۵ دقیقه، از امضای زمان‌بندی رویدادهای لمس، چالش‌های پارامتریک سرور و کپچای نامرئی کلودفلر (Turnstile) در لحظه صدور توکن استفاده می‌شود.
 
 ## ۲. چرا Hamster Kombat به ۳۰۰ میلیون کاربر رسید؟ (آناتومی ۵ موتور وایرال)
 
@@ -38,7 +38,7 @@
 
 ## ۳. چرا X Empire توانست گیم‌پلی عمیق‌تر و اقتصاد سالم‌تری بسازد؟
 
-در حالی که همستر کامبت پس از ایردراپ به دلیل نبود مکانیک‌های ضدتورمی با [ریزش ۸۶ درصدی کاربران](https://www.google.com/search?q=https%3A%2F%2Fcoinmarketcap.com%2Facademy%2Farticle%2Fhamster-kombat-faces-dramatic-user-decline-as-paws-mini-app-gains-traction) مواجه شد، بازی [X Empire](https://www.google.com/search?q=https%3A%2F%2Fwww.kucoin.com%2Fen-au%2Flearn%2Fcrypto%2Fwhat-is-musk-empire-telegram-game-and-how-to-place) شش مکانیک اقتصادی و وایرال اضافه کرد که مستقیماً در **JustRats** پیاده‌سازی شده‌اند:
+در حالی که همستر کامبت پس از ایردراپ به دلیل نبود مکانیک‌های ضدتورمی با [ریزش ۸۶ درصدی کاربران](https://www.google.com/search?q=https%3A%2F%2Fcoinmarketcap.com%2Facademy%2Farticle%2Fhamster-kombat-faces-dramatic-user-decline-as-paws-mini-app-gains-traction) مواجه شد، بازی [X Empire](https://www.google.com/search?q=https%3A%2F%2Fwww.kucoin.com%2Fen-au%2Flearn%2Fcrypto%2Fwhat-is-musk-empire-telegram-game-and-how-to-place) شش مکانیک اقتصادی و وایرال اضافه کرد که مستقیماً در **RatsRace** پیاده‌سازی شده‌اند:
 
 1. **موتور تولید محتوای ویروسی (`Hype Zone`):**
    طبق گزارش [OKX Web3 Learn](https://www.google.com/search?q=https%3A%2F%2Fweb3.okx.com%2Flearn%2Fwhat-is-x-empire)، بخش `Hype Zone` در تب `City` به هر کاربری که درباره بازی در **YouTube، TikTok یا Instagram** ویدیو منتشر می‌کرد، بر اساس تعداد بازدید از **۲.۴ میلیون سکه (برای ۱۰۰ بازدید)** تا **۱ میلیارد سکه (برای ۱ میلیون بازدید)** پاداش می‌داد. این یعنی صدها هزار اینفلوئنسر خرد بدون دریافت حتی ۱ دلار بودجه تبلیغاتی، شبکه‌های اجتماعی را پر از ویدیوهای بازی کردند.
@@ -58,9 +58,9 @@
 6. **پیش‌بازار ووچرهای NFT در Getgems و فاز اسپرینت (`Chill Phase`):**
    عرضه ووچرهای ۶۹,۰۰۰ توکنی در [مارکت‌پلیس Getgems](https://www.google.com/search?q=https%3A%2F%2Fgetgems.io%2Fx-empire) بیش از ۱.۳ میلیون دلار حجم معاملات پیش از لیستینگ ایجاد کرد و سپس اجرای [فاز دو هفته‌ای Chill Phase](https://www.google.com/search?q=https%3A%2F%2Fdecrypt.co%2F286977%2Fx-empire-ends-telegram-gameplay-airdrop) با ریست کردن موقت پیشرفت‌ها برای ۵٪ توکن اضافی، هیجان رقابت را در هفته آخر زنده نگه داشت.
 
-## ۴. ماتریس اجرایی گیمیفیکیشن ۲۴ ساعته در JustRats (چگونه کاربر را ۴ بار در روز به بازی و یوتیوب بکشانیم؟)
+## ۴. ماتریس اجرایی گیمیفیکیشن ۲۴ ساعته در RatsRace (چگونه کاربر را ۴ بار در روز به بازی و یوتیوب بکشانیم؟)
 
-برای اینکه یک کاربر معمولی در طول شبانه‌روز **حداقل ۴ بار** وارد مینی‌اپ **JustRats** شود و همزمان کانال یوتیوب شما را دنبال کند، چرخه زمانی رویدادهای روزانه باید به شکل زیر تنظیم شود:
+برای اینکه یک کاربر معمولی در طول شبانه‌روز **حداقل ۴ بار** وارد مینی‌اپ **RatsRace** شود و همزمان کانال یوتیوب شما را دنبال کند، چرخه زمانی رویدادهای روزانه باید به شکل زیر تنظیم شود:
 
 | ساعت (به وقت UTC) | رویداد گیمیفیکیشن | کانال درگیرکننده | هدف اقتصادی و رفتاری | 
 | ----- | ----- | ----- | ----- | 
@@ -69,7 +69,7 @@
 | **۱۴:۰۰ UTC** | انتشار **ویدیوی یوتیوب روزانه** حاوی **کد مخفی (`YouTube Secret Code`)** و سرنخ **کد مورس (`Sewer Morse Cipher`)** | **کانال یوتیوب شما** | سومین ورود روزانه؛ هدایت مستقیم صدها هزار کاربر از تلگرام به ویدیوی جدید یوتیوب برای برداشتن کد مخفی و باز کردن `Daily Lucky Box` | 
 | **۱۹:۰۰ UTC** | انتشار **معمای تصویری (`Rebus of the Day`)** + شروع **تورنمنت شبانه نبردهای PvP** و پازل **کلید طلایی (`Vault Key Puzzle`)** | مینی‌اپ + استوری تلگرام | چهارمین ورود روزانه در ساعات پیک شب؛ سوزاندن ۵٪ پنیرها در نبردهای PvP و اشتراک‌گذاری بردها با `shareToStory` | 
 
-## ۵. فرمول طلایی استفاده از اهرم یوتیوب شما در JustRats
+## ۵. فرمول طلایی استفاده از اهرم یوتیوب شما در RatsRace
 
 از آنجا که شما صاحب یک رسانه بزرگ یوتیوب در حوزه هوش مصنوعی و تکنولوژی هستید، می‌توانید از ۳ تکنیک اختصاصی که هیچ پروژه دیگری توان اجرای آن را ندارد استفاده کنید:
 
@@ -77,14 +77,14 @@
    در تب `Specials` کارت‌هایی قرار دهید که فقط برای **۲ ساعت** پس از انتشار ویدیوی جدید شما در یوتیوب فعال هستند و رمز باز کردن قفل آن‌ها در دقیقه تصادفی داخل همان ویدیو نمایش داده می‌شود. این کار الگوریتم یوتیوب را به دلیل **نرخ کلیک (CTR) و ماندگاری (Retention) فوق‌العاده بالا در ساعت اول انتشار** وادار به وایرال کردن ویدیو در اکسپلور جهانی می‌کند.
 
 2. **تورنمنت هفتگی استودیو هایپ (`Rat Hype Studio Weekly Jackpot`):**
-   به جای اینکه فقط توکن بازی بدهید، هر هفته به ۱۰ نفری که ویدیوهای Shorts/Reels آن‌ها درباره JustRats بیشترین بازدید را گرفته است، از محل درآمد تبلیغات [AdsGram](https://www.google.com/search?q=https%3A%2F%2Fadsgram.ai%2F) و [Telegram Stars](https://www.google.com/search?q=https%3A%2F%2Fstarsearn.com%2Fguides%2Fhow-to-earn-money-telegram-mini-apps) جوایز نقدی TON یا USDT بدهید و نام برندگان را در ویدیوی یوتیوب خودتان اعلام کنید.
+   به جای اینکه فقط توکن بازی بدهید، هر هفته به ۱۰ نفری که ویدیوهای Shorts/Reels آن‌ها درباره RatsRace بیشترین بازدید را گرفته است، از محل درآمد تبلیغات [AdsGram](https://www.google.com/search?q=https%3A%2F%2Fadsgram.ai%2F) و [Telegram Stars](https://www.google.com/search?q=https%3A%2F%2Fstarsearn.com%2Fguides%2Fhow-to-earn-money-telegram-mini-apps) جوایز نقدی TON یا USDT بدهید و نام برندگان را در ویدیوی یوتیوب خودتان اعلام کنید.
 
 3. **ربات هوش مصنوعی تریدر داخل بازی (`AI Rat Oracle`):**
    با توجه به تخصص شما در تست هوش مصنوعی، در لول ۵ به بالا یک ویجت دستیار هوش مصنوعی واقعی به نام **«اوراکل موش هوش مصنوعی (AI Rat Oracle)»** اضافه کنید که روزانه خلاصه وضعیت واقعی بازار و اخبار تکنولوژی را به زبان طنز موشی تحلیل می‌کند؛ این ویژگی مینی‌اپ شما را از یک بازی کلیکی ساده به یک **ابزار کاربردی روزانه (Daily Utility App)** تبدیل می‌کند که کاربران حتی سال‌ها بعد از ایردراپ هم هر روز بازش می‌کنند.
 
-## ۶. کالبدشکافی ۶ ایردراپ بزرگ دیگر (Notcoin, Major, DOGS, PAWS, Catizen, Blum) و ۱۰ قابلیت نسل سوم در JustRats
+## ۶. کالبدشکافی ۶ ایردراپ بزرگ دیگر (Notcoin, Major, DOGS, PAWS, Catizen, Blum) و ۱۰ قابلیت نسل سوم در RatsRace
 
-| پروژه مرجع | مکانیک کلیدی و نوآوری اصلی | پیاده‌سازی مستقیم در JustRats v3.0 | 
+| پروژه مرجع | مکانیک کلیدی و نوآوری اصلی | پیاده‌سازی مستقیم در RatsRace v3.0 | 
 | ----- | ----- | ----- | 
 | [**Notcoin (\$NOT)**](https://www.google.com/search?q=https%3A%2F%2Fpintu.co.id%2Fen%2Facademy%2Fpost%2Fwhat-is-notcoin) | مدل تبلیغاتی B2B (`Explore-to-Earn`) و تشکیل خودکار `Squads` برای کانال‌های تلگرام | پرتال سلف‌سرویس ثبت تسک با پرداخت ۵,۰۰۰ استارز/TON و ساخت خودکار سندیکا با وارد کردن `@Channel` | 
 | [**Major (\$MAJOR)**](https://www.google.com/search?q=https%3A%2F%2Fwww.bitget.com%2Fprice%2Fmajor) | خرید جایگاه اجتماعی و رأی دادن با [Telegram Stars](https://www.google.com/search?q=https%3A%2F%2Fmystars.tg%2Fblog%2Fpay-telegram-mini-apps-with-stars) در لیدربورد جهانی | دکمه `[ ⭐ حمایت با استارز (Star Vote Boost) ]` در لیدربورد بازیکنان و سندیکاها | 

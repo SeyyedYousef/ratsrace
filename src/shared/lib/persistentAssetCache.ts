@@ -5,8 +5,8 @@ import {
 } from '../config/traderAvatarsCatalog';
 import { STORE_CARD_PRODUCTS } from '../../widgets/StoreCardsCatalog3D';
 
-const ASSET_CACHE_NAME = 'justrats-permanent-assets-v66';
-const ASSET_CACHE_FLAG_KEY = 'justrats_assets_cached_v66';
+const ASSET_CACHE_NAME = 'ratsrace-permanent-assets-v75';
+const ASSET_CACHE_FLAG_KEY = 'ratsrace_assets_cached_v75';
 
 /**
  * Global in-RAM decoded image cache (`Map<string, HTMLImageElement>`).
@@ -17,19 +17,19 @@ const ASSET_CACHE_FLAG_KEY = 'justrats_assets_cached_v66';
 export const PINNED_RAM_IMAGE_CACHE = new Map<string, HTMLImageElement>();
 
 if (typeof window !== 'undefined') {
-  (window as unknown as { __JUSTRATS_RAM_IMAGES__?: Map<string, HTMLImageElement> }).__JUSTRATS_RAM_IMAGES__ =
+  (window as unknown as { __RATSRACE_RAM_IMAGES__?: Map<string, HTMLImageElement> }).__RATSRACE_RAM_IMAGES__ =
     PINNED_RAM_IMAGE_CACHE;
 }
 
 /**
  * Normalizes any asset URL so every component in the app requests the exact same
- * canonical URL string (`?v=42` for mice, `?v=55` for backgrounds).
+ * canonical URL string (`?v=75` for mice, `?v=55` for backgrounds).
  */
 export function normalizeCanonicalAssetUrl(rawUrl: string): string {
   if (!rawUrl || rawUrl.startsWith('data:')) return rawUrl;
   const basePath = rawUrl.split('?')[0];
   if (basePath.startsWith('/assets/mice/')) {
-    return `${basePath}?v=42`;
+    return `${basePath}?v=75`;
   }
   if (basePath.startsWith('/assets/backgrounds/')) {
     return `${basePath}?v=55`;
@@ -38,7 +38,8 @@ export function normalizeCanonicalAssetUrl(rawUrl: string): string {
 }
 
 /**
- * Synchronously pins an `HTMLImageElement` in RAM and triggers async bitmap decoding.
+ * Synchronously pins an `HTMLImageElement` in RAM and awaits real network download + bitmap decode.
+ * Never resolves prematurely while bytes are still in flight (10s ceiling only for offline/dead sockets).
  */
 export function preloadImageIntoRam(
   rawUrl: string,
@@ -55,7 +56,7 @@ export function preloadImageIntoRam(
   }
 
   return new Promise((resolve) => {
-    const img = existing || new Image();
+    const img = existing && !existing.complete ? existing : new Image();
     img.decoding = 'async';
     try {
       (img as HTMLImageElement & { fetchPriority?: string }).fetchPriority = priority;
@@ -64,26 +65,34 @@ export function preloadImageIntoRam(
     }
 
     let settled = false;
-    const finish = () => {
+    let safetyTimer = 0;
+    const finish = (res: HTMLImageElement | null) => {
       if (settled) return;
       settled = true;
-      resolve(img);
+      if (safetyTimer) window.clearTimeout(safetyTimer);
+      resolve(res);
     };
 
     img.onload = () => {
       if (typeof img.decode === 'function') {
-        img.decode().then(finish).catch(finish);
+        img.decode().then(() => finish(img)).catch(() => finish(img));
       } else {
-        finish();
+        finish(img);
       }
     };
-    img.onerror = finish;
+    img.onerror = () => {
+      PINNED_RAM_IMAGE_CACHE.delete(url);
+      finish(null);
+    };
 
-    if (!existing) {
+    if (!PINNED_RAM_IMAGE_CACHE.has(url)) {
       PINNED_RAM_IMAGE_CACHE.set(url, img);
       img.src = url;
+    } else if (!img.src) {
+      img.src = url;
     }
-    window.setTimeout(finish, 1800);
+
+    safetyTimer = window.setTimeout(() => finish(img.complete && img.naturalWidth > 0 ? img : null), 10_000);
   });
 }
 
@@ -173,7 +182,11 @@ export async function initPermanentAssetCache(): Promise<void> {
       cache = await caches.open(ASSET_CACHE_NAME);
       const existingKeys = await caches.keys();
       for (const key of existingKeys) {
-        if (key.startsWith('justrats-permanent-assets-') && key !== ASSET_CACHE_NAME) {
+        if (
+          (key.startsWith('ratsrace-permanent-assets-') ||
+            key.startsWith('justrats-permanent-assets-')) &&
+          key !== ASSET_CACHE_NAME
+        ) {
           await caches.delete(key);
         }
       }
@@ -181,7 +194,7 @@ export async function initPermanentAssetCache(): Promise<void> {
 
     // 5. High-priority critical assets (City Hub, default Basic tier, Store covers)
     const criticalUrls = [
-      '/assets/mice/mouse_lvl1.png?v=42',
+      '/assets/mice/mouse_lvl1.png?v=75',
       '/assets/backgrounds/bg_lvl1_bedroom.jpg?v=55',
       '/assets/city/city_bg_clean.png',
       '/assets/city/icon_investments_bull.jpg',
@@ -217,18 +230,16 @@ export async function initPermanentAssetCache(): Promise<void> {
       )
     );
 
-    // 6. Warm critical assets first, then background-stream the remaining catalog in small
-    // non-blocking batches of 6 so active user clicks always have free browser connections.
-    const criticalCount = criticalUrls.length;
-    const ramBatchSize = 6;
+    // 6. Background-stream catalog in small non-congesting batches of 3 with 85ms idle breathers
+    // (runs AFTER Splash completes so first-time user launch has 100% dedicated bandwidth!)
+    const ramBatchSize = 3;
     const needsDiskCache = cache && localStorage.getItem(ASSET_CACHE_FLAG_KEY) !== 'true';
 
     for (let i = 0; i < allAssetUrls.length; i += ramBatchSize) {
       const batch = allAssetUrls.slice(i, i + ramBatchSize);
-      const isCritical = i < criticalCount;
       await Promise.allSettled(
         batch.map(async (url) => {
-          await preloadImageIntoRam(url, isCritical ? 'high' : 'low');
+          await preloadImageIntoRam(url, 'low');
           if (needsDiskCache && cache) {
             try {
               const existing = await cache.match(url, { ignoreVary: true });
@@ -244,9 +255,7 @@ export async function initPermanentAssetCache(): Promise<void> {
           }
         })
       );
-      if (!isCritical) {
-        await new Promise((r) => window.setTimeout(r, 25));
-      }
+      await new Promise((r) => window.setTimeout(r, 85));
     }
 
     if (needsDiskCache) {

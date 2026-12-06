@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { useTonAddress, useTonConnectUI } from '@tonconnect/ui-react';
 import { useGameStore } from '../entities/user/model/useGameStore';
+import { DEFAULT_BOT_OWNER_CONFIG } from '../shared/lib/botOwnerEngine';
+import { validateTonWalletAddress } from '../shared/lib/tonAndTelegramClientUtils';
 import {
-  calculateJoinDayMultiplier,
-  calculateStarsWhaleTier,
   calculateVaultInsuranceCost,
   getStreakWheelMultiplier,
   SYNERGY_SKIN_SETS,
@@ -65,21 +66,14 @@ export const AirdropWalletPage: React.FC = () => {
     profitPerHour,
     characterLevel,
     referralsCount,
-    joinDayOfYear,
     starsSpentTotal,
     streakDay,
     onchainCheckinsCount,
     performOnchainCheckin,
-    cexPreclaimExchange,
-    cexPreclaimUid,
-    saveCexPreclaim,
     joinedCommunityId,
     luckyBoxesOpenedTotal,
     freeDailyBoxesOpenedTotal,
     paidStarsBoxesOpenedTotal,
-    referredFriendsStarsSpentTotal,
-    negotiationWins,
-    customStoreSkins,
     equippedSkin,
     equippedBackground,
     equippedFrame,
@@ -112,16 +106,17 @@ export const AirdropWalletPage: React.FC = () => {
   const gT = getGamificationI18n(lang);
   const isRtl = isRtlLanguage(lang);
 
+  const [tonConnectUI] = useTonConnectUI();
+  const tonConnectedAddress = useTonAddress();
+
   const [showInstructionsModal, setShowInstructionsModal] = useState(false);
   const [showWalletModal, setShowWalletModal] = useState(false);
-  const [showAdvancedDocs, setShowAdvancedDocs] = useState(false);
   const [customWalletInput, setCustomWalletInput] = useState('');
   const [walletBindError, setWalletBindError] = useState<string | null>(null);
   const [walletBindLoading, setWalletBindLoading] = useState(false);
-  const [exchangeInput, setExchangeInput] = useState(cexPreclaimExchange || 'Bybit');
-  const [uidInput, setUidInput] = useState(cexPreclaimUid || '');
+  const [checkinLoading, setCheckinLoading] = useState(false);
 
-  const effectiveWallet = walletAddress || null;
+  const effectiveWallet = walletAddress || tonConnectedAddress || null;
   const shortWallet = formatShortWalletAddress(effectiveWallet);
 
   // 6 Core Eligibility Conditions
@@ -143,15 +138,69 @@ export const AirdropWalletPage: React.FC = () => {
     step6FriendsOrTeddy,
   ].filter(Boolean).length;
 
-  const joinMultiplier = calculateJoinDayMultiplier(joinDayOfYear);
-  const whaleTier = calculateStarsWhaleTier(starsSpentTotal);
-  const friendStarsBonus = Math.round((referredFriendsStarsSpentTotal || 0) * 0.05);
-
   const airdropPhase = botOwnerConfig?.airdropPhase || 'mining';
   const isWalletLockedBySnapshot = airdropPhase !== 'mining';
   const snapshotApprovedByOwner = Boolean(botOwnerConfig?.snapshotApprovedByOwner);
   const approvedAllocation =
     botOwnerConfig?.approvedSnapshotAllocations?.[String(telegramId)] || null;
+
+  // Auto-bind wallet when user connects via TON Connect 2.0 (Tonkeeper / Telegram Wallet)
+  useEffect(() => {
+    if (!tonConnectedAddress || isWalletLockedBySnapshot) return;
+    if (tonConnectedAddress === walletAddress) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const resp = await fetch('/api/wallet/bind', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            telegramId,
+            walletAddress: tonConnectedAddress,
+          }),
+        });
+        const data = (await resp.json().catch(() => null)) as {
+          ok?: boolean;
+          walletAddress?: string;
+          errorFa?: string;
+        } | null;
+        if (cancelled) return;
+        if (!resp.ok || data?.ok === false) {
+          setWalletBindError(
+            data?.errorFa ||
+              'این آدرس کیف‌پول قبلاً روی اکانت دیگری ثبت شده است.'
+          );
+          void tonConnectUI.disconnect().catch(() => {});
+          return;
+        }
+        connectWallet(data?.walletAddress || tonConnectedAddress);
+        setShowWalletModal(false);
+        addToast(
+          lang === 'fa' ? '💎 کیف‌پول TON متصل شد' : '💎 TON Wallet Connected',
+          formatShortWalletAddress(data?.walletAddress || tonConnectedAddress),
+          'success'
+        );
+      } catch {
+        if (!cancelled) {
+          if ((import.meta as unknown as { env?: { PROD?: boolean } }).env?.PROD) {
+            setWalletBindError(
+              lang === 'fa'
+                ? 'خطا در اتصال به سرور برای تایید یکتایی کیف‌پول. دوباره تلاش کنید.'
+                : 'Network error verifying wallet uniqueness. Please retry.'
+            );
+          } else {
+            connectWallet(tonConnectedAddress);
+            setShowWalletModal(false);
+          }
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [tonConnectedAddress, walletAddress, isWalletLockedBySnapshot, telegramId, connectWallet, tonConnectUI, addToast, lang]);
 
   const handleBindRealTonWallet = async () => {
     setWalletBindError(null);
@@ -160,9 +209,10 @@ export const AirdropWalletPage: React.FC = () => {
       return;
     }
     const cleanAddr = customWalletInput.trim();
-    if (!/^(UQ|EQ)[A-Za-z0-9_-]{44,64}$/.test(cleanAddr)) {
+    const addrCheck = validateTonWalletAddress(cleanAddr);
+    if (!addrCheck.valid) {
       setWalletBindError(
-        'لطفاً آدرس واقعی کیف‌پول شبکه TON خود را وارد کنید (باید با UQ یا EQ شروع شود و ۴۸ کاراکتر باشد).'
+        'لطفاً آدرس معتبر شبکه TON خود را وارد کنید (۴۸ کاراکتر با پیشوند UQ یا EQ و چک‌سام صحیح).'
       );
       return;
     }
@@ -174,11 +224,12 @@ export const AirdropWalletPage: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           telegramId,
-          walletAddress: cleanAddr,
+          walletAddress: addrCheck.normalizedFriendly,
         }),
       });
       const data = (await resp.json().catch(() => null)) as {
         ok?: boolean;
+        walletAddress?: string;
         errorFa?: string;
       } | null;
 
@@ -190,13 +241,21 @@ export const AirdropWalletPage: React.FC = () => {
         return;
       }
 
-      connectWallet(cleanAddr);
+      connectWallet(data?.walletAddress || addrCheck.normalizedFriendly);
       setCustomWalletInput('');
       setShowWalletModal(false);
     } catch {
-      connectWallet(cleanAddr);
-      setCustomWalletInput('');
-      setShowWalletModal(false);
+      if ((import.meta as unknown as { env?: { PROD?: boolean } }).env?.PROD) {
+        setWalletBindError(
+          lang === 'fa'
+            ? 'ارتباط با سرور برقرار نشد. لطفاً اینترنت خود را بررسی کنید.'
+            : 'Could not reach server to verify wallet. Check your connection.'
+        );
+      } else {
+        connectWallet(addrCheck.normalizedFriendly);
+        setCustomWalletInput('');
+        setShowWalletModal(false);
+      }
     } finally {
       setWalletBindLoading(false);
     }
@@ -207,6 +266,9 @@ export const AirdropWalletPage: React.FC = () => {
     if (isWalletLockedBySnapshot) {
       setWalletBindError('قطع اتصال کیف‌پول در فاز اسنپ‌شات قفل شده است.');
       return;
+    }
+    if (tonConnectedAddress) {
+      await tonConnectUI.disconnect().catch(() => {});
     }
     try {
       await fetch('/api/wallet/bind', {
@@ -222,6 +284,122 @@ export const AirdropWalletPage: React.FC = () => {
     }
     connectWallet(null);
     setShowWalletModal(false);
+  };
+
+  const handlePerformVerifiedTonCheckin = async () => {
+    if (checkinLoading) return;
+    if (!effectiveWallet) {
+      setShowWalletModal(true);
+      addToast(
+        lang === 'fa' ? 'ابتدا کیف‌پول TON را متصل کنید' : 'Connect TON Wallet First',
+        lang === 'fa'
+          ? 'برای ثبت چک‌این آن‌چین ابتدا کیف‌پول خود را در مرحله ۱ متصل نمایید.'
+          : 'Connect your TON wallet in Step 1 before verifying on-chain check-in.',
+        'warning'
+      );
+      return;
+    }
+
+    setCheckinLoading(true);
+    try {
+      let signedBoc = '';
+      const destination =
+        botOwnerConfig?.tonTreasuryWallet || DEFAULT_BOT_OWNER_CONFIG.tonTreasuryWallet;
+
+      // If connected via TON Connect 2.0, prompt real 0.02 TON check-in transaction signature
+      if (tonConnectedAddress) {
+        try {
+          const txRes = await tonConnectUI.sendTransaction({
+            validUntil: Math.floor(Date.now() / 1000) + 300,
+            messages: [
+              {
+                address: destination,
+                amount: '20000000', // 0.02 TON
+              },
+            ],
+          });
+          signedBoc = txRes?.boc || '';
+        } catch {
+          addToast(
+            lang === 'fa' ? 'تراکنش لغو شد' : 'Transaction Cancelled',
+            lang === 'fa'
+              ? 'امضای تراکنش چک‌این در کیف‌پول لغو گردید.'
+              : 'On-chain check-in signature was cancelled in wallet.',
+            'warning'
+          );
+          return;
+        }
+      }
+
+      const resp = await fetch('/api/ton/verify-checkin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          telegramId,
+          walletAddress: effectiveWallet,
+          boc: signedBoc,
+          amountNanoton: 20_000_000,
+        }),
+      });
+
+      const data = (await resp.json().catch(() => null)) as {
+        ok?: boolean;
+        verified?: boolean;
+        alreadyUsed?: boolean;
+        errorFa?: string;
+      } | null;
+
+      if (!resp.ok || !data?.ok || !data?.verified) {
+        if (!tonConnectedAddress) {
+          void tonConnectUI.openModal().catch(() => {});
+        }
+        addToast(
+          lang === 'fa' ? 'نیاز به تایید آن‌چین TON' : 'On-Chain Verification Required',
+          data?.errorFa ||
+            (lang === 'fa'
+              ? 'لطفاً با TON Connect متصل شوید و تراکنش چک‌این شبکه TON را تایید کنید.'
+              : 'Connect with TON Connect to sign your on-chain check-in transaction.'),
+          'warning'
+        );
+        return;
+      }
+
+      if (data.alreadyUsed) {
+        addToast(
+          lang === 'fa' ? 'تراکنش قبلاً ثبت شده است' : 'Transaction Already Recorded',
+          lang === 'fa'
+            ? 'این تراکنش قبلاً در سیستم ضدتقلب ثبت شده است.'
+            : 'This transaction hash was already counted.',
+          'warning'
+        );
+        return;
+      }
+
+      const earned = performOnchainCheckin();
+      if (earned > 0) {
+        addToast(
+          st.airdrop_step_2_done,
+          `TON On-Chain Verified: ${onchainCheckinsCount + 1} (+${earned.toLocaleString('en-US')} 🪙)`,
+          'success'
+        );
+      } else {
+        addToast(
+          lang === 'fa' ? 'چک‌این امروز ثبت شده است' : 'Already Checked In Today',
+          'TON On-Chain Verified ✅',
+          'warning'
+        );
+      }
+    } catch {
+      addToast(
+        lang === 'fa' ? 'خطا در بررسی شبکه TON' : 'TON Verification Error',
+        lang === 'fa'
+          ? 'ارتباط با سرور بررسی بلاکچین برقرار نشد. دوباره تلاش کنید.'
+          : 'Could not reach TON verification server. Please retry.',
+        'error'
+      );
+    } finally {
+      setCheckinLoading(false);
+    }
   };
 
   return (
@@ -408,15 +586,9 @@ export const AirdropWalletPage: React.FC = () => {
         <button
           type="button"
           data-testid="airdrop-step2-tx-btn"
-          onClick={() => {
-            performOnchainCheckin();
-            addToast(
-              st.airdrop_step_2_done,
-              `TON On-Chain Check-ins: ${onchainCheckinsCount + 1} (+150,000 🪙)`,
-              'success'
-            );
-          }}
-          className="w-full rounded-xl bg-[#1A243B] hover:bg-[#1E2A44] px-3 py-2.5 flex items-center justify-between gap-2.5 text-start transition"
+          disabled={checkinLoading}
+          onClick={() => void handlePerformVerifiedTonCheckin()}
+          className="w-full rounded-xl bg-[#1A243B] hover:bg-[#1E2A44] disabled:opacity-60 px-3 py-2.5 flex items-center justify-between gap-2.5 text-start transition"
         >
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <GreenCheckBadge done={step2OnchainTx} />
@@ -425,9 +597,11 @@ export const AirdropWalletPage: React.FC = () => {
             </span>
           </div>
           <span className="text-[11px] font-black text-sky-300 shrink-0">
-            {step2OnchainTx
-              ? `${onchainCheckinsCount} ${st.airdrop_step_2_done} ✓`
-              : `${st.airdrop_step_2_verify_btn} ←`}
+            {checkinLoading
+              ? '...'
+              : step2OnchainTx
+                ? `${onchainCheckinsCount} ${st.airdrop_step_2_done} ✓`
+                : `${st.airdrop_step_2_verify_btn} ←`}
           </span>
         </button>
 
@@ -525,141 +699,6 @@ export const AirdropWalletPage: React.FC = () => {
         </span>
       </button>
 
-      {/* 4. MINIMAL 4-TILE SCORE SUMMARY (User-friendly, zero clutter) */}
-      <div
-        data-testid="airdrop-lore-description"
-        className="mt-4 rounded-2xl bg-[#24314D] border border-white/[0.08] p-4 space-y-3"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="text-[13.5px] font-black text-[#FFE599]">
-            {st.airdrop_score_summary_title}
-          </h3>
-          <span className="text-[10.5px] font-bold text-[#9BA9C6]">
-            {st.airdrop_daily_reset_note}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-2 gap-2 text-xs">
-          {/* Box 1: Stars & Guaranteed Priority */}
-          <div className="rounded-xl bg-[#1A243B] p-3 space-y-1">
-            <div className="text-[11px] text-[#9BA9C6]">{st.airdrop_stars_spent_label}</div>
-            <div dir="ltr" className="text-[15px] font-black text-amber-300 font-mono-num text-start">
-              {starsSpentTotal.toLocaleString('en-US')} ⭐ ({whaleTier.multiplier.toFixed(2)}x)
-            </div>
-            <div className="text-[10px] text-emerald-400 font-bold">
-              {st.airdrop_stars_priority_note}
-            </div>
-          </div>
-
-          {/* Box 2: Days & Streak */}
-          <div className="rounded-xl bg-[#1A243B] p-3 space-y-1">
-            <div className="text-[11px] text-[#9BA9C6]">{st.airdrop_streak_label}</div>
-            <div className="text-[15px] font-black text-white">
-              {streakDay} {st.airdrop_streak_days_unit}
-            </div>
-            <div dir="ltr" className="text-[10px] text-sky-300 font-bold font-mono-num text-start">
-              {st.airdrop_loyalty_mult_label}: {joinMultiplier.toFixed(2)}x
-            </div>
-          </div>
-
-          {/* Box 3: Level, PPH & Custom Epic Avatars */}
-          <div className="rounded-xl bg-[#1A243B] p-3 space-y-1">
-            <div className="text-[11px] text-[#9BA9C6]">{st.airdrop_level_pph_label}</div>
-            <div dir="ltr" className="text-[15px] font-black text-white font-mono-num text-start">
-              Lv.{characterLevel} • +{profitPerHour.toLocaleString('en-US')}/h
-            </div>
-            <div className="text-[10px] text-purple-300 font-bold">
-              {(customStoreSkins || []).length > 0
-                ? `${customStoreSkins.length} Epic Skins`
-                : st.airdrop_collection_note}
-            </div>
-          </div>
-
-          {/* Box 4: PvP Bonus & 5% Referral Stars */}
-          <div className="rounded-xl bg-[#1A243B] p-3 space-y-1">
-            <div className="text-[11px] text-[#9BA9C6]">{st.airdrop_pvp_friends_label}</div>
-            <div className="text-[15px] font-black text-emerald-400 font-mono-num">
-              ⚔️ {negotiationWins || 0} {st.airdrop_pvp_wins_unit}
-            </div>
-            <div className="text-[10px] text-amber-300 font-bold font-mono-num">
-              {st.airdrop_friend_stars_bonus_label}: +{friendStarsBonus} ⭐
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* 5. OPTIONAL OFF-CHAIN EXCHANGE UID ACCORDION */}
-      <div className="mt-3">
-        <button
-          type="button"
-          data-testid="airdrop-toggle-details-btn"
-          onClick={() => setShowAdvancedDocs((prev) => !prev)}
-          className="w-full rounded-xl bg-[#24314D]/80 hover:bg-[#24314D] border border-white/[0.08] px-4 py-2.5 flex items-center justify-between text-xs font-bold text-[#DCE6F7] transition"
-        >
-          <span>{st.airdrop_cex_uid_accordion}</span>
-          <svg
-            viewBox="0 0 20 20"
-            className={`w-4 h-4 text-[#9BA9C6] transition-transform duration-200 ${
-              showAdvancedDocs ? 'rotate-180' : ''
-            }`}
-            fill="none"
-          >
-            <path
-              d="M5 7.5L10 12.5L15 7.5"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-        </button>
-
-        {showAdvancedDocs && (
-          <div className="mt-2 rounded-2xl bg-[#1A243B] border border-white/10 p-3.5 space-y-2.5">
-            <div className="grid grid-cols-3 gap-1.5">
-              {['Bybit', 'OKX', 'Bitget'].map((ex) => (
-                <button
-                  key={ex}
-                  type="button"
-                  onClick={() => setExchangeInput(ex)}
-                  className={`py-1.5 rounded-xl text-xs font-black border transition ${
-                    exchangeInput === ex
-                      ? 'bg-[#FFE599] text-[#172136] border-[#FFE599]'
-                      : 'bg-[#222F49] text-slate-300 border-white/10'
-                  }`}
-                >
-                  {ex}
-                </button>
-              ))}
-            </div>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={uidInput}
-                onChange={(e) => setUidInput(e.target.value)}
-                placeholder={`${exchangeInput} UID`}
-                className="flex-1 bg-[#11192B] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  if (!uidInput.trim()) return;
-                  saveCexPreclaim(exchangeInput, uidInput.trim());
-                  addToast(
-                    st.airdrop_cex_save_btn,
-                    `${exchangeInput} UID: ${uidInput.trim()}`,
-                    'success'
-                  );
-                }}
-                className="px-4 py-2 rounded-xl bg-[#32D74B] text-[#172136] font-black text-xs shrink-0"
-              >
-                {st.airdrop_cex_save_btn}
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
       {/* MODAL A: WALLET INSTRUCTIONS */}
       {showInstructionsModal && (
         <div
@@ -752,6 +791,24 @@ export const AirdropWalletPage: React.FC = () => {
               </div>
             ) : (
               <>
+                <button
+                  type="button"
+                  data-testid="airdrop-tonconnect-launch-btn"
+                  onClick={() => {
+                    setWalletBindError(null);
+                    setShowWalletModal(false);
+                    void tonConnectUI.openModal().catch(() => {});
+                  }}
+                  className="w-full py-3 rounded-2xl bg-gradient-to-r from-[#0098EA] to-[#2492FF] hover:brightness-110 active:scale-[0.99] text-white font-black text-[13px] flex items-center justify-center gap-2 shadow-[0_8px_22px_rgba(0,152,234,0.38)] transition"
+                >
+                  <WhiteWalletIcon className="w-4 h-4 shrink-0" />
+                  <span>
+                    {lang === 'fa'
+                      ? 'اتصال مستقیم TON Connect (Tonkeeper / Wallet)'
+                      : 'Connect with TON Connect 2.0'}
+                  </span>
+                </button>
+
                 <div className="rounded-xl bg-[#172136]/80 border border-white/[0.07] p-3 text-[11.5px] text-[#D2DCEF] leading-relaxed space-y-1">
                   <div className="font-black text-[#FFE599]">
                     💎 ثبت آدرس واقعی کیف‌پول شبکه TON

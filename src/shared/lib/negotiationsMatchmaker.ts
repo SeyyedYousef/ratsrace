@@ -587,27 +587,75 @@ export const SEEDED_DATABASE_PLAYERS: ReadonlyArray<DatabasePlayerRecord> = [
  * Returns level-appropriate candidates (±2 levels) for the high-speed matchmaking radar scanner
  * so the player sees realistic contenders in their own league while searching.
  */
+const BATTLE_CHALLENGER_NAMES: ReadonlyArray<{ nameFa: string; handle: string }> = [
+  { nameFa: 'آرش استراتژیست', handle: 'Arash_Orderflow' },
+  { nameFa: 'نیما مارکت‌میکر', handle: 'Nima_MM_Pro' },
+  { nameFa: 'سارا اسکالپر', handle: 'Sara_NewYork' },
+  { nameFa: 'پویا وال‌استریت', handle: 'Pouya_Desk' },
+  { nameFa: 'تارا شکارچی', handle: 'Tara_Liquidity' },
+  { nameFa: 'رامین کاپیتان', handle: 'Ramin_Vault' },
+  { nameFa: 'آوا پراپ‌تریدر', handle: 'Ava_Funded' },
+  { nameFa: 'بهراد کلونی', handle: 'Behrad_Alpha' },
+];
+
+/**
+ * Generates clean, battle-only league-matched challengers at exact `playerLevel` (or ±1)
+ * ONLY when no real players or seeded DB records exist within ±1 league.
+ */
+function buildLeagueMatchedBattleChallengers(
+  playerLevel: number,
+  excludeOpponentId?: string
+): DatabasePlayerRecord[] {
+  const safeLevel = Math.max(1, Math.round(playerLevel));
+  const candidates: DatabasePlayerRecord[] = BATTLE_CHALLENGER_NAMES.map((meta, idx) => {
+    const id = `league_rival_l${safeLevel}_${idx + 1}`;
+    const levelOffset = idx < 5 ? 0 : idx % 2 === 0 ? 1 : -1;
+    const rivalLevel = Math.max(1, safeLevel + levelOffset);
+    const avatarLevel = Math.max(1, Math.min(10, rivalLevel));
+    return {
+      id,
+      nameFa: meta.nameFa,
+      handle: meta.handle,
+      level: rivalLevel,
+      avatarSrc: `/assets/mice/mouse_lvl${avatarLevel}.png`,
+      preferredStrategies: ['rock', 'paper', 'scissors'],
+      skills: buildDatabasePlayerSkills(rivalLevel, idx + safeLevel),
+      wins: 6 + rivalLevel * 4 + idx,
+      xp: rivalLevel * 320 + idx * 45,
+      totalWon: rivalLevel * 95_000 + idx * 25_000,
+      lastActiveAt: Date.now() - (idx + 1) * 45_000,
+    };
+  });
+
+  return excludeOpponentId
+    ? candidates.filter((c) => c.id !== excludeOpponentId)
+    : candidates;
+}
+
 export function getLevelAppropriateRadarPool(
   playerLevel: number,
   dbPlayers: ReadonlyArray<DatabasePlayerRecord> = SEEDED_DATABASE_PLAYERS
 ): ReadonlyArray<DatabasePlayerRecord> {
-  const near = dbPlayers.filter((p) => Math.abs(p.level - playerLevel) <= 2);
-  if (near.length >= 4) {
-    return near;
+  // Prioritize exact league first, then ±1 league
+  const exact = dbPlayers.filter((p) => p.level === playerLevel);
+  const adjacent = dbPlayers.filter((p) => Math.abs(p.level - playerLevel) === 1);
+  const combined = [...exact, ...adjacent];
+  if (combined.length >= 6) {
+    return combined;
   }
-  return [...dbPlayers]
-    .sort((a, b) => Math.abs(a.level - playerLevel) - Math.abs(b.level - playerLevel))
-    .slice(0, 6);
+  const synthesized = buildLeagueMatchedBattleChallengers(playerLevel);
+  const existingIds = new Set(combined.map((p) => p.id));
+  return [...combined, ...synthesized.filter((s) => !existingIds.has(s.id))].slice(0, 8);
 }
 
 /**
  * Attempts to find a LIVE player currently searching at the same moment (`همان لحظه`)
- * filtered by level proximity (`نظر به سطح`).
+ * filtered strictly by same league first, then ±1 league (`maxLevelDiff = 1` default).
  */
 export function findLiveOpponentByLevel(
   ticket: LiveSearchTicket,
   activeQueue: ReadonlyArray<LiveSearchTicket>,
-  maxLevelDiff: number = 3
+  maxLevelDiff: number = 1
 ): LiveSearchTicket | null {
   const candidates = activeQueue.filter(
     (other) =>
@@ -621,7 +669,7 @@ export function findLiveOpponentByLevel(
     return null;
   }
 
-  // Sort by closest level first, then earliest search timestamp
+  // Sort strictly by exact league (diff === 0) first, then ±1 league, then earliest search timestamp
   candidates.sort((a, b) => {
     const diffA = Math.abs(a.level - ticket.level);
     const diffB = Math.abs(b.level - ticket.level);
@@ -633,9 +681,11 @@ export function findLiveOpponentByLevel(
 }
 
 /**
- * Picks a RANDOM player from the Database filtered by the user's level (`نظر به سطح`).
- * Never repeats `excludeOpponentId` on back-to-back searches if another level-matched contender exists.
- * Scales opponent skills around the player's card skills so tiebreakers and battles are fair & exciting.
+ * Picks a RANDOM opponent strictly prioritizing:
+ * 1) Same league (`level === playerLevel`)
+ * 2) Adjacent league (`±1`, one level higher or lower) if none found in same league
+ * 3) Synthesized league-matched battle challenger at `playerLevel` if DB has no ±1 players
+ *    (guarantees high-level players never face Level 1-3 starter mocks).
  */
 export function pickRandomDatabaseOpponentByLevel(params: {
   playerId: string;
@@ -662,27 +712,37 @@ export function pickRandomDatabaseOpponentByLevel(params: {
       ? basePool.filter((p) => p.id !== excludeOpponentId)
       : basePool;
 
-  // 1. First look for exact or ±1 level match (`نظر به سطح`) excluding the last matched opponent
-  let levelMatched = nonRepeatingPool.filter((p) => Math.abs(p.level - playerLevel) <= 1);
+  // 1. Strictly look for EXACT same league first (`هم‌لیگ خودش`)
+  let levelMatched = nonRepeatingPool.filter((p) => p.level === playerLevel);
 
-  // 2. If none in ±1, widen to ±2
+  // 2. If none in exact same league, look strictly at ±1 league (one higher or one lower)
   if (levelMatched.length === 0) {
-    levelMatched = nonRepeatingPool.filter((p) => Math.abs(p.level - playerLevel) <= 2);
+    levelMatched = nonRepeatingPool.filter((p) => Math.abs(p.level - playerLevel) === 1);
   }
 
-  // 3. Fallback to closest level players in DB
+  // 3. Re-check full basePool (allowing repeat only if that single player is the only ±1 opponent)
   if (levelMatched.length === 0) {
-    const fallbackSource = nonRepeatingPool.length > 0 ? nonRepeatingPool : basePool;
-    levelMatched = [...fallbackSource]
-      .sort((a, b) => Math.abs(a.level - playerLevel) - Math.abs(b.level - playerLevel))
-      .slice(0, 4);
+    const exactAll = basePool.filter((p) => p.level === playerLevel);
+    levelMatched =
+      exactAll.length > 0
+        ? exactAll
+        : basePool.filter((p) => Math.abs(p.level - playerLevel) === 1);
+  }
+
+  // 4. If DB has zero players within ±1 league (e.g., high league with no high-level mocks),
+  // synthesize a fair same-league battle challenger so players NEVER match distant leagues.
+  if (levelMatched.length === 0) {
+    const synthesized = buildLeagueMatchedBattleChallengers(playerLevel, excludeOpponentId);
+    const sameLeagueSynth = synthesized.filter((p) => p.level === playerLevel);
+    levelMatched = sameLeagueSynth.length > 0 ? sameLeagueSynth : synthesized;
   }
 
   const chosenIndex = Math.min(
     levelMatched.length - 1,
     Math.floor(randomFn() * levelMatched.length)
   );
-  const chosenRecord = levelMatched[chosenIndex] || SEEDED_DATABASE_PLAYERS[0];
+  const chosenRecord =
+    levelMatched[chosenIndex] || buildLeagueMatchedBattleChallengers(playerLevel)[0];
 
   // Pick opponent's RPS strategy: ~45% same strategy (to trigger exciting Round-1 Draw Skill Tiebreaker),
   // ~32% strategy that player beats, ~23% strategy that beats player

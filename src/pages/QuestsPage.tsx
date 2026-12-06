@@ -27,12 +27,22 @@ import {
 import {
   UserActivitySnapshot,
   calculateDynamicScaledReward,
+  computePersonalizedQuestRewardProfile,
 } from '../shared/lib/economyEngine';
 import {
   getSecondsUntilNextUtcMidnight,
   getToday365CalendarEntry,
+  getUtcDateKey,
   MASTER_365_CALENDAR,
 } from '../shared/lib/daily365CalendarEngine';
+import { playSoundAndHaptic } from '../shared/audio/soundAndHaptics';
+import { isRtlLanguage } from '../shared/i18n/dictionaries';
+import {
+  getFullAppPack,
+  getLocalizedDailyRiddle,
+  getLocalizedMorseQuestion,
+  getLocalizedVisualChartText,
+} from '../shared/i18n/fullAppI18n';
 
 interface Props {
   onOpenDailyStreak?: () => void;
@@ -226,7 +236,7 @@ const LEGACY_DEMO_QUEST_IDS = new Set([
 ]);
 
 /**
- * Completed quests strictly matching JustRats features & cards (No Blum, No Founder Twitter/TG, No "Sport")
+ * Completed quests strictly matching RatsRace features & cards (No Blum, No Founder Twitter/TG, No "Sport")
  */
 const INITIAL_COMPLETED_QUESTS: CompletedQuestItem[] = [
   {
@@ -312,7 +322,7 @@ function calculateDynamicQuestReward(
 }
 
 /**
- * Renders the 48x48 Quest Artwork Tile matching X Empire style and JustRats project assets
+ * Renders the 48x48 Quest Artwork Tile matching X Empire style and RatsRace project assets
  */
 const QuestArtworkTile: React.FC<{ type: string; dimmed?: boolean }> = ({ type, dimmed = false }) => {
   const baseClass = `w-[40px] h-[40px] rounded-[10px] overflow-hidden shrink-0 flex items-center justify-center relative select-none ${
@@ -546,17 +556,29 @@ export const QuestsPage: React.FC<Props> = ({
   onOpenCandlePuzzle,
 }) => {
   const {
+    lang,
+    soundEnabled,
+    hapticsEnabled,
     profitPerHour,
     characterLevel,
     cardLevels,
     claimedTaskIds,
     negotiationBattlesTotal,
+    negotiationWins,
     referralsCount,
     totalTapsLifetime,
+    tapBonusPower,
     luckyBoxesOpenedTotal,
+    rebirthCount,
+    ownedSkins,
+    ownedBackgrounds,
+    ownedFrames,
+    joinedCommunityId,
+    investedFundsToday,
     walletAddress,
     streakDay,
     lastStreakClaimDate,
+    lastGrandDailyBonusClaimDate,
     morseWordsCompletedToday,
     riddleSolvedToday,
     riddleAttemptsUsedToday,
@@ -566,6 +588,8 @@ export const QuestsPage: React.FC<Props> = ({
     recordRiddleFailedAttempt,
     solveRebus,
     recordRebusFailedAttempt,
+    claimTaskReward,
+    claimGrandDailyBonus,
     setTab,
     setCitySubScreen,
     addToast,
@@ -574,52 +598,296 @@ export const QuestsPage: React.FC<Props> = ({
     ownerIncrementSponsorQuestCompletion,
   } = useGameStore();
 
-  // Toggle for showing/hiding completed daily quests ("نمایش تکمیل شده" in image_a804517c.png)
-  const [showCompletedDaily, setShowCompletedDaily] = useState(false);
+  const isRtl = isRtlLanguage(lang);
+  const fp = getFullAppPack(lang);
+  const [showAbilityBreakdown, setShowAbilityBreakdown] = useState(false);
 
-  // Toggle for showing/hiding the bottom completed quests section (hidden by default)
+  const getLocalizedCompletedTitle = (item: CompletedQuestItem): string => {
+    switch (item.id) {
+      case 'c_friends_10':
+        return fp.compFriends10;
+      case 'c_friends_5':
+        return fp.compFriends5;
+      case 'c_ton_tx':
+        return fp.compTonTx;
+      case 'c_tg_channel':
+        return fp.compTgChannel;
+      case 'c_pvp_10':
+        return fp.compPvp10;
+      case 'c_ton_wallet':
+        return fp.compTonWallet;
+      case 'c_funds_3':
+        return fp.compFunds3;
+      case 'c_card_seed':
+        return fp.compCardSeed;
+      case 'c_card_stoploss':
+        return fp.compCardStoploss;
+      case 'c_tap_upgrade':
+        return fp.compTapUpgrade;
+      case 'todo_daily_riddle':
+        return fp.riddleCardTitle;
+      case 'todo_visual_rebus':
+        return fp.visualChartCardTitle;
+      default:
+        return item.titleFa;
+    }
+  };
+
+  // Single bottom toggle for genuinely completed & claimed quests (hidden by default)
   const [showCompletedMain, setShowCompletedMain] = useState(false);
 
   const [todoQuests, setTodoQuests] = useState<TodoQuestItem[]>(INITIAL_TODO_QUESTS);
   const [extraCompletedQuests, setExtraCompletedQuests] = useState<CompletedQuestItem[]>([]);
 
+  // Real, engaging Progressive Milestone Quests (with live progress bars & real Claim buttons!)
+  const totalCardLevelsSum = useMemo(
+    () => Object.values(cardLevels || {}).reduce((acc, v) => acc + Math.max(0, Number(v) || 0), 0),
+    [cardLevels]
+  );
+
+  interface MilestoneQuestSpec {
+    id: string;
+    titleFa: string;
+    titleEn: string;
+    subtitleFa: string;
+    current: number;
+    target: number;
+    rewardMultiplier: number;
+    bonusKeys: number;
+    iconType: CompletedQuestItem['iconType'];
+    onGoAction: () => void;
+  }
+
+  const milestoneQuests = useMemo<MilestoneQuestSpec[]>(
+    () => [
+      {
+        id: 'ms_taps_250',
+        titleFa: 'شکارچی پنیر (۲۵۰ ضربه استخراج)',
+        titleEn: 'Cheese Hunter (250 Mining Taps)',
+        subtitleFa: 'در صفحه اصلی استخراج روی موش خود ۲۵۰ بار ضربه بزنید',
+        current: Math.min(250, totalTapsLifetime || 0),
+        target: 250,
+        rewardMultiplier: 0.45,
+        bonusKeys: 0,
+        iconType: 'tap_upgrade',
+        onGoAction: () => setTab('mining'),
+      },
+      {
+        id: 'ms_cards_5',
+        titleFa: 'معمار امپراتوری (۵ لول ارتقای کارت)',
+        titleEn: 'Empire Architect (5 Card Upgrades)',
+        subtitleFa: 'کارت‌های آکادمی را در بخش ارتقا حداقل ۵ سطح بالا ببرید',
+        current: Math.min(5, totalCardLevelsSum),
+        target: 5,
+        rewardMultiplier: 0.65,
+        bonusKeys: 0,
+        iconType: 'card_seed',
+        onGoAction: () => setTab('improve'),
+      },
+      {
+        id: 'ms_cards_20',
+        titleFa: 'استاد آکادمی (۲۰ لول ارتقای کارت)',
+        titleEn: 'Academy Master (20 Card Upgrades)',
+        subtitleFa: 'مجموع لول کارت‌های آکادمی را به ۲۰ برسانید',
+        current: Math.min(20, totalCardLevelsSum),
+        target: 20,
+        rewardMultiplier: 1.25,
+        bonusKeys: 1,
+        iconType: 'card_stoploss',
+        onGoAction: () => setTab('improve'),
+      },
+      {
+        id: 'ms_pvp_1',
+        titleFa: 'اولین پیروزی در نبرد مذاکره',
+        titleEn: 'First Negotiations PvP Victory',
+        subtitleFa: 'در بخش شهر ← نبردهای مذاکره ۱ حریف را شکست دهید',
+        current: Math.min(1, negotiationWins || 0),
+        target: 1,
+        rewardMultiplier: 0.75,
+        bonusKeys: 0,
+        iconType: 'pvp10',
+        onGoAction: () => {
+          setCitySubScreen('pvp');
+          setTab('city');
+        },
+      },
+      {
+        id: 'ms_pvp_5',
+        titleFa: 'گرگ میز مذاکره (۵ برد PvP)',
+        titleEn: 'Wall Street Wolf (5 PvP Wins)',
+        subtitleFa: '۵ بار در نبردهای مذاکره پیروز شوید',
+        current: Math.min(5, negotiationWins || 0),
+        target: 5,
+        rewardMultiplier: 1.6,
+        bonusKeys: 1,
+        iconType: 'pvp10',
+        onGoAction: () => {
+          setCitySubScreen('pvp');
+          setTab('city');
+        },
+      },
+      {
+        id: 'ms_stock_combo',
+        titleFa: 'سرمایه‌گذار بورس (۳ صندوق در روز)',
+        titleEn: 'Stock Investor (3 Daily Funds)',
+        subtitleFa: 'در بخش شهر ← بورس در ۳ صندوق سرمایه‌گذاری کنید',
+        current: Math.min(3, (investedFundsToday || []).length),
+        target: 3,
+        rewardMultiplier: 0.85,
+        bonusKeys: 0,
+        iconType: 'funds3',
+        onGoAction: () => {
+          setCitySubScreen('investments');
+          setTab('city');
+        },
+      },
+      {
+        id: 'ms_lucky_3',
+        titleFa: 'شکارچی گنج (باز کردن ۳ جعبه شانس)',
+        titleEn: 'Treasure Hunter (Open 3 Lucky Boxes)',
+        subtitleFa: '۳ جعبه شانس رایگان یا ویژه در بخش شهر باز کنید',
+        current: Math.min(3, luckyBoxesOpenedTotal || 0),
+        target: 3,
+        rewardMultiplier: 0.9,
+        bonusKeys: 1,
+        iconType: 'rebus',
+        onGoAction: () => {
+          setCitySubScreen('lucky_box');
+          setTab('city');
+        },
+      },
+      {
+        id: 'ms_friends_1',
+        titleFa: 'تشکیل کلونی (دعوت ۱ دوست)',
+        titleEn: 'Start Your Colony (Invite 1 Friend)',
+        subtitleFa: 'اولین دوست خود را با لینک اختصاصی وارد RatsRace کنید',
+        current: Math.min(1, referralsCount || 0),
+        target: 1,
+        rewardMultiplier: 1.1,
+        bonusKeys: 1,
+        iconType: 'friends5',
+        onGoAction: () => setTab('friends'),
+      },
+      {
+        id: 'ms_friends_3',
+        titleFa: 'فرمانده سندیکا (دعوت ۳ دوست)',
+        titleEn: 'Syndicate Commander (Invite 3 Friends)',
+        subtitleFa: '۳ دوست فعال به کلونی خود اضافه کنید',
+        current: Math.min(3, referralsCount || 0),
+        target: 3,
+        rewardMultiplier: 2.0,
+        bonusKeys: 2,
+        iconType: 'friends10',
+        onGoAction: () => setTab('friends'),
+      },
+      {
+        id: 'ms_community',
+        titleFa: 'عضویت در یک جامعه تلگرامی',
+        titleEn: 'Join a Telegram Community',
+        subtitleFa: 'از بخش شهر ← جوامع به یک کلونی بپیوندید',
+        current: joinedCommunityId ? 1 : 0,
+        target: 1,
+        rewardMultiplier: 0.7,
+        bonusKeys: 0,
+        iconType: 'tg_channel',
+        onGoAction: () => {
+          setCitySubScreen('communities');
+          setTab('city');
+        },
+      },
+      {
+        id: 'ms_wallet',
+        titleFa: 'اتصال کیف پول شبکه TON',
+        titleEn: 'Connect Your TON Wallet',
+        subtitleFa: 'کیف پول TON خود را در بخش ایردراپ متصل کنید',
+        current: walletAddress ? 1 : 0,
+        target: 1,
+        rewardMultiplier: 0.95,
+        bonusKeys: 1,
+        iconType: 'ton_wallet',
+        onGoAction: () => setTab('airdrop'),
+      },
+      {
+        id: 'ms_streak_3',
+        titleFa: 'وفاداری زیرزمینی (استریک ۳ روزه)',
+        titleEn: 'Underground Loyalty (3-Day Streak)',
+        subtitleFa: '۳ روز متوالی پاداش روزانه خود را دریافت کنید',
+        current: Math.min(3, streakDay || 0),
+        target: 3,
+        rewardMultiplier: 1.15,
+        bonusKeys: 1,
+        iconType: 'riddle',
+        onGoAction: () => onOpenDailyStreak?.(),
+      },
+    ],
+    [
+      totalTapsLifetime,
+      totalCardLevelsSum,
+      negotiationWins,
+      investedFundsToday,
+      luckyBoxesOpenedTotal,
+      referralsCount,
+      joinedCommunityId,
+      walletAddress,
+      streakDay,
+      setTab,
+      setCitySubScreen,
+      onOpenDailyStreak,
+    ]
+  );
+
+  // ONLY quests the user genuinely completed & claimed appear in Completed Quests (ZERO phantom tasks!)
+  const claimedSet = useMemo(() => new Set(claimedTaskIds || []), [claimedTaskIds]);
+
+  const activeMilestoneQuests = useMemo(
+    () =>
+      milestoneQuests
+        .filter((m) => !claimedSet.has(m.id))
+        .sort((a, b) => {
+          const aReady = a.current >= a.target ? 1 : 0;
+          const bReady = b.current >= b.target ? 1 : 0;
+          return bReady - aReady;
+        }),
+    [milestoneQuests, claimedSet]
+  );
+
   const completedQuests = useMemo<CompletedQuestItem[]>(() => {
-    const state = useGameStore.getState();
-    const earned: CompletedQuestItem[] = [...extraCompletedQuests];
-    const pushIf = (cond: boolean, item: CompletedQuestItem) => {
-      if (cond && !earned.some((e) => e.id === item.id)) {
-        earned.push(item);
-      }
-    };
-    const cardsOwnedCount = Object.values(cardLevels || {}).filter((lvl) => Number(lvl) > 0).length;
+    const out: CompletedQuestItem[] = [];
+    const seen = new Set<string>();
 
-    pushIf(referralsCount >= 10, INITIAL_COMPLETED_QUESTS[0]);
-    pushIf(referralsCount >= 5, INITIAL_COMPLETED_QUESTS[1]);
-    pushIf((state.onchainCheckinsCount || 0) >= 1, INITIAL_COMPLETED_QUESTS[2]);
-    pushIf(Boolean(state.joinedCommunityId), INITIAL_COMPLETED_QUESTS[3]);
-    pushIf((state.negotiationWins || 0) >= 10 || negotiationBattlesTotal >= 10, INITIAL_COMPLETED_QUESTS[4]);
-    pushIf(Boolean(walletAddress), INITIAL_COMPLETED_QUESTS[5]);
-    pushIf(cardsOwnedCount >= 3, INITIAL_COMPLETED_QUESTS[6]);
-    pushIf(cardsOwnedCount >= 1, INITIAL_COMPLETED_QUESTS[7]);
-    pushIf(cardsOwnedCount >= 2, INITIAL_COMPLETED_QUESTS[8]);
-    pushIf(totalTapsLifetime >= 10, INITIAL_COMPLETED_QUESTS[9]);
-
-    for (const id of claimedTaskIds || []) {
-      const matched = INITIAL_COMPLETED_QUESTS.find((q) => q.id === id);
-      if (matched && !earned.some((e) => e.id === matched.id)) {
-        earned.push(matched);
+    for (const m of milestoneQuests) {
+      if (claimedSet.has(m.id)) {
+        seen.add(m.id);
+        out.push({
+          id: m.id,
+          titleFa: lang === 'fa' ? m.titleFa : m.titleEn,
+          rewardMultiplier: m.rewardMultiplier,
+          iconType: m.iconType,
+        });
       }
     }
-    return earned;
-  }, [
-    extraCompletedQuests,
-    referralsCount,
-    walletAddress,
-    negotiationBattlesTotal,
-    cardLevels,
-    totalTapsLifetime,
-    claimedTaskIds,
-  ]);
+
+    for (const item of extraCompletedQuests) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        out.push(item);
+      }
+    }
+
+    for (const sq of customSponsorQuests || []) {
+      if (sq && claimedSet.has(sq.id) && !seen.has(sq.id)) {
+        seen.add(sq.id);
+        out.push({
+          id: sq.id,
+          titleFa: sq.titleFa,
+          rewardMultiplier: sq.rewardMultiplier || 0.8,
+          iconType: 'tg_channel',
+        });
+      }
+    }
+
+    return out;
+  }, [milestoneQuests, claimedSet, extraCompletedQuests, customSponsorQuests, lang]);
 
   // Sync live admin-created sponsor quests and botOwnerConfig from server on mount
   useEffect(() => {
@@ -742,29 +1010,50 @@ export const QuestsPage: React.FC<Props> = ({
     return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   };
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getUtcDateKey();
   const isDailyRewardClaimedToday = lastStreakClaimDate === todayStr;
+  const isGrandDailyBonusClaimedToday = lastGrandDailyBonusClaimDate === todayStr;
+
+  const ownedCollectionCount =
+    (ownedSkins?.length || 1) + (ownedBackgrounds?.length || 1) + (ownedFrames?.length || 1);
 
   const activitySnapshot = useMemo<UserActivitySnapshot>(
     () => ({
       cardLevels,
       streakDay,
-      completedQuestsCount: (completedQuests?.length || 0) + (claimedTaskIds?.length || 0),
+      completedQuestsCount: claimedTaskIds?.length || 0,
       negotiationBattlesTotal,
+      negotiationWins,
       referralsCount,
       totalTapsLifetime,
+      tapBonusPower,
       luckyBoxesOpenedTotal,
+      rebirthCount,
+      ownedCollectionCount,
     }),
     [
       cardLevels,
       streakDay,
-      completedQuests,
       claimedTaskIds,
       negotiationBattlesTotal,
+      negotiationWins,
       referralsCount,
       totalTapsLifetime,
+      tapBonusPower,
       luckyBoxesOpenedTotal,
+      rebirthCount,
+      ownedCollectionCount,
     ]
+  );
+
+  const personalAbilityProfile = useMemo(
+    () =>
+      computePersonalizedQuestRewardProfile({
+        characterLevel,
+        profitPerHour,
+        activitySnapshot,
+      }),
+    [characterLevel, profitPerHour, activitySnapshot]
   );
 
   const effectiveMorseOverride =
@@ -789,6 +1078,16 @@ export const QuestsPage: React.FC<Props> = ({
     () => buildMorseQuestionFa(todayMorseCipher),
     [todayMorseCipher]
   );
+  const localizedMorseQuestion = useMemo(
+    () =>
+      getLocalizedMorseQuestion(
+        todayMorseCipher.word,
+        todayMorseQuestionFa,
+        todayMorseCipher.hint_en,
+        lang
+      ),
+    [todayMorseCipher, todayMorseQuestionFa, lang]
+  );
   const isMorseClaimedToday = morseWordsCompletedToday.includes(todayMorseCipher.word);
   const isMorseExhaustedToday = false;
 
@@ -806,48 +1105,17 @@ export const QuestsPage: React.FC<Props> = ({
     ? false
     : !rebusSolvedToday && rebusChancesLeft === 0;
 
-  // Dynamic Grand Daily Box Reward (1.0x multiplier, just like X Empire)
+  // Dynamic Grand Daily Box Reward (2.25x multiplier matching claimGrandDailyBonus)
   const grandDailyReward = useMemo(
-    () => calculateDynamicQuestReward(1.0, profitPerHour, characterLevel, activitySnapshot),
+    () =>
+      calculateDynamicScaledReward({
+        multiplier: 2.25,
+        characterLevel,
+        profitPerHour,
+        activitySnapshot,
+        minFloor: 25_000,
+      }),
     [profitPerHour, characterLevel, activitySnapshot]
-  );
-
-  // Completed Daily Sub-Quests revealed when clicking "نمایش تکمیل شده"
-  const dailySubQuests = useMemo(
-    () => [
-      {
-        id: 'dsq_streak',
-        titleFa: `پاداش ورود روزانه (روز ${streakDay})`,
-        reward: calculateDynamicQuestReward(0.3, profitPerHour, characterLevel, activitySnapshot),
-        iconType: 'tap_upgrade',
-        onClick: () => onOpenDailyStreak?.(),
-      },
-      {
-        id: 'dsq_combo',
-        titleFa: 'سرمایه‌گذاری در ۳ صندوق تالار بورس',
-        reward: calculateDynamicQuestReward(0.3, profitPerHour, characterLevel, activitySnapshot),
-        iconType: 'funds3',
-        onClick: () => {
-          setTab('city');
-          setCitySubScreen('investments');
-        },
-      },
-      {
-        id: 'dsq_cards',
-        titleFa: 'ارتقاء ۲ کارت در بخش آکادمی ترید',
-        reward: calculateDynamicQuestReward(0.2, profitPerHour, characterLevel, activitySnapshot),
-        iconType: 'card_seed',
-        onClick: () => setTab('improve'),
-      },
-      {
-        id: 'dsq_puzzle',
-        titleFa: 'پازل کندل روزانه',
-        reward: calculateDynamicQuestReward(0.2, profitPerHour, characterLevel, activitySnapshot),
-        iconType: 'card_stoploss',
-        onClick: () => onOpenCandlePuzzle?.(),
-      },
-    ],
-    [streakDay, profitPerHour, characterLevel, activitySnapshot, onOpenDailyStreak, onOpenCandlePuzzle, setTab, setCitySubScreen]
   );
 
   const handleOpenTodoQuest = (todo: TodoQuestItem) => {
@@ -904,7 +1172,7 @@ export const QuestsPage: React.FC<Props> = ({
   // Submit Daily Riddle Answer (3 chances max; locks when solved or exhausted)
   const handleSubmitRiddle = () => {
     const calendarDayEntry = MASTER_365_CALENDAR[riddleIdx % MASTER_365_CALENDAR.length];
-    const currentQ = calendarDayEntry.riddle;
+    const currentQ = getLocalizedDailyRiddle(riddleIdx, calendarDayEntry.riddle, lang);
     if (selectedRiddleOption === null || riddleSolvedToday || isRiddleExhaustedToday) return;
 
     if (selectedRiddleOption !== currentQ.correctIndex) {
@@ -912,17 +1180,9 @@ export const QuestsPage: React.FC<Props> = ({
       const { remaining, exhausted } = recordRiddleFailedAttempt();
       if (exhausted) {
         setShowRiddleModal(false);
-        addToast(
-          '🚫 هر ۳ شانس معمای روز تمام شد!',
-          'شانس‌های امروز شما به پایان رسید. فردا دوباره تلاش کنید.',
-          'error'
-        );
+        addToast(fp.riddleExhaustedToast, '00:00 UTC', 'error');
       } else {
-        addToast(
-          `❌ پاسخ اشتباه بود! (${remaining} شانس باقی مانده)`,
-          'دقت کن و گزینه درست را انتخاب کن.',
-          'warning'
-        );
+        addToast(fp.riddleWrongToast(remaining), '', 'warning');
       }
       return;
     }
@@ -935,12 +1195,12 @@ export const QuestsPage: React.FC<Props> = ({
       activitySnapshot
     );
     solveRiddle(0);
-    markTodoCompleted('todo_daily_riddle', 'معمای روز', 0.25, 'riddle');
+    markTodoCompleted('todo_daily_riddle', fp.riddleCardTitle, 0.25, 'riddle');
     setShowRiddleModal(false);
 
     addToast(
-      '🧩 معمای روز تکمیل شد!',
-      `+${rewardAmount.toLocaleString('en-US')} سکه دریافت شد`,
+      fp.riddleCompletedToast,
+      `+${rewardAmount.toLocaleString('en-US')}`,
       'levelup'
     );
   };
@@ -981,19 +1241,11 @@ export const QuestsPage: React.FC<Props> = ({
 
     if (chosenDir !== currentChart.correctDirection) {
       if (TEMPORARY_UNLIMITED_CHART_TEST_MODE) {
-        addToast(
-          '❌ حرکت قیمت برعکس بود!',
-          'حرکت ۶ کندل بعدی را ببین و روی مثال بعدی امتحان کن.',
-          'warning'
-        );
+        addToast(fp.chartLostToast, '', 'warning');
         return;
       }
       recordRebusFailedAttempt();
-      addToast(
-        '🚫 حرکت قیمت برعکس بود! شانس امروز تمام شد',
-        'در معمای تصویری هر روز ۱ شانس دارید. فردا درس جدید باز می‌شود.',
-        'error'
-      );
+      addToast(fp.chartLostToast, '00:00 UTC', 'error');
       return;
     }
 
@@ -1010,12 +1262,12 @@ export const QuestsPage: React.FC<Props> = ({
       }));
     } else {
       solveRebus(0);
-      markTodoCompleted('todo_visual_rebus', 'معمای تصویری', 0.35, 'rebus');
+      markTodoCompleted('todo_visual_rebus', fp.visualChartCardTitle, 0.35, 'rebus');
     }
 
     addToast(
-      '📈 پیش‌بینی دقیق! جایزه دریافت شد',
-      `+${rewardAmount.toLocaleString('en-US')} سکه دریافت شد`,
+      fp.chartWonToast,
+      `+${rewardAmount.toLocaleString('en-US')}`,
       'levelup'
     );
   };
@@ -1036,8 +1288,8 @@ export const QuestsPage: React.FC<Props> = ({
   const handleCompleteActionSheetQuest = (quest: TodoQuestItem) => {
     if (quest.minLevelRequired && characterLevel < quest.minLevelRequired) {
       addToast(
-        `نیاز به لول ${quest.minLevelRequired}`,
-        `برای انجام این ماموریت باید حداقل به لول ${quest.minLevelRequired} برسید.`,
+        fp.requiresLevelToast(quest.minLevelRequired),
+        `Lv. ${characterLevel} / ${quest.minLevelRequired}`,
         'warning'
       );
       return;
@@ -1045,15 +1297,15 @@ export const QuestsPage: React.FC<Props> = ({
 
     if (quest.verificationType === 'wallet_required' && !walletAddress) {
       addToast(
-        'کیف‌پول متصل نیست!',
-        'ابتدا از بخش ایردراپ کیف‌پول TON خود را متصل کنید.',
+        fp.walletRequiredToastTitle,
+        fp.walletRequiredToastDesc,
         'warning'
       );
       return;
     }
 
-    if (quest.secretCode && secretInput.trim().toUpperCase() !== quest.secretCode) {
-      addToast('کد وارد شده نادرست است!', `کد صحیح: ${quest.secretCode}`, 'error');
+    if (quest.secretCode && secretInput.trim().toUpperCase() !== quest.secretCode.trim().toUpperCase()) {
+      addToast(fp.wrongSecretCodeToast, '', 'error');
       return;
     }
 
@@ -1083,15 +1335,20 @@ export const QuestsPage: React.FC<Props> = ({
     setSecretInput('');
 
     addToast(
-      'ماموریت با موفقیت تکمیل شد!',
-      `+${rewardCoins.toLocaleString('en-US')} سکه`,
+      fp.questCompletedToast,
+      `+${rewardCoins.toLocaleString('en-US')}`,
       'levelup'
     );
   };
 
   const activeCalendarRiddleEntry = MASTER_365_CALENDAR[riddleIdx % MASTER_365_CALENDAR.length];
-  const activeRiddle = activeCalendarRiddleEntry.riddle;
+  const localizedActiveRiddle = getLocalizedDailyRiddle(
+    riddleIdx,
+    activeCalendarRiddleEntry.riddle,
+    lang
+  );
   const activeChart = VISUAL_CHART_SCENARIOS[chartIdx % VISUAL_CHART_SCENARIOS.length];
+  const localizedChartText = getLocalizedVisualChartText(activeChart, lang);
   const riddleReward = calculateDynamicQuestReward(
     0.25,
     profitPerHour,
@@ -1114,72 +1371,174 @@ export const QuestsPage: React.FC<Props> = ({
 
   return (
     <div
-      dir="rtl"
+      dir={isRtl ? 'rtl' : 'ltr'}
       data-testid="quests-page"
       className="px-3.5 pt-4 pb-10 space-y-4 select-none"
     >
       {/* =====================================================================
-          1. HERO TITLE: پول بیشتر دربیار (Exact Match with image_a804517c.png)
+          1. HERO TITLE
           ===================================================================== */}
-      <div className="text-center space-y-1 pt-0.5 pb-0.5">
+      <div className="text-center space-y-1.5 pt-0.5 pb-0.5">
         <h1 className="text-[25px] sm:text-[27px] font-black text-white tracking-tight drop-shadow-sm">
-          پول بیشتر دربیار
+          {fp.questsHeroTitle}
         </h1>
         <p className="text-[11.5px] font-bold text-[#8E9EB8]">
-          پاداش ماموریت‌ها بر اساس سطح ({characterLevel}) و سود در ساعت شما افزایش می‌یابد
+          {lang === 'fa'
+            ? 'پاداش هر بازیکن منحصربه‌فرد است و بر اساس توانایی‌های شخصی تو محاسبه می‌شود'
+            : fp.questsHeroSubtitle(characterLevel)}
         </p>
+
+        {/* PERSONALIZED ABILITY-BASED REWARD MULTIPLIER CARD (#22) */}
+        <div
+          data-testid="personalized-ability-multiplier-card"
+          className="mt-1.5 rounded-2xl bg-gradient-to-l from-[#1E2E4D] via-[#1B2844] to-[#16223A] border border-amber-400/25 px-3.5 py-2.5 text-start shadow-md"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+              setShowAbilityBreakdown((p) => !p);
+            }}
+            className="w-full flex items-center justify-between gap-2"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-7 h-7 rounded-xl bg-amber-400/15 border border-amber-400/35 flex items-center justify-center text-sm shrink-0">
+                ⚡
+              </span>
+              <div className="min-w-0">
+                <div className="text-[12px] font-black text-white truncate">
+                  {lang === 'fa'
+                    ? `ضریب پاداش اختصاصی تو: ${personalAbilityProfile.abilityRankTitleFa}`
+                    : `Your Personal Tier: ${personalAbilityProfile.abilityRankTitleEn}`}
+                </div>
+                <div className="text-[10px] font-bold text-[#9BAAC4] truncate">
+                  {lang === 'fa'
+                    ? 'برای دیدن نحوه افزایش سکه ماموریت‌ها لمس کن'
+                    : 'Tap to see how your abilities boost all quest coins'}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span
+                dir="ltr"
+                className="px-2.5 py-1 rounded-xl bg-amber-400/20 border border-amber-400/45 text-amber-300 font-black text-[12px] font-mono-num"
+              >
+                ×{personalAbilityProfile.totalEffectiveMultiplier.toFixed(2)}
+              </span>
+              <span className="text-slate-400 text-xs">{showAbilityBreakdown ? '▲' : '▼'}</span>
+            </div>
+          </button>
+
+          {showAbilityBreakdown && (
+            <div className="mt-3 pt-2.5 border-t border-white/10 space-y-2">
+              <div className="grid grid-cols-2 gap-1.5">
+                {personalAbilityProfile.pillars.map((pillar) => (
+                  <div
+                    key={pillar.id}
+                    className="rounded-xl bg-[#10192B]/90 border border-white/[0.06] px-2.5 py-2 space-y-1"
+                  >
+                    <div className="flex items-center justify-between text-[10.5px]">
+                      <span className="font-bold text-slate-200 truncate">
+                        {lang === 'fa' ? pillar.labelFa : pillar.labelEn}
+                      </span>
+                      <span dir="ltr" className="font-black font-mono-num text-emerald-400 shrink-0">
+                        +{pillar.bonusPct}%
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-amber-400 to-emerald-400 transition-all"
+                        style={{ width: `${Math.max(6, pillar.progressPct)}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <p className="text-[10.5px] font-bold text-amber-200/95 bg-amber-500/10 border border-amber-400/20 rounded-xl px-2.5 py-1.5 leading-relaxed">
+                💡 {personalAbilityProfile.nextUpgradeTipFa}
+              </p>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* =====================================================================
-          2. DAILY REWARD BANNER CARD (پاداش روزانه + 3D Money Bag + Timer)
+          2. DAILY REWARD BANNER CARD (VIBRANT GOLDEN WHEN READY, EMERALD WHEN CLAIMED)
           ===================================================================== */}
       <button
         type="button"
         data-testid="daily-reward-banner"
         onClick={() => onOpenDailyStreak?.()}
-        className="w-full relative rounded-[18px] bg-gradient-to-l from-[#CACCCF] via-[#AEB1B7] to-[#8C8F96] px-4 py-3.5 min-h-[96px] flex items-center justify-between shadow-[0_8px_24px_rgba(0,0,0,0.4)] active:scale-[0.99] transition overflow-visible"
+        className={`w-full relative rounded-[18px] px-4 py-3.5 min-h-[98px] flex items-center justify-between active:scale-[0.99] transition overflow-visible border ${
+          isDailyRewardClaimedToday
+            ? 'bg-gradient-to-l from-[#1D314A] via-[#1B2B42] to-[#162338] border-emerald-400/35 shadow-[0_6px_18px_rgba(0,0,0,0.35)]'
+            : 'bg-gradient-to-l from-[#F59E0B] via-[#EA8C08] to-[#C25E00] border-amber-200/60 shadow-[0_10px_28px_rgba(245,158,11,0.45)]'
+        }`}
       >
-        <div className="flex items-center gap-3.5 flex-1 justify-end pl-4">
-          <div className="text-right space-y-0.5">
-            <div className="text-[16.5px] font-black text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.3)]">
-              پاداش روزانه
+        <div className={`flex items-center gap-3.5 flex-1 ${isRtl ? 'justify-end pl-3' : 'justify-start pr-3'}`}>
+          <div className={`${isRtl ? 'text-right' : 'text-left'} space-y-1`}>
+            <div className="flex items-center gap-2">
+              <span className="text-[17px] font-black text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.35)]">
+                {fp.dailyRewardTitle}
+              </span>
+              {!isDailyRewardClaimedToday ? (
+                <span className="px-2 py-0.5 rounded-full bg-white text-[#9A3412] text-[10px] font-black animate-pulse shadow">
+                  {lang === 'fa' ? 'آماده دریافت ✨' : 'CLAIM NOW ✨'}
+                </span>
+              ) : (
+                <span className="px-2 py-0.5 rounded-full bg-emerald-500/25 border border-emerald-400/40 text-emerald-300 text-[10px] font-black">
+                  {lang === 'fa' ? 'دریافت شد ✓' : 'Claimed ✓'}
+                </span>
+              )}
             </div>
-            <div className="text-[12.5px] font-bold text-white/90">
-              {isDailyRewardClaimedToday ? 'قابل استفاده در' : 'آماده دریافت جایزه امروز'}
-            </div>
-            <div
-              dir="ltr"
-              className="text-[13.5px] font-black font-mono-num text-white tracking-wide text-right"
-            >
-              {formatTimer(secondsLeft)}
+            <div className="text-[12px] font-bold text-white/95">
+              {isDailyRewardClaimedToday
+                ? `${fp.dailyRewardCooldown} (${formatTimer(secondsLeft)})`
+                : lang === 'fa'
+                ? `روز ${streakDay} استریک — برای دریافت سکه روزانه کلیک کن!`
+                : fp.dailyRewardReady}
             </div>
           </div>
 
-          {/* 3D White Money Sack SVG */}
-          <div className="w-[74px] h-[82px] -my-3 shrink-0 flex items-center justify-center drop-shadow-[0_8px_14px_rgba(0,0,0,0.3)]">
+          {/* Bespoke Golden RatsRace Treasure Sack SVG (ZERO competitor X icon!) */}
+          <div className="w-[74px] h-[82px] -my-3 shrink-0 flex items-center justify-center drop-shadow-[0_8px_14px_rgba(0,0,0,0.35)]">
             <svg viewBox="0 0 90 100" className="w-full h-full" fill="none">
               <defs>
-                <radialGradient id="sackBody" cx="35%" cy="30%" r="70%">
-                  <stop offset="0%" stopColor="#FFFFFF" />
-                  <stop offset="65%" stopColor="#E2E4E9" />
-                  <stop offset="100%" stopColor="#B8BCC4" />
+                <radialGradient id="sackBodyGold" cx="35%" cy="30%" r="70%">
+                  <stop offset="0%" stopColor={isDailyRewardClaimedToday ? '#CBD5E1' : '#FFFBEB'} />
+                  <stop offset="55%" stopColor={isDailyRewardClaimedToday ? '#94A3B8' : '#FDE047'} />
+                  <stop offset="100%" stopColor={isDailyRewardClaimedToday ? '#475569' : '#D97706'} />
                 </radialGradient>
               </defs>
               <path
                 d="M32 14C32 10 38 8 45 8C52 8 58 10 58 14L53 24H37L32 14Z"
-                fill="url(#sackBody)"
+                fill="url(#sackBodyGold)"
               />
-              <rect x="35" y="22" width="20" height="4.5" rx="2.2" fill="#9CA3AF" />
+              <rect
+                x="35"
+                y="22"
+                width="20"
+                height="4.5"
+                rx="2.2"
+                fill={isDailyRewardClaimedToday ? '#64748B' : '#92400E'}
+              />
               <path
                 d="M36 25C20 33 13 52 15 71C16.5 85 27 92 45 92C63 92 73.5 85 75 71C77 52 70 33 54 25H36Z"
-                fill="url(#sackBody)"
+                fill="url(#sackBodyGold)"
               />
-              <circle cx="45" cy="61" r="15" fill="#9CA3AF" fillOpacity="0.45" />
+              <circle
+                cx="45"
+                cy="61"
+                r="16"
+                fill={isDailyRewardClaimedToday ? '#1E293B' : '#92400E'}
+                fillOpacity="0.45"
+              />
+              {/* Royal Crown Emblem inside the Coin Sack */}
               <path
-                d="M38 56L45 61L52 56M38 66L45 61L52 66"
-                stroke="#FFFFFF"
-                strokeWidth="3.2"
-                strokeLinecap="round"
+                d="M35 66 L37 55 L41.5 60 L45 53 L48.5 60 L53 55 L55 66 Z"
+                fill="#FFFFFF"
+                stroke="#FEF08A"
+                strokeWidth="1.2"
                 strokeLinejoin="round"
               />
             </svg>
@@ -1232,11 +1591,11 @@ export const QuestsPage: React.FC<Props> = ({
           </div>
 
           <span className="text-[12.5px] font-black text-white leading-tight">
-            کد مورس
+            {fp.morseCardTitle}
           </span>
 
           <span
-            dir={isMorseClaimedToday || isMorseExhaustedToday ? 'rtl' : 'ltr'}
+            dir={isMorseClaimedToday || isMorseExhaustedToday ? (isRtl ? 'rtl' : 'ltr') : 'ltr'}
             data-testid="daily-morse-card-timer"
             className={`text-[10.5px] font-extrabold font-mono-num tracking-tight ${
               isMorseClaimedToday
@@ -1247,14 +1606,14 @@ export const QuestsPage: React.FC<Props> = ({
             }`}
           >
             {isMorseClaimedToday
-              ? '✓ تکمیل شده'
+              ? fp.statusCompleted
               : isMorseExhaustedToday
-                ? '✕ شانس تمام شد'
+                ? fp.statusExhausted
                 : formatTimer(secondsLeft)}
           </span>
         </button>
 
-        {/* SQUARE 2: معمای روز */}
+        {/* SQUARE 2: Daily Riddle */}
         <button
           type="button"
           data-testid="daily-riddle-quest-card"
@@ -1275,16 +1634,16 @@ export const QuestsPage: React.FC<Props> = ({
         >
           <div className="w-9 h-9 rounded-[11px] bg-white/[0.05] border border-white/[0.08] flex items-center justify-center shrink-0">
             <span className="text-[17px] font-black text-amber-400 leading-none">
-              ؟
+              ?
             </span>
           </div>
 
           <span className="text-[12.5px] font-black text-white leading-tight">
-            معمای روز
+            {fp.riddleCardTitle}
           </span>
 
           <span
-            dir={riddleSolvedToday || isRiddleExhaustedToday ? 'rtl' : 'ltr'}
+            dir={riddleSolvedToday || isRiddleExhaustedToday ? (isRtl ? 'rtl' : 'ltr') : 'ltr'}
             data-testid="daily-riddle-card-timer"
             className={`text-[10.5px] font-extrabold font-mono-num tracking-tight ${
               riddleSolvedToday
@@ -1295,14 +1654,14 @@ export const QuestsPage: React.FC<Props> = ({
             }`}
           >
             {riddleSolvedToday
-              ? '✓ تکمیل شده'
+              ? fp.statusCompleted
               : isRiddleExhaustedToday
-                ? '✕ شانس تمام شد'
+                ? fp.statusExhausted
                 : formatTimer(secondsLeft)}
           </span>
         </button>
 
-        {/* SQUARE 3: معمای تصویری */}
+        {/* SQUARE 3: Visual Chart */}
         <button
           type="button"
           data-testid="daily-rebus-quest-card"
@@ -1332,11 +1691,11 @@ export const QuestsPage: React.FC<Props> = ({
           </div>
 
           <span className="text-[12.5px] font-black text-white leading-tight">
-            معمای تصویری
+            {fp.visualChartCardTitle}
           </span>
 
           <span
-            dir={isRebusLockedToday || isRebusExhaustedToday ? 'rtl' : 'ltr'}
+            dir={isRebusLockedToday || isRebusExhaustedToday ? (isRtl ? 'rtl' : 'ltr') : 'ltr'}
             data-testid="daily-rebus-card-timer"
             className={`text-[10.5px] font-extrabold font-mono-num tracking-tight ${
               isRebusLockedToday
@@ -1347,163 +1706,153 @@ export const QuestsPage: React.FC<Props> = ({
             }`}
           >
             {isRebusLockedToday
-              ? '✓ تکمیل شده'
+              ? fp.statusCompleted
               : isRebusExhaustedToday
-                ? '✕ شانس تمام شد'
+                ? fp.statusExhausted
                 : formatTimer(secondsLeft)}
           </span>
         </button>
       </div>
 
       {/* =====================================================================
-          3. DAILY QUESTS SECTION (روزانه + همه ماموریت‌های روزانه را انجام بده)
-             + "نمایش تکمیل شده" Toggle
+          3. DAILY QUESTS SECTION
           ===================================================================== */}
       <div className="space-y-2.5 pt-1">
-        <div className="text-right text-[15px] font-black text-white px-0.5">
-          روزانه
+        <div className={`${isRtl ? 'text-right' : 'text-left'} text-[15px] font-black text-white px-0.5`}>
+          {fp.dailySectionTitle}
         </div>
 
-        {/* Main Daily Quest Box Card */}
+        {/* Main Grand Daily 4-Task Completion Reward Card (#5) */}
         {(() => {
-          const completedDailyChallengesCount =
-            (isMorseClaimedToday ? 1 : 0) +
-            (riddleSolvedToday ? 1 : 0) +
-            (isRebusLockedToday ? 1 : 0);
-          const allThreeDailyDone = completedDailyChallengesCount === 3;
+          const dailyTasksList = [
+            { id: 'daily_coin', label: lang === 'fa' ? 'سکه روزانه' : 'Daily Coin', done: isDailyRewardClaimedToday },
+            { id: 'morse', label: lang === 'fa' ? 'کد مورس' : 'Morse', done: isMorseClaimedToday },
+            { id: 'riddle', label: lang === 'fa' ? 'معمای روز' : 'Riddle', done: riddleSolvedToday },
+            { id: 'chart', label: lang === 'fa' ? 'معمای تصویری' : 'Chart', done: isRebusLockedToday },
+          ];
+          const completedDaily4Count = dailyTasksList.filter((d) => d.done).length;
+          const allFourDailyDone = completedDaily4Count === 4;
+
           return (
             <div
               data-testid="daily-all-quests-card"
-              className="bg-[#283550] border border-white/[0.08] rounded-[18px] p-3.5 flex items-center justify-between gap-3 shadow-[0_8px_24px_rgba(0,0,0,0.3)]"
+              className={`rounded-[18px] p-3.5 space-y-3 shadow-[0_8px_24px_rgba(0,0,0,0.3)] border transition ${
+                allFourDailyDone && !isGrandDailyBonusClaimedToday
+                  ? 'bg-gradient-to-br from-[#3B2B14] via-[#2B2644] to-[#1D2A45] border-amber-400/60 shadow-[0_0_24px_rgba(251,191,36,0.28)]'
+                  : 'bg-[#283550] border-white/[0.08]'
+              }`}
             >
-              <div className="flex items-center gap-3 min-w-0 flex-1">
-                <div className="w-[52px] h-[52px] rounded-[13px] bg-gradient-to-br from-[#F4C44E] to-[#C89122] border border-amber-200/40 shrink-0 flex items-center justify-center shadow-md">
-                  <svg viewBox="0 0 48 48" className="w-10 h-10 drop-shadow" fill="none">
-                    <path d="M8 18L24 10L40 18L24 26L8 18Z" fill="#9333EA" />
-                    <path d="M8 18V32L24 40V26L8 18Z" fill="#6B21A8" />
-                    <path d="M40 18V32L24 40V26L40 18Z" fill="#7E22CE" />
-                    <path
-                      d="M16 14L32 22M32 14L16 22"
-                      stroke="#FDE047"
-                      strokeWidth="2.4"
-                      strokeLinecap="round"
-                    />
-                  </svg>
-                </div>
-
-                <div className="min-w-0 flex-1 text-right space-y-0.5">
-                  <div className="text-[13.5px] font-black text-white leading-snug">
-                    همه ماموریت‌های روزانه را انجام بده
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <div className="w-[52px] h-[52px] rounded-[13px] bg-gradient-to-br from-[#F4C44E] to-[#C89122] border border-amber-200/40 shrink-0 flex items-center justify-center shadow-md">
+                    <span className="text-2xl">🎁</span>
                   </div>
 
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <GoldCoinIcon className="w-4 h-4 shrink-0" />
-                    <span
-                      dir="ltr"
-                      className="text-[13px] font-extrabold text-white font-mono-num"
-                    >
-                      {grandDailyReward.toLocaleString('en-US')}+
-                    </span>
-                    <span className="text-[12px] font-bold text-[#9BAAC4]">
-                      و جعبه شانس روزانه
-                    </span>
-                  </div>
-
-                  <div className="text-[11.5px] font-semibold text-[#8E9EB8] leading-snug pt-0.5">
-                    <div>
-                      {allThreeDailyDone
-                        ? 'کارت عالی بود. هر ۳ چالش روزانه تکمیل شد!'
-                        : `پیشرفت چالش‌های امروز: ${completedDailyChallengesCount} از ۳ تکمیل شده`}
+                  <div className={`min-w-0 flex-1 ${isRtl ? 'text-right' : 'text-left'} space-y-0.5`}>
+                    <div className="text-[13.5px] font-black text-white leading-snug">
+                      {lang === 'fa' ? 'جایزه بزرگ تکمیل هر ۴ چالش روزانه' : fp.completeAllDailyTitle}
                     </div>
-                    <div>
-                      ماموریت‌های جدید باقی مانده‌اند:{' '}
+
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <GoldCoinIcon className="w-4 h-4 shrink-0" />
+                      <span
+                        dir="ltr"
+                        className="text-[13px] font-extrabold text-amber-300 font-mono-num"
+                      >
+                        +{grandDailyReward.toLocaleString('en-US')}
+                      </span>
+                      <span className="text-[11.5px] font-bold text-[#CBD5E1]">
+                        {lang === 'fa' ? '+ ۱ جعبه روزانه + ۱ کلید 🔑' : fp.andDailyLuckyBox}
+                      </span>
+                    </div>
+
+                    <div className="text-[11px] font-semibold text-[#8E9EB8]">
+                      {fp.nextQuestsRemaining}{' '}
                       <span dir="ltr" className="font-mono-num font-bold text-[#A5B4CC]">
                         {formatTimer(secondsLeft)}
                       </span>
                     </div>
                   </div>
                 </div>
-              </div>
 
-              {allThreeDailyDone ? (
-                <div className="w-[24px] h-[24px] rounded-full bg-[#FFF3C4] text-[#85580A] flex items-center justify-center shrink-0 shadow">
-                  <svg viewBox="0 0 20 20" className="w-3.5 h-3.5" fill="none">
-                    <path
-                      d="M5 10.5L8.5 14L15 6.5"
-                      stroke="currentColor"
-                      strokeWidth="2.4"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                </div>
-              ) : (
                 <div
                   dir="ltr"
-                  className="px-2 py-1 rounded-lg bg-[#1A2438] border border-white/10 text-[11px] font-black font-mono-num text-amber-300 shrink-0"
+                  className={`px-2.5 py-1 rounded-lg border text-[11.5px] font-black font-mono-num shrink-0 ${
+                    allFourDailyDone
+                      ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-300'
+                      : 'bg-[#1A2438] border-white/10 text-amber-300'
+                  }`}
                 >
-                  {completedDailyChallengesCount}/3
+                  {completedDaily4Count}/4
                 </div>
-              )}
+              </div>
+
+              {/* 4-Task Live Checklist Pills */}
+              <div className="grid grid-cols-4 gap-1.5">
+                {dailyTasksList.map((dt) => (
+                  <div
+                    key={dt.id}
+                    className={`rounded-xl px-1.5 py-1.5 text-center text-[10px] font-extrabold border truncate ${
+                      dt.done
+                        ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
+                        : 'bg-[#172136]/80 border-white/[0.06] text-slate-400'
+                    }`}
+                  >
+                    {dt.done ? '✓ ' : '○ '}
+                    {dt.label}
+                  </div>
+                ))}
+              </div>
+
+              {/* Actionable Claim Button when all 4 are done! */}
+              {allFourDailyDone && !isGrandDailyBonusClaimedToday ? (
+                <button
+                  type="button"
+                  data-testid="claim-grand-daily-bonus-btn"
+                  onClick={() => {
+                    const res = claimGrandDailyBonus();
+                    if (res) {
+                      addToast(
+                        lang === 'fa'
+                          ? '🎉 جایزه بزرگ روزانه دریافت شد!'
+                          : '🎉 Grand Daily Reward Claimed!',
+                        lang === 'fa'
+                          ? `+${res.coins.toLocaleString('en-US')} سکه + ۱ جعبه روزانه + ۱ کلید طلایی`
+                          : `+${res.coins.toLocaleString('en-US')} Coins + 1 Daily Crate + 1 Key`,
+                        'levelup'
+                      );
+                    }
+                  }}
+                  className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#FBBF24] via-[#F59E0B] to-[#EA580C] hover:brightness-110 active:scale-[0.98] text-slate-950 font-black text-[13px] shadow-[0_6px_20px_rgba(245,158,11,0.5)] transition"
+                >
+                  {lang === 'fa'
+                    ? `🎁 دریافت +${grandDailyReward.toLocaleString('en-US')} سکه و جعبه شانس`
+                    : `🎁 Claim +${grandDailyReward.toLocaleString('en-US')} Coins & Crate`}
+                </button>
+              ) : isGrandDailyBonusClaimedToday ? (
+                <div
+                  data-testid="grand-daily-bonus-claimed-badge"
+                  className="w-full py-2 rounded-xl bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 font-black text-[12px] text-center"
+                >
+                  {lang === 'fa'
+                    ? '✓ جایزه بزرگ امروز با موفقیت دریافت شد!'
+                    : '✓ Today’s Grand Daily Bonus Claimed!'}
+                </div>
+              ) : null}
             </div>
           );
         })()}
-
-        {/* Toggle Button: نمایش تکمیل شده / پنهان کردن تکمیل شده */}
-        <div className="text-center pt-0.5">
-          <button
-            type="button"
-            data-testid="toggle-completed-daily-btn"
-            onClick={() => setShowCompletedDaily((prev) => !prev)}
-            className="inline-block text-[13px] font-bold text-[#8E9EB8] hover:text-white border-b border-[#8E9EB8]/70 pb-0.5 transition"
-          >
-            {showCompletedDaily ? 'پنهان کردن تکمیل شده' : 'نمایش تکمیل شده'}
-          </button>
-        </div>
-
-        {/* Collapsible Completed Daily Sub-Quests List */}
-        {showCompletedDaily && (
-          <div
-            data-testid="completed-daily-quests-list"
-            className="bg-[#10192B]/95 border border-white/[0.07] rounded-[20px] px-3.5 py-1 divide-y divide-white/[0.06] shadow-lg transition-all"
-          >
-            {dailySubQuests.map((dq) => (
-              <div
-                key={dq.id}
-                onClick={dq.onClick}
-                className="py-2.5 flex items-center justify-between gap-3 cursor-pointer hover:bg-white/[0.02] transition"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <QuestArtworkTile type={dq.iconType} dimmed />
-                  <div className="text-right min-w-0">
-                    <div className="text-[13px] font-bold text-[#8E9EB8] truncate">
-                      {dq.titleFa}
-                    </div>
-                    <div className="text-[10.5px] font-semibold text-emerald-400/80 mt-0.5">
-                      تکمیل شده ✓
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <GoldCoinIcon className="w-4 h-4 opacity-75" />
-                  <span
-                    dir="ltr"
-                    className="text-[12.5px] font-extrabold font-mono-num text-[#8E9EB8]"
-                  >
-                    {dq.reward.toLocaleString('en-US')}+
-                  </span>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
       </div>
 
       {/* =====================================================================
-          4. TO-DO QUESTS SECTION (Minimal Task Cards)
+          4. SPONSOR & PROGRESSIVE MILESTONE QUESTS (REAL PROGRESS + CLAIM)
           ===================================================================== */}
-      <div className="space-y-1.5 pt-1">
+      <div className="space-y-2 pt-1">
+        <div className={`${isRtl ? 'text-right' : 'text-left'} text-[14.5px] font-black text-white px-0.5`}>
+          {lang === 'fa' ? 'ماموریت‌های فعال و پیشرفته' : 'Active & Milestone Quests'}
+        </div>
+
+        {/* Sponsor / Custom Quests */}
         {displayedTodoQuests.map((todo) => {
           const coinReward = resolveQuestCoinsReward(todo);
           return (
@@ -1525,7 +1874,7 @@ export const QuestsPage: React.FC<Props> = ({
                     <GoldCoinIcon className="w-3.5 h-3.5 shrink-0" />
                     <span
                       dir="ltr"
-                      className="text-[11.5px] font-bold text-[#9BAAC4] font-mono-num"
+                      className="text-[11.5px] font-bold text-amber-300 font-mono-num"
                     >
                       +{coinReward.toLocaleString('en-US')}
                     </span>
@@ -1545,20 +1894,121 @@ export const QuestsPage: React.FC<Props> = ({
             </button>
           );
         })}
+
+        {/* Progressive Engaging Milestone Quests */}
+        {activeMilestoneQuests.map((ms) => {
+          const isReady = ms.current >= ms.target;
+          const pct = Math.min(100, Math.round((ms.current / Math.max(1, ms.target)) * 100));
+          const rewardCoins = calculateDynamicQuestReward(
+            ms.rewardMultiplier,
+            profitPerHour,
+            characterLevel,
+            activitySnapshot
+          );
+
+          return (
+            <div
+              key={ms.id}
+              data-testid={`milestone-quest-${ms.id}`}
+              className={`w-full rounded-[15px] px-3 py-2.5 border transition space-y-2 ${
+                isReady
+                  ? 'bg-gradient-to-l from-[#18332B] via-[#1B2C3B] to-[#1A263A] border-emerald-400/45 shadow-[0_6px_18px_rgba(16,185,129,0.2)]'
+                  : 'bg-[#1C2638]/90 border-white/[0.06]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <QuestArtworkTile type={ms.iconType} />
+                  <div className={`${isRtl ? 'text-right' : 'text-left'} min-w-0 flex-1 space-y-0.5`}>
+                    <div className="text-[12.5px] font-black text-white truncate">
+                      {lang === 'fa' ? ms.titleFa : ms.titleEn}
+                    </div>
+                    <div className="text-[10.5px] font-medium text-[#8E9EB8] truncate">
+                      {ms.subtitleFa}
+                    </div>
+                    <div className="flex items-center gap-2 pt-0.5">
+                      <div className="flex items-center gap-1">
+                        <GoldCoinIcon className="w-3.5 h-3.5 shrink-0" />
+                        <span dir="ltr" className="text-[11.5px] font-extrabold text-amber-300 font-mono-num">
+                          +{rewardCoins.toLocaleString('en-US')}
+                        </span>
+                      </div>
+                      {ms.bonusKeys > 0 && (
+                        <span className="text-[10px] font-black text-sky-300">
+                          +{ms.bonusKeys} 🔑
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {isReady ? (
+                  <button
+                    type="button"
+                    data-testid={`claim-milestone-${ms.id}`}
+                    onClick={() => {
+                      const ok = claimTaskReward(ms.id, rewardCoins, ms.bonusKeys);
+                      if (ok) {
+                        addToast(
+                          lang === 'fa' ? '🎉 پاداش ماموریت دریافت شد!' : '🎉 Quest Claimed!',
+                          `+${rewardCoins.toLocaleString('en-US')} 🧀${ms.bonusKeys > 0 ? ` + ${ms.bonusKeys} 🔑` : ''}`,
+                          'levelup'
+                        );
+                      }
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-500 text-slate-950 font-black text-[11.5px] shadow-md active:scale-95 transition shrink-0"
+                  >
+                    {lang === 'fa' ? 'دریافت ✓' : 'Claim ✓'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+                      ms.onGoAction();
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-sky-300 font-extrabold text-[11px] shrink-0 transition"
+                  >
+                    {lang === 'fa' ? 'انجام' : 'Go'}
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div className="flex-1 h-1.5 rounded-full bg-black/35 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      isReady ? 'bg-emerald-400' : 'bg-sky-400'
+                    }`}
+                    style={{ width: `${Math.max(4, pct)}%` }}
+                  />
+                </div>
+                <span dir="ltr" className="text-[10px] font-black font-mono-num text-slate-300 shrink-0">
+                  {ms.current}/{ms.target}
+                </span>
+              </div>
+            </div>
+          );
+        })}
       </div>
 
       {/* =====================================================================
-          5. COMPLETED QUESTS SECTION (ماموریت‌های انجام‌شده — Hidden by default)
+          5. SINGLE CLEAN COMPLETED QUESTS TOGGLE (ONLY GENUINELY CLAIMED QUESTS!)
           ===================================================================== */}
-      <div className="space-y-2 pt-1">
+      <div className="space-y-2 pt-2">
         <div className="text-center">
           <button
             type="button"
             data-testid="toggle-completed-main-btn"
-            onClick={() => setShowCompletedMain((prev) => !prev)}
+            onClick={() => {
+              playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+              setShowCompletedMain((prev) => !prev);
+            }}
             className="inline-block text-[12.5px] font-bold text-[#8E9EB8] hover:text-white border-b border-[#8E9EB8]/60 pb-0.5 transition"
           >
-            {showCompletedMain ? 'پنهان کردن ماموریت‌های انجام‌شده' : 'نمایش ماموریت‌های انجام‌شده'}
+            {showCompletedMain
+              ? fp.hideCompletedMainBtn
+              : `${fp.showCompletedMainBtn} (${completedQuests.length})`}
           </button>
         </div>
 
@@ -1567,37 +2017,46 @@ export const QuestsPage: React.FC<Props> = ({
             data-testid="completed-main-quests-list"
             className="bg-[#131C2E]/90 border border-white/[0.05] rounded-[16px] px-3 py-1 divide-y divide-white/[0.05]"
           >
-            {completedQuests.map((item) => {
-              const dynamicReward = calculateDynamicQuestReward(
-                item.rewardMultiplier,
-                profitPerHour,
-                characterLevel,
-                activitySnapshot
-              );
-              return (
-                <div
-                  key={item.id}
-                  className="py-2.5 flex items-center justify-between gap-2.5"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                    <QuestArtworkTile type={item.iconType} dimmed />
-                    <span className="text-[12.5px] font-semibold text-[#8B9BB4] text-right truncate">
-                      {item.titleFa}
-                    </span>
-                  </div>
+            {completedQuests.length === 0 ? (
+              <div className="py-5 text-center text-[12px] font-bold text-slate-400">
+                {lang === 'fa'
+                  ? 'هنوز هیچ ماموریتی تکمیل و دریافت نشده است.'
+                  : 'No quests completed and claimed yet.'}
+              </div>
+            ) : (
+              completedQuests.map((item) => {
+                const dynamicReward = calculateDynamicQuestReward(
+                  item.rewardMultiplier,
+                  profitPerHour,
+                  characterLevel,
+                  activitySnapshot
+                );
+                return (
+                  <div
+                    key={item.id}
+                    className="py-2.5 flex items-center justify-between gap-2.5"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <QuestArtworkTile type={item.iconType} dimmed />
+                      <span className={`text-[12.5px] font-semibold text-[#8B9BB4] ${isRtl ? 'text-right' : 'text-left'} truncate`}>
+                        {getLocalizedCompletedTitle(item)}
+                      </span>
+                    </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
-                    <GoldCoinIcon className="w-3.5 h-3.5 opacity-70 shrink-0" />
-                    <span
-                      dir="ltr"
-                      className="text-[12px] font-bold font-mono-num text-[#8B9BB4]"
-                    >
-                      +{dynamicReward.toLocaleString('en-US')}
-                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span className="text-emerald-400 text-xs font-black">✓</span>
+                      <GoldCoinIcon className="w-3.5 h-3.5 opacity-70 shrink-0" />
+                      <span
+                        dir="ltr"
+                        className="text-[12px] font-bold font-mono-num text-[#8B9BB4]"
+                      >
+                        +{dynamicReward.toLocaleString('en-US')}
+                      </span>
+                    </div>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })
+            )}
           </div>
         )}
       </div>
@@ -1624,8 +2083,8 @@ export const QuestsPage: React.FC<Props> = ({
                     <span className="w-4 h-2.5 rounded-full bg-red-400" />
                   </div>
                 </div>
-                <div className="text-right">
-                  <h3 className="text-[17px] font-black text-white">چالش کد مورس</h3>
+                <div className={isRtl ? 'text-right' : 'text-left'}>
+                  <h3 className="text-[17px] font-black text-white">{fp.morseModalTitle}</h3>
                   <div className="flex items-center gap-2 mt-0.5">
                     <div className="flex items-center gap-1">
                       <GoldCoinIcon className="w-4 h-4" />
@@ -1634,7 +2093,7 @@ export const QuestsPage: React.FC<Props> = ({
                       </span>
                     </div>
                     <span className="text-[11px] font-bold text-slate-400">
-                      • مهلت: ۱ دقیقه ({MORSE_SESSION_DURATION_SECONDS} ثانیه)
+                      • {fp.timeLimitOneMin}
                     </span>
                   </div>
                 </div>
@@ -1652,17 +2111,17 @@ export const QuestsPage: React.FC<Props> = ({
             {/* Challenge Question (Zero Answer or Morse Code Shown) */}
             <div
               data-testid="daily-morse-quest-question"
-              className="bg-[#111827] border border-white/[0.08] rounded-2xl p-4 text-right space-y-1.5"
+              className={`bg-[#111827] border border-white/[0.08] rounded-2xl p-4 ${isRtl ? 'text-right' : 'text-left'} space-y-1.5`}
             >
               <div className="text-[11px] font-extrabold text-amber-400">
-                چالش امروز ({todayCalendar.dateLabelFa}):
+                {fp.todayChallengeLabel}
               </div>
               <p className="text-[13.5px] font-bold text-white leading-relaxed">
-                {todayMorseQuestionFa}
+                {localizedMorseQuestion}
               </p>
             </div>
 
-            {/* Understand CTA -> Goes to Mining Stage with 30s Morse Mode Active */}
+            {/* Understand CTA -> Goes to Mining Stage with Morse Mode Active */}
             <button
               type="button"
               data-testid="morse-challenge-understood-btn"
@@ -1674,14 +2133,14 @@ export const QuestsPage: React.FC<Props> = ({
               }}
               className="w-full py-3.5 rounded-full bg-gradient-to-b from-[#FFCC4D] via-[#FFA928] to-[#F2911B] disabled:opacity-45 text-white font-black text-[15px] shadow-[0_6px_20px_rgba(245,158,11,0.4)] active:scale-95 transition"
             >
-              فهمیدم
+              {fp.understoodBtn}
             </button>
           </div>
         </div>
       )}
 
       {/* =====================================================================
-          MODAL 1: معمای روز (Daily Crypto Question Modal)
+          MODAL 1: Daily Crypto Riddle Modal (15 Languages)
           ===================================================================== */}
       {showRiddleModal && (
         <div
@@ -1697,15 +2156,15 @@ export const QuestsPage: React.FC<Props> = ({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <QuestArtworkTile type="riddle" />
-                <div className="text-right">
-                  <h3 className="text-[18px] font-black text-white">معمای روز</h3>
+                <div className={isRtl ? 'text-right' : 'text-left'}>
+                  <h3 className="text-[18px] font-black text-white">{fp.riddleCardTitle}</h3>
                   <div className="flex items-center gap-1.5 mt-0.5">
                     <GoldCoinIcon className="w-4 h-4" />
                     <span dir="ltr" className="text-xs font-extrabold text-[#FFC83D] font-mono-num">
                       +{riddleReward.toLocaleString('en-US')}
                     </span>
                     <span className="text-[11px] font-bold text-slate-400">
-                      • شانس: {riddleChancesLeft}/{MAX_DAILY_CHALLENGE_ATTEMPTS}
+                      • {fp.chancesLabel}: {riddleChancesLeft}/{MAX_DAILY_CHALLENGE_ATTEMPTS}
                     </span>
                   </div>
                 </div>
@@ -1713,7 +2172,9 @@ export const QuestsPage: React.FC<Props> = ({
 
               <div className="flex items-center gap-2">
                 <span className="px-2.5 py-1 rounded-xl bg-white/10 text-[11px] font-bold text-amber-300">
-                  {activeCalendarRiddleEntry.dateLabelFa}
+                  {lang === 'fa'
+                    ? activeCalendarRiddleEntry.dateLabelFa
+                    : activeCalendarRiddleEntry.dateLabelEn}
                 </span>
                 <button
                   type="button"
@@ -1726,20 +2187,20 @@ export const QuestsPage: React.FC<Props> = ({
             </div>
 
             {/* Question Box */}
-            <div className="bg-[#141D2E] border border-amber-400/25 rounded-2xl p-4 text-right space-y-1.5 shadow-inner">
+            <div className={`bg-[#141D2E] border border-amber-400/25 rounded-2xl p-4 ${isRtl ? 'text-right' : 'text-left'} space-y-1.5 shadow-inner`}>
               <div className="text-[11px] font-extrabold text-amber-400">
-                ❓ سوال روز ({activeCalendarRiddleEntry.dateLabelFa}):
+                ❓ {fp.todayChallengeLabel}
               </div>
               <p className="text-[13.5px] font-bold text-white leading-relaxed">
-                {activeRiddle.questionFa}
+                {localizedActiveRiddle.question}
               </p>
             </div>
 
             {/* 4 Selectable Answer Options */}
             <div className="space-y-2">
-              {activeRiddle.options.map((opt: string, idx: number) => {
+              {localizedActiveRiddle.options.map((opt: string, idx: number) => {
                 const isSelected = selectedRiddleOption === idx;
-                const isCorrectOption = idx === activeRiddle.correctIndex;
+                const isCorrectOption = idx === localizedActiveRiddle.correctIndex;
 
                 let btnStyle =
                   'bg-[#162033] border-white/10 text-white/90 hover:bg-[#1C2840]';
@@ -1764,7 +2225,7 @@ export const QuestsPage: React.FC<Props> = ({
                       setSelectedRiddleOption(idx);
                       setRiddleResultState('idle');
                     }}
-                    className={`w-full px-4 py-3 rounded-2xl border text-right text-[13px] font-bold flex items-center justify-between transition ${btnStyle}`}
+                    className={`w-full px-4 py-3 rounded-2xl border ${isRtl ? 'text-right' : 'text-left'} text-[13px] font-bold flex items-center justify-between gap-2 transition ${btnStyle}`}
                   >
                     <span>{opt}</span>
                     <span
@@ -1782,8 +2243,8 @@ export const QuestsPage: React.FC<Props> = ({
             </div>
 
             {riddleResultState === 'correct' && (
-              <div className="bg-emerald-500/15 border border-emerald-400/40 rounded-2xl p-3 text-right text-xs font-bold text-emerald-200 leading-relaxed">
-                ✅ {activeRiddle.explanationFa}
+              <div className={`bg-emerald-500/15 border border-emerald-400/40 rounded-2xl p-3 ${isRtl ? 'text-right' : 'text-left'} text-xs font-bold text-emerald-200 leading-relaxed`}>
+                ✅ {localizedActiveRiddle.explanation}
               </div>
             )}
 
@@ -1801,8 +2262,8 @@ export const QuestsPage: React.FC<Props> = ({
               className="w-full py-3.5 rounded-full bg-gradient-to-b from-[#FFCC4D] via-[#FFA928] to-[#F2911B] disabled:opacity-45 text-white font-black text-[15px] shadow-[0_6px_20px_rgba(245,158,11,0.45)] active:scale-95 transition"
             >
               {riddleResultState === 'correct'
-                ? 'بستن و بازگشت'
-                : `ثبت پاسخ و دریافت +${riddleReward.toLocaleString('en-US')} سکه`}
+                ? fp.closeBtn
+                : fp.submitAnswerBtn(riddleReward.toLocaleString('en-US'))}
             </button>
           </div>
         </div>
@@ -1869,10 +2330,10 @@ export const QuestsPage: React.FC<Props> = ({
               {/* Top Grab Handle */}
               <div className="w-10 h-1 rounded-full bg-white/15 mx-auto" />
 
-              {/* Clean Minimal Header Row: ONLY Title on Right + Reward & Close on Left (Never Overlaps!) */}
+              {/* Clean Minimal Header Row */}
               <div className="flex items-center justify-between gap-3">
                 <h3 className="text-[16.5px] font-black text-white tracking-tight shrink-0">
-                  معمای تصویری
+                  {fp.visualChartCardTitle}
                 </h3>
 
                 <div className="flex items-center gap-2 shrink-0">
@@ -1885,7 +2346,7 @@ export const QuestsPage: React.FC<Props> = ({
 
                   <button
                     type="button"
-                    aria-label="بستن"
+                    aria-label={fp.closeBtn}
                     onClick={() => setShowChartModal(false)}
                     className="w-8 h-8 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-white/80 hover:text-white flex items-center justify-center text-sm font-bold transition"
                   >
@@ -1894,60 +2355,53 @@ export const QuestsPage: React.FC<Props> = ({
                 </div>
               </div>
 
-              {/* ===============================================================
-                  STAGE 1: MINIMAL, CONCISE TEXT LESSON (بدون کندل — خلاصه و دقیق)
-                  =============================================================== */}
+              {/* STAGE 1: MINIMAL, CONCISE TEXT LESSON */}
               {chartModalStage === 'lesson' ? (
                 <div data-testid="visual-lesson-stage" className="space-y-3.5">
-                  <div className="rounded-2xl bg-[#131D31] border border-white/[0.08] p-4 space-y-3">
-                    {/* Complete, Non-Truncated Title */}
+                  <div className={`rounded-2xl bg-[#131D31] border border-white/[0.08] p-4 space-y-3 ${isRtl ? 'text-right' : 'text-left'}`}>
                     <h4 className="text-[15px] font-black text-white leading-snug">
-                      {activeChart.titleFa}
+                      {localizedChartText.title}
                     </h4>
 
-                    {/* Concise 2-Sentence Lesson */}
                     <p className="text-[13px] font-medium text-[#CBD5E1] leading-[1.8]">
-                      {activeChart.lessonTextFa}
+                      {localizedChartText.lessonText}
                     </p>
 
-                    {/* Minimal 2-Line Key Takeaway */}
                     <div className="pt-2.5 border-t border-white/[0.07] space-y-2 text-[12px]">
                       <div className="flex items-start justify-between gap-2">
-                        <span className="text-[#94A3B8] font-bold shrink-0">نشانه:</span>
-                        <span className="text-white font-bold text-left">{activeChart.whatToLookForFa}</span>
+                        <span className="text-[#94A3B8] font-bold shrink-0">{fp.chartSignalLabel}</span>
+                        <span className={`text-white font-bold ${isRtl ? 'text-left' : 'text-right'}`}>
+                          {localizedChartText.whatToLookFor}
+                        </span>
                       </div>
                       <div className="flex items-start justify-between gap-2">
-                        <span className="text-[#94A3B8] font-bold shrink-0">نتیجه:</span>
+                        <span className="text-[#94A3B8] font-bold shrink-0">{fp.chartOutcomeLabel}</span>
                         <span
-                          className={`font-black text-left ${
+                          className={`font-black ${isRtl ? 'text-left' : 'text-right'} ${
                             activeChart.correctDirection === 'up' ? 'text-[#0ECB81]' : 'text-[#F6465D]'
                           }`}
                         >
-                          {activeChart.actionRuleFa}
+                          {localizedChartText.actionRule}
                         </span>
                       </div>
                     </div>
                   </div>
 
-                  {/* Primary CTA: فهمیدم */}
                   <button
                     type="button"
                     data-testid="visual-lesson-understood-btn"
                     onClick={() => setChartModalStage('chart')}
                     className="w-full min-h-[50px] rounded-2xl bg-gradient-to-l from-[#2563EB] to-[#0284C7] hover:brightness-110 text-white font-black text-[15px] flex items-center justify-center gap-2 shadow-[0_8px_24px_rgba(37,99,235,0.35)] active:scale-[0.98] transition"
                   >
-                    <span>فهمیدم</span>
+                    <span>{fp.understoodBtn}</span>
                   </button>
                 </div>
               ) : (
-                /* ===============================================================
-                   STAGE 2: ULTRA-CLEAN TRADINGVIEW PRO CHART EXAMPLE
-                   =============================================================== */
+                /* STAGE 2: ULTRA-CLEAN TRADINGVIEW PRO CHART EXAMPLE */
                 <div data-testid="visual-chart-stage" className="space-y-3">
-                  {/* Full Non-Truncated Title + Compact Back to Lesson Button */}
                   <div className="flex items-center justify-between gap-2 px-0.5">
                     <h4 className="text-[13.5px] font-black text-white leading-snug">
-                      {activeChart.titleFa}
+                      {localizedChartText.title}
                     </h4>
 
                     {!chartRevealed && (
@@ -1957,7 +2411,7 @@ export const QuestsPage: React.FC<Props> = ({
                         onClick={() => setChartModalStage('lesson')}
                         className="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.10] border border-white/10 text-[11px] font-bold text-[#38BDF8] whitespace-nowrap shrink-0 transition"
                       >
-                        آموزش
+                        {fp.chartLessonBtn}
                       </button>
                     )}
                   </div>
@@ -2095,7 +2549,7 @@ export const QuestsPage: React.FC<Props> = ({
                           fontSize="8"
                           fontWeight="800"
                         >
-                          {activeChart.levelLine.labelFa}
+                          {localizedChartText.levelLabel}
                         </text>
                         <rect
                           x="299"
@@ -2263,7 +2717,7 @@ export const QuestsPage: React.FC<Props> = ({
                         onClick={() => handleSubmitChartPrediction('up')}
                         className="min-h-[50px] px-4 rounded-2xl bg-gradient-to-b from-[#0ECB81]/25 to-[#0ECB81]/12 hover:from-[#0ECB81]/35 hover:to-[#0ECB81]/20 border border-[#0ECB81]/60 text-[#0ECB81] font-black text-[15px] flex items-center justify-center gap-2 shadow-[0_8px_20px_rgba(14,203,129,0.18)] active:scale-95 transition"
                       >
-                        <span>رشد می‌کنه</span>
+                        <span>{fp.chartPredictUpBtn}</span>
                         <span className="text-xs">▲</span>
                       </button>
 
@@ -2274,7 +2728,7 @@ export const QuestsPage: React.FC<Props> = ({
                         onClick={() => handleSubmitChartPrediction('down')}
                         className="min-h-[50px] px-4 rounded-2xl bg-gradient-to-b from-[#F6465D]/25 to-[#F6465D]/12 hover:from-[#F6465D]/35 hover:to-[#F6465D]/20 border border-[#F6465D]/60 text-[#F6465D] font-black text-[15px] flex items-center justify-center gap-2 shadow-[0_8px_20px_rgba(246,70,93,0.18)] active:scale-95 transition"
                       >
-                        <span>می‌ریزه</span>
+                        <span>{fp.chartPredictDownBtn}</span>
                         <span className="text-xs">▼</span>
                       </button>
                     </div>
@@ -2282,7 +2736,7 @@ export const QuestsPage: React.FC<Props> = ({
                     <div className="space-y-2.5">
                       {predictionEval && (
                         <div
-                          className={`rounded-2xl px-3.5 py-2.5 border space-y-1 text-right ${
+                          className={`rounded-2xl px-3.5 py-2.5 border space-y-1 ${isRtl ? 'text-right' : 'text-left'} ${
                             predictionEval.isCorrect
                               ? 'bg-[#0ECB81]/10 border-[#0ECB81]/35'
                               : 'bg-[#F6465D]/10 border-[#F6465D]/35'
@@ -2293,10 +2747,14 @@ export const QuestsPage: React.FC<Props> = ({
                               predictionEval.isCorrect ? 'text-[#0ECB81]' : 'text-[#F6465D]'
                             }`}
                           >
-                            {predictionEval.headlineFa}
+                            {lang === 'fa'
+                              ? predictionEval.headlineFa
+                              : predictionEval.isCorrect
+                                ? fp.chartCorrectHeadline
+                                : fp.chartWrongHeadline}
                           </div>
                           <p className="text-[11.5px] font-semibold text-[#E2E8F0] leading-relaxed">
-                            {activeChart.postRevealAnalysisFa}
+                            {localizedChartText.postRevealAnalysis}
                           </p>
                         </div>
                       )}
@@ -2316,7 +2774,7 @@ export const QuestsPage: React.FC<Props> = ({
                         }}
                         className="w-full min-h-[48px] rounded-2xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-white font-black text-[14px] active:scale-[0.98] transition"
                       >
-                        {TEMPORARY_UNLIMITED_CHART_TEST_MODE ? 'آموزش و چارت بعدی ↻' : 'بستن'}
+                        {fp.closeBtn}
                       </button>
                     </div>
                   )}
@@ -2434,7 +2892,7 @@ export const QuestsPage: React.FC<Props> = ({
                     rel="noopener noreferrer"
                     className="block w-full py-2.5 rounded-[14px] bg-[#2492FF]/20 border border-[#2492FF]/45 text-[#38BDF8] font-black text-[13px] hover:bg-[#2492FF]/30 transition"
                   >
-                    باز کردن لینک ماموریت ({selectedTodo.externalHandle}) ↗
+                    {fp.openQuestLinkBtn(selectedTodo.externalHandle)}
                   </a>
                 </div>
               );
@@ -2446,7 +2904,7 @@ export const QuestsPage: React.FC<Props> = ({
                 dir="ltr"
                 value={secretInput}
                 onChange={(e) => setSecretInput(e.target.value)}
-                placeholder={`Enter Secret Code (${selectedTodo.secretCode})`}
+                placeholder="SECRET CODE"
                 className="w-full bg-[#10192B] border border-white/15 rounded-2xl px-4 py-3 text-sm font-mono-num text-white text-center uppercase"
               />
             )}
@@ -2463,7 +2921,7 @@ export const QuestsPage: React.FC<Props> = ({
               onClick={() => handleCompleteActionSheetQuest(selectedTodo)}
               className="w-full py-3.5 rounded-full bg-gradient-to-b from-[#FFCC4D] via-[#FFA928] to-[#F2911B] text-white font-black text-[15px] shadow-[0_6px_20px_rgba(245,158,11,0.45)] active:scale-95 transition"
             >
-              بررسی و دریافت پاداش
+              {fp.verifyQuestBtn}
             </button>
           </div>
         </div>

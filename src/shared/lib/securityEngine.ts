@@ -2,29 +2,51 @@ import crypto from 'node:crypto';
 
 /**
  * ============================================================================
- * JUSTRATS CRYPTOGRAPHIC & BINARY SECURITY ENGINE (2026-11-07 HARDENED)
+ * RATSRACE CRYPTOGRAPHIC, TON BLOCKCHAIN & HIGH-SCALE SECURITY ENGINE
  * ============================================================================
  * Covers:
  * 1. Binary-level Telegram WebApp `initData` HMAC-SHA256 verification & replay guard
  * 2. Scrypt password hashing (`crypto.scryptSync`) + constant-time `timingSafeEqual`
- * 3. Binary Magic-Byte inspection for uploaded images (PNG IHDR, JPEG SOI, WEBP RIFF)
- * 4. SSRF URL validator for outbound Telegram CDN requests
- * 5. XSS / XML / Prototype Pollution / Injection input sanitization
- * 6. Sliding-window per-IP Rate Limiter & HMAC-SHA256 Session Token signer
+ * 3. Domain-separated HMAC-SHA256 Admin vs User Session Tokens (Zero privilege crossover)
+ * 4. Telegram Bot Webhook `X-Telegram-Bot-Api-Secret-Token` constant-time verifier
+ * 5. TON Address Validator & Raw (`0:hex`) -> Friendly (`UQ...`) CRC16-XMODEM Converter
+ * 6. Real Telegram ID Epoch Account Age Estimator (DOGS-grade curve)
+ * 7. Binary Magic-Byte inspection for uploaded images (PNG IHDR, JPEG SOI, WEBP RIFF)
+ * 8. SSRF URL validator + XSS / XML / Prototype Pollution sanitizers
+ * 9. O(1) Amortized LRU Sliding-Window Rate Limiter (10M+ user CGNAT-safe)
  */
 
 const EPHEMERAL_SERVER_SECRET = crypto.randomBytes(32).toString('hex');
 
+function getMasterSecret(): string {
+  return (
+    process.env.ADMIN_TOKEN_SECRET ||
+    process.env.SESSION_HMAC_SECRET ||
+    process.env.TELEGRAM_BOT_TOKEN ||
+    EPHEMERAL_SERVER_SECRET
+  );
+}
+
+export function getAdminHmacSecret(): Buffer {
+  return crypto
+    .createHmac('sha256', Buffer.from(getMasterSecret(), 'utf8'))
+    .update('ratsrace:admin-session:v2')
+    .digest();
+}
+
+export function getUserHmacSecret(): Buffer {
+  return crypto
+    .createHmac('sha256', Buffer.from(getMasterSecret(), 'utf8'))
+    .update('ratsrace:user-session:v2')
+    .digest();
+}
+
 export function getServerHmacSecret(): string {
-  return process.env.SESSION_HMAC_SECRET || process.env.TELEGRAM_BOT_TOKEN || EPHEMERAL_SERVER_SECRET;
+  return getMasterSecret();
 }
 
 /**
  * 1. BINARY-LEVEL TELEGRAM WEBAPP `initData` HMAC-SHA256 VERIFICATION
- * Per official Telegram Mini Apps specification:
- * - secret_key = HMAC_SHA256(key="WebAppData", data=bot_token) [raw 32-byte binary Buffer]
- * - signature  = HMAC_SHA256(key=secret_key, data=sorted_data_check_string) [raw 32-byte binary Buffer]
- * - Verified via constant-time `crypto.timingSafeEqual` on raw binary Buffers.
  */
 export interface TelegramInitDataValidationResult {
   valid: boolean;
@@ -37,6 +59,7 @@ export interface TelegramInitDataValidationResult {
     language_code?: string;
     is_premium?: boolean;
   };
+  startParam?: string;
   authDateSec?: number;
 }
 
@@ -65,7 +88,7 @@ export function verifyTelegramWebAppInitDataBinary(
   }
 
   const nowUnixSec = options.nowUnixSec ?? Math.floor(Date.now() / 1000);
-  const maxAgeSeconds = options.maxAgeSeconds ?? 86_400; // 24 hours max replay window
+  const maxAgeSeconds = options.maxAgeSeconds ?? 86_400;
   if (authDateSec > nowUnixSec + 60) {
     return { valid: false, reason: 'future_auth_date_skew' };
   }
@@ -73,7 +96,6 @@ export function verifyTelegramWebAppInitDataBinary(
     return { valid: false, reason: 'expired_init_data' };
   }
 
-  // Build alphabetical data-check-string (excluding 'hash')
   const pairs: string[] = [];
   params.forEach((value, key) => {
     if (key !== 'hash') {
@@ -83,7 +105,6 @@ export function verifyTelegramWebAppInitDataBinary(
   pairs.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const dataCheckString = pairs.join('\n');
 
-  // Binary HMAC-SHA256 key derivation: HMAC_SHA256("WebAppData", botToken)
   const secretKeyBuffer: Buffer = crypto
     .createHmac('sha256', Buffer.from('WebAppData', 'utf8'))
     .update(Buffer.from(botToken, 'utf8'))
@@ -107,13 +128,14 @@ export function verifyTelegramWebAppInitDataBinary(
   if (rawUserJson) {
     try {
       const u = JSON.parse(rawUserJson);
-      if (u && typeof u.id === 'number' && Number.isSafeInteger(u.id)) {
+      if (u && typeof u.id === 'number' && Number.isSafeInteger(u.id) && u.id > 0) {
         parsedUser = {
           id: u.id,
           username: typeof u.username === 'string' ? sanitizeUserText(u.username, 64) : undefined,
           first_name: typeof u.first_name === 'string' ? sanitizeUserText(u.first_name, 64) : undefined,
           last_name: typeof u.last_name === 'string' ? sanitizeUserText(u.last_name, 64) : undefined,
-          language_code: typeof u.language_code === 'string' ? sanitizeUserText(u.language_code, 12) : undefined,
+          language_code:
+            typeof u.language_code === 'string' ? sanitizeUserText(u.language_code, 12) : undefined,
           is_premium: Boolean(u.is_premium),
         };
       } else {
@@ -124,16 +146,16 @@ export function verifyTelegramWebAppInitDataBinary(
     }
   }
 
+  const rawStartParam = params.get('start_param');
+
   return {
     valid: true,
     user: parsedUser,
+    startParam: rawStartParam ? sanitizeUserText(rawStartParam, 64) : undefined,
     authDateSec,
   };
 }
 
-/**
- * Helper to construct a valid signed Telegram WebApp initData string (for tests & verification).
- */
 export function createSignedTelegramInitData(
   payload: Record<string, string>,
   botToken: string
@@ -206,14 +228,17 @@ export function verifyPasswordScrypt(candidatePassword: string, storedHash: stri
 }
 
 /**
- * 3. SIGNED ADMIN SESSION TOKENS (HMAC-SHA256)
+ * 3. STRICTLY SEPARATED ADMIN VS USER SESSION TOKENS (HMAC-SHA256)
+ * User tokens use `user.<telegramId>.<exp>.<nonce>.<sig>` signed with `getUserHmacSecret()`.
+ * Admin tokens use `admin.<exp>.<nonce>.<sig>` signed with `getAdminHmacSecret()`.
+ * A user token can NEVER pass `verifySignedAdminToken`.
  */
 export function issueSignedAdminToken(ttlSeconds = 3600): string {
   const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
   const nonce = crypto.randomBytes(12).toString('hex');
   const payload = `admin.${exp}.${nonce}`;
   const sig = crypto
-    .createHmac('sha256', getServerHmacSecret())
+    .createHmac('sha256', getAdminHmacSecret())
     .update(payload)
     .digest('hex');
   return `${payload}.${sig}`;
@@ -232,7 +257,7 @@ export function verifySignedAdminToken(token: string | undefined | null): boolea
 
   const payload = `admin.${expStr}.${nonce}`;
   const expectedSigBuf = crypto
-    .createHmac('sha256', getServerHmacSecret())
+    .createHmac('sha256', getAdminHmacSecret())
     .update(payload)
     .digest();
   const receivedSigBuf = Buffer.from(receivedSigHex, 'hex');
@@ -240,10 +265,87 @@ export function verifySignedAdminToken(token: string | undefined | null): boolea
   return crypto.timingSafeEqual(expectedSigBuf, receivedSigBuf);
 }
 
+export function issueSignedUserToken(telegramId: number, ttlSeconds = 86_400): string {
+  const safeTid = Math.max(1, Math.floor(Number(telegramId) || 0));
+  const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
+  const nonce = crypto.randomBytes(10).toString('hex');
+  const payload = `user.${safeTid}.${exp}.${nonce}`;
+  const sig = crypto
+    .createHmac('sha256', getUserHmacSecret())
+    .update(payload)
+    .digest('hex');
+  return `${payload}.${sig}`;
+}
+
+export function verifySignedUserToken(
+  token: string | undefined | null
+): { valid: boolean; telegramId?: number } {
+  if (!token || typeof token !== 'string') return { valid: false };
+  const parts = token.split('.');
+  if (parts.length !== 5 || parts[0] !== 'user') return { valid: false };
+  const [, tidStr, expStr, nonce, receivedSigHex] = parts;
+  const telegramId = Number.parseInt(tidStr, 10);
+  const exp = Number.parseInt(expStr, 10);
+  if (!Number.isSafeInteger(telegramId) || telegramId <= 0) return { valid: false };
+  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) {
+    return { valid: false };
+  }
+  if (!/^[0-9a-f]{64}$/i.test(receivedSigHex)) return { valid: false };
+
+  const payload = `user.${tidStr}.${expStr}.${nonce}`;
+  const expectedSigBuf = crypto
+    .createHmac('sha256', getUserHmacSecret())
+    .update(payload)
+    .digest();
+  const receivedSigBuf = Buffer.from(receivedSigHex, 'hex');
+  if (expectedSigBuf.byteLength !== receivedSigBuf.byteLength) return { valid: false };
+  if (!crypto.timingSafeEqual(expectedSigBuf, receivedSigBuf)) return { valid: false };
+  return { valid: true, telegramId };
+}
+
 /**
- * 4. BINARY MAGIC-BYTE IMAGE INSPECTOR (FILE UPLOADS & DATA URL HARDENING)
- * Inspects raw binary headers for PNG, JPEG, and WEBP, validates PNG IHDR dimensions,
- * and scans for polyglot XSS payloads (`<script`, `javascript:`, `onload=`, `<svg`).
+ * 4. TELEGRAM WEBHOOK SECRET TOKEN VERIFICATION
+ */
+export function deriveTelegramWebhookSecret(botToken: string, customSecret?: string): string {
+  const trimmedCustom = (customSecret || '').trim();
+  if (trimmedCustom.length >= 12) {
+    return trimmedCustom.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 128);
+  }
+  return crypto
+    .createHmac('sha256', Buffer.from(botToken || 'ratsrace', 'utf8'))
+    .update('ratsrace:telegram-webhook-secret:v1')
+    .digest('hex')
+    .slice(0, 48);
+}
+
+export function verifyTelegramWebhookSecret(
+  receivedHeader: string | undefined,
+  expectedSecret: string
+): boolean {
+  if (!expectedSecret) return true;
+  if (!receivedHeader || typeof receivedHeader !== 'string') return false;
+  const a = Buffer.from(receivedHeader.trim(), 'utf8');
+  const b = Buffer.from(expectedSecret.trim(), 'utf8');
+  if (a.byteLength !== b.byteLength || a.byteLength === 0) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+/**
+ * 5 & 6. ISOMORPHIC TON ADDRESS CRC16-XMODEM & TELEGRAM ID EPOCH UTILITIES
+ */
+export {
+  crc16Xmodem,
+  estimateTelegramAccountAge,
+  rawTonAddressToFriendly,
+  validateTonWalletAddress,
+} from './tonAndTelegramClientUtils';
+export type {
+  TelegramAccountAgeProfile,
+  TonAddressValidationResult,
+} from './tonAndTelegramClientUtils';
+
+/**
+ * 7. BINARY MAGIC-BYTE IMAGE INSPECTOR (FILE UPLOADS & DATA URL HARDENING)
  */
 export interface BinaryImageInspectionResult {
   valid: boolean;
@@ -256,12 +358,11 @@ export interface BinaryImageInspectionResult {
 
 export function inspectImageDataUrlBinary(
   dataUrl: string,
-  maxBytes = 4 * 1024 * 1024 // 4 MB max decoded binary size
+  maxBytes = 4 * 1024 * 1024
 ): BinaryImageInspectionResult {
   if (!dataUrl || typeof dataUrl !== 'string') {
     return { valid: false, reason: 'empty_data_url' };
   }
-  // Max base64 string length check before allocating buffer
   if (dataUrl.length > Math.ceil(maxBytes * 1.45)) {
     return { valid: false, reason: 'payload_exceeds_max_bytes' };
   }
@@ -282,7 +383,6 @@ export function inspectImageDataUrlBinary(
     return { valid: false, reason: 'decoded_buffer_too_large' };
   }
 
-  // Polyglot XSS / HTML / SVG script signature scan inside binary payload
   const asciiSample = buf.subarray(0, Math.min(buf.byteLength, 8192)).toString('latin1').toLowerCase();
   if (
     asciiSample.includes('<script') ||
@@ -294,7 +394,6 @@ export function inspectImageDataUrlBinary(
     return { valid: false, reason: 'polyglot_xss_signature_detected' };
   }
 
-  // Check PNG Magic Bytes: 89 50 4E 47 0D 0A 1A 0A
   const isPng =
     buf[0] === 0x89 &&
     buf[1] === 0x50 &&
@@ -326,7 +425,6 @@ export function inspectImageDataUrlBinary(
     };
   }
 
-  // Check JPEG Magic Bytes: FF D8 FF
   const isJpeg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
   if (isJpeg) {
     if (declaredMime !== 'image/jpeg') {
@@ -339,7 +437,6 @@ export function inspectImageDataUrlBinary(
     };
   }
 
-  // Check WEBP Magic Bytes: "RIFF" (52 49 46 46) at 0..4 and "WEBP" (57 45 42 50) at 8..12
   const isWebp =
     buf[0] === 0x52 &&
     buf[1] === 0x49 &&
@@ -365,7 +462,7 @@ export function inspectImageDataUrlBinary(
 }
 
 /**
- * 5. SSRF URL VALIDATOR FOR TELEGRAM CDN FETCHES
+ * 8. SSRF URL VALIDATOR & INPUT SANITIZERS
  */
 const ALLOWED_TELEGRAM_CDN_HOST_REGEX = /^([a-z0-9-]+\.)*(telesco\.pe|telegram\.org|t\.me)$/i;
 
@@ -379,7 +476,6 @@ export function isSafeTelegramCdnUrl(rawUrl: string | null | undefined): boolean
     if (parsed.username || parsed.password) return false;
     if (parsed.port && parsed.port !== '443') return false;
     const host = parsed.hostname.toLowerCase();
-    // Block IP literals and localhost
     if (/^(\d+\.\d+\.\d+\.\d+|\[.*\]|localhost)$/i.test(host)) {
       return false;
     }
@@ -389,9 +485,6 @@ export function isSafeTelegramCdnUrl(rawUrl: string | null | undefined): boolean
   }
 }
 
-/**
- * 6. XSS, XML, PROTOTYPE POLLUTION & INJECTION SANITIZERS
- */
 export function escapeXmlEntities(raw: string): string {
   return String(raw || '')
     .replace(/&/g, '&amp;')
@@ -404,8 +497,8 @@ export function escapeXmlEntities(raw: string): string {
 export function sanitizeUserText(raw: unknown, maxLength = 80): string {
   if (typeof raw !== 'string') return '';
   return raw
-    .replace(/[\u0000-\u001F\u007F]/g, '') // Strip binary control chars
-    .replace(/<[^>]*>/g, '') // Strip HTML/XML tags
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .replace(/<[^>]*>/g, '')
     .replace(/javascript\s*:/gi, '')
     .replace(/data\s*:\s*text\/html/gi, '')
     .replace(/on[a-z]+\s*=/gi, '')
@@ -431,7 +524,15 @@ export function sanitizeAvatarPath(raw: unknown): string {
   return '/assets/mice/mouse_lvl1.png';
 }
 
-const DANGEROUS_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype', '$where', '$gt', '$lt', '$ne']);
+const DANGEROUS_OBJECT_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  '$where',
+  '$gt',
+  '$lt',
+  '$ne',
+]);
 
 export function stripDangerousKeysDeep<T>(input: T, depth = 0): T {
   if (depth > 8 || input === null || typeof input !== 'object') {
@@ -451,16 +552,19 @@ export function stripDangerousKeysDeep<T>(input: T, depth = 0): T {
 }
 
 /**
- * 7. SLIDING-WINDOW RATE LIMITER
+ * 9. O(1) AMORTIZED LRU SLIDING-WINDOW RATE LIMITER (10M+ USER SCALE)
+ * Never performs O(N) full-map scans on the hot path; evicts oldest LRU key in O(1).
  */
 export class SlidingWindowRateLimiter {
   private readonly buckets = new Map<string, number[]>();
   private readonly windowMs: number;
   private readonly maxRequests: number;
+  private readonly maxTrackedKeys: number;
 
-  constructor(options: { windowMs: number; maxRequests: number }) {
+  constructor(options: { windowMs: number; maxRequests: number; maxTrackedKeys?: number }) {
     this.windowMs = options.windowMs;
     this.maxRequests = options.maxRequests;
+    this.maxTrackedKeys = options.maxTrackedKeys ?? 50_000;
   }
 
   public check(key: string, nowMs = Date.now()): {
@@ -469,7 +573,26 @@ export class SlidingWindowRateLimiter {
     retryAfterSec: number;
   } {
     const cutoff = nowMs - this.windowMs;
-    const timestamps = (this.buckets.get(key) || []).filter((t) => t > cutoff);
+    const existing = this.buckets.get(key);
+    let timestamps: number[];
+
+    if (existing) {
+      // Refresh LRU position in O(1)
+      this.buckets.delete(key);
+      let firstValidIdx = 0;
+      while (firstValidIdx < existing.length && existing[firstValidIdx] <= cutoff) {
+        firstValidIdx++;
+      }
+      timestamps = firstValidIdx > 0 ? existing.slice(firstValidIdx) : existing;
+    } else {
+      timestamps = [];
+      if (this.buckets.size >= this.maxTrackedKeys) {
+        const oldestKey = this.buckets.keys().next().value;
+        if (oldestKey !== undefined) {
+          this.buckets.delete(oldestKey);
+        }
+      }
+    }
 
     if (timestamps.length >= this.maxRequests) {
       const oldest = timestamps[0] || nowMs;
@@ -484,14 +607,6 @@ export class SlidingWindowRateLimiter {
 
     timestamps.push(nowMs);
     this.buckets.set(key, timestamps);
-    if (this.buckets.size > 5000) {
-      // Periodic cleanup of stale IP keys
-      for (const [k, list] of this.buckets.entries()) {
-        if (list.every((t) => t <= cutoff)) {
-          this.buckets.delete(k);
-        }
-      }
-    }
 
     return {
       allowed: true,

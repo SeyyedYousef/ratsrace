@@ -1,14 +1,20 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react';
-import { useGameStore } from '../entities/user/model/useGameStore';
+import {
+  buildCompactCloudStateSnapshot,
+  useGameStore,
+} from '../entities/user/model/useGameStore';
 import { getTranslation, isRtlLanguage } from '../shared/i18n/dictionaries';
 import { getGamificationI18n } from '../shared/i18n/gamificationI18n';
+import { getFullAppPack } from '../shared/i18n/fullAppI18n';
 import { LEVEL_SPECS } from '../shared/config/gameData';
 import {
   calculateDynamicScaledReward,
   calculateStarsWhaleTier,
 } from '../shared/lib/economyEngine';
 import { OFFICIAL_TELEGRAM_STARS_PACKAGES } from '../shared/lib/botOwnerEngine';
+import { estimateTelegramAccountAge } from '../shared/lib/tonAndTelegramClientUtils';
 import { initRealUserMonitoring } from '../shared/lib/performanceMonitor';
+import { initPermanentAssetCache } from '../shared/lib/persistentAssetCache';
 import {
   applyTelegramChromeColors,
   getTelegramWebAppClient,
@@ -121,7 +127,7 @@ const STARS_STORE_CATALOG = [
     titleEn: '🐳 Wall Street Whale Pack (3.00x Airdrop Multiplier)',
     descFa: 'ارتقای فوری به بالاترین طبقه ایردراپ (3.00x) + ۵,۰۰۰,۰۰۰ پنیر + اسکین شاه طلایی',
     descEn: 'Instant 3.00x Whale Airdrop Multiplier + 5M Cheese + Golden King Skin',
-    rewards: { cheese: 5000000, keys: 15, tickets: 10, shields: 5, skinId: 'golden_king' },
+    rewards: { cheese: 5000000, keys: 15, tickets: 10, shields: 5, skinId: 'epic_golden_armor_mogul' },
   },
 ];
 
@@ -131,6 +137,7 @@ export const App: React.FC = () => {
   const lang = useGameStore((s) => s.lang);
   const tickPassiveIncome = useGameStore((s) => s.tickPassiveIncome);
   const evaluateOfflineEarningsOnBoot = useGameStore((s) => s.evaluateOfflineEarningsOnBoot);
+  const syncDaily24HourReset = useGameStore((s) => s.syncDaily24HourReset);
   const syncLanguageOnTelegramStart = useGameStore((s) => s.syncLanguageOnTelegramStart);
   const pendingOfflineCheese = useGameStore((s) => s.pendingOfflineCheese);
   const dismissOfflineModal = useGameStore((s) => s.dismissOfflineModal);
@@ -149,6 +156,9 @@ export const App: React.FC = () => {
   const claimDailyStreak = useGameStore((s) => s.claimDailyStreak);
   const streakDay = useGameStore((s) => s.streakDay);
   const starsSpentTotal = useGameStore((s) => s.starsSpentTotal);
+  const telegramId = useGameStore((s) => s.telegramId);
+  const isTelegramPremium = useGameStore((s) => s.isTelegramPremium);
+  const botNotificationsEnabled = useGameStore((s) => s.botNotificationsEnabled);
   const accountAgeYears = useGameStore((s) => s.accountAgeYears);
   const accountAgeScanned = useGameStore((s) => s.accountAgeScanned);
   const claimAccountAgeReward = useGameStore((s) => s.claimAccountAgeReward);
@@ -156,10 +166,17 @@ export const App: React.FC = () => {
   const buyWithTelegramStars = useGameStore((s) => s.buyWithTelegramStars);
   const characterLevel = useGameStore((s) => s.characterLevel);
   const profitPerHour = useGameStore((s) => s.profitPerHour);
+  const tapBonusPower = useGameStore((s) => s.tapBonusPower);
+  const energyMax = useGameStore((s) => s.energyMax);
   const cardLevels = useGameStore((s) => s.cardLevels);
   const claimedTaskIds = useGameStore((s) => s.claimedTaskIds);
   const negotiationBattlesTotal = useGameStore((s) => s.negotiationBattlesTotal);
   const referralsCount = useGameStore((s) => s.referralsCount);
+  const teddyFriendsCount = useGameStore((s) => s.teddyFriendsCount);
+  const walletAddress = useGameStore((s) => s.walletAddress);
+  const joinedCommunityId = useGameStore((s) => s.joinedCommunityId);
+  const onchainCheckinsCount = useGameStore((s) => s.onchainCheckinsCount);
+  const negotiationWins = useGameStore((s) => s.negotiationWins);
   const totalTapsLifetime = useGameStore((s) => s.totalTapsLifetime);
   const luckyBoxesOpenedTotal = useGameStore((s) => s.luckyBoxesOpenedTotal);
   const toasts = useGameStore((s) => s.toasts);
@@ -173,6 +190,7 @@ export const App: React.FC = () => {
 
   const t = getTranslation(lang);
   const gT = getGamificationI18n(lang);
+  const fT = getFullAppPack(lang);
   const isRtl = isRtlLanguage(lang);
 
   const [splashComplete, setSplashComplete] = useState(() => {
@@ -298,9 +316,19 @@ export const App: React.FC = () => {
     return () => cancelAnimationFrame(rafId);
   }, [flyingCoins.length > 0]);
 
+  // Warm background catalog assets ONLY AFTER Splash finishes so first-time launch never suffers socket contention
+  useEffect(() => {
+    if (!splashComplete) return;
+    const idleTimer = window.setTimeout(() => {
+      void initPermanentAssetCache();
+    }, 1800);
+    return () => window.clearTimeout(idleTimer);
+  }, [splashComplete]);
+
   // Sync /start language priority, verify Telegram WebApp binary HMAC initData, initialize RUM Web Vitals, & evaluate offline profit on boot
   useEffect(() => {
     initRealUserMonitoring();
+    syncDaily24HourReset();
     syncLanguageOnTelegramStart();
     evaluateOfflineEarningsOnBoot();
 
@@ -319,12 +347,157 @@ export const App: React.FC = () => {
       // Ignore on older Telegram clients
     }
 
+    const tryRegisterReferralWithVerifiedIdentity = (authToken?: string) => {
+      try {
+        const searchParams = new URLSearchParams(window.location.search);
+        const rawStartParam =
+          searchParams.get('start') ||
+          searchParams.get('tgWebAppStartParam') ||
+          (tgWebApp as { initDataUnsafe?: { start_param?: string } } | undefined)?.initDataUnsafe
+            ?.start_param ||
+          '';
+        const refMatch = String(rawStartParam).match(/^ref_(\d+)$/i);
+        if (!refMatch?.[1]) return;
+        const st = useGameStore.getState();
+        const inviterTelegramId = refMatch[1];
+        const inviteeTelegramId = String(st.telegramId || '');
+        // Never register synthetic 7.5B guest IDs as referrals in production
+        if (
+          !inviteeTelegramId ||
+          inviterTelegramId === inviteeTelegramId ||
+          Number(inviteeTelegramId) >= 7_200_000_000
+        ) {
+          return;
+        }
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (authToken) headers.Authorization = `Bearer ${authToken}`;
+        fetch('/api/referrals/register', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            inviterTelegramId,
+            inviteeTelegramId,
+            inviteeName: st.telegramDisplayName || st.username || 'Player',
+            inviteeUsername: st.username || 'Player',
+            isPremium: Boolean(st.isTelegramPremium || st.starsSpentTotal > 0),
+            level: st.characterLevel || 1,
+          }),
+        }).catch(() => {});
+      } catch {
+        // Ignore URL parse errors
+      }
+    };
+
+    // Support deep link ?open_tab=friends from Bot PV referral notifications
+    try {
+      const urlParams = new URLSearchParams(window.location.search);
+      if (urlParams.get('open_tab') === 'friends') {
+        useGameStore.getState().setTab('friends');
+      }
+    } catch {
+      // ignore
+    }
+
     if (tgWebApp?.initData) {
       fetch('/api/auth/telegram-webapp', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Telegram-Init-Data': tgWebApp.initData,
+        },
         body: JSON.stringify({ initData: tgWebApp.initData }),
-      }).catch(() => {});
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then(
+          (
+            authData: {
+              ok?: boolean;
+              userToken?: string;
+              isOwner?: boolean;
+              cloudState?: Record<string, unknown> | null;
+              storedProfile?: {
+                level?: number;
+                balanceCoins?: number;
+                lifetimeMinedCoins?: number;
+                profitPerHour?: number;
+                starsSpent?: number;
+                walletAddress?: string | null;
+                referralsCount?: number;
+                streakDay?: number;
+              } | null;
+              referrals?: Array<{
+                id: string;
+                level?: number;
+                unclaimedBonus?: number;
+                isTeddyFriend?: boolean;
+              }>;
+              user?: {
+                id?: number;
+                username?: string;
+                first_name?: string;
+                last_name?: string;
+                is_premium?: boolean;
+                language_code?: string;
+              };
+              accountAge?: { years?: number };
+            } | null
+          ) => {
+            if (!authData?.ok || !authData.user?.id) return;
+            if (authData.userToken) {
+              try {
+                window.sessionStorage.setItem('ratsrace_user_token', authData.userToken);
+              } catch {
+                // ignore storage quota errors
+              }
+            }
+            const verifiedUser = authData.user;
+            const fullName = [verifiedUser.first_name, verifiedUser.last_name]
+              .filter(Boolean)
+              .join(' ')
+              .trim();
+
+            // ROOT MULTI-ACCOUNT FIX: switch storage bucket & isolate state strictly by verified Telegram User ID
+            useGameStore.getState().switchActiveTelegramAccount({
+              telegramId: Number(verifiedUser.id),
+              username: verifiedUser.username,
+              displayName: fullName,
+              isPremium: Boolean(verifiedUser.is_premium),
+              accountAgeYears:
+                authData.accountAge?.years ||
+                estimateTelegramAccountAge(Number(verifiedUser.id)).years,
+              langCode: verifiedUser.language_code,
+              isOwner: Boolean(authData.isOwner),
+              cloudState: authData.cloudState ?? null,
+              storedProfile: authData.storedProfile ?? null,
+            });
+
+            if (Array.isArray(authData.referrals)) {
+              useGameStore.getState().syncReferralsFromServer(authData.referrals);
+            }
+
+            // Register referral AFTER real Telegram ID & HMAC userToken are verified!
+            tryRegisterReferralWithVerifiedIdentity(authData.userToken);
+          }
+        )
+        .catch(() => {});
+    } else {
+      tryRegisterReferralWithVerifiedIdentity();
+      // In non-WebView preview or fallback, still check /api/users/me for referrals & owner flag
+      const curTid = useGameStore.getState().telegramId;
+      if (curTid > 0) {
+        fetch(`/api/users/me?telegramId=${encodeURIComponent(String(curTid))}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((meData) => {
+            if (!meData?.ok) return;
+            if (typeof meData.isOwner === 'boolean') {
+              useGameStore.setState({ isServerVerifiedOwner: meData.isOwner });
+            }
+            if (Array.isArray(meData.referrals)) {
+              useGameStore.getState().syncReferralsFromServer(meData.referrals);
+            }
+          })
+          .catch(() => {});
+      }
     }
 
     fetch('/api/app-config')
@@ -336,6 +509,7 @@ export const App: React.FC = () => {
             config?: Record<string, unknown>;
             botOwnerConfig?: Record<string, unknown>;
             sponsorQuests?: unknown[];
+            educationalVideos?: unknown[];
           } | null
         ) => {
           if (!data?.ok) return;
@@ -351,56 +525,35 @@ export const App: React.FC = () => {
               Array.isArray(data.sponsorQuests) && data.sponsorQuests.length > 0
                 ? (data.sponsorQuests as typeof prev.customSponsorQuests)
                 : prev.customSponsorQuests,
+            educationalVideos: Array.isArray(data.educationalVideos)
+              ? (data.educationalVideos as typeof prev.educationalVideos)
+              : prev.educationalVideos,
           }));
         }
       )
       .catch(() => {});
 
-    // Automatic Referral Attribution when launched via ?start=ref_<inviterId> or Telegram start_param
-    try {
-      const searchParams = new URLSearchParams(window.location.search);
-      const rawStartParam =
-        searchParams.get('start') ||
-        searchParams.get('tgWebAppStartParam') ||
-        (tgWebApp as { initDataUnsafe?: { start_param?: string } } | undefined)?.initDataUnsafe
-          ?.start_param ||
-        '';
-      const refMatch = String(rawStartParam).match(/^ref_(\d+)$/i);
-      if (refMatch?.[1]) {
-        const st = useGameStore.getState();
-        const inviterTelegramId = refMatch[1];
-        const inviteeTelegramId = String(st.telegramId || 918273645);
-        if (inviterTelegramId !== inviteeTelegramId) {
-          fetch('/api/referrals/register', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              inviterTelegramId,
-              inviteeTelegramId,
-              inviteeName: st.telegramDisplayName || st.username || 'Player',
-              inviteeUsername: st.username || 'Player',
-              isPremium: Boolean(st.starsSpentTotal > 0),
-              level: st.characterLevel || 1,
-            }),
-          }).catch(() => {});
-        }
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        syncDaily24HourReset();
+        evaluateOfflineEarningsOnBoot();
       }
-    } catch {
-      // Ignore URL parse errors
-    }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     const timer = window.setInterval(() => {
       tickPassiveIncome();
     }, 1000);
     return () => {
       window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       try {
         tgSettingsBtn?.offClick?.(handleOpenTelegramSettings);
       } catch {
         // Ignore
       }
     };
-  }, [tickPassiveIncome, evaluateOfflineEarningsOnBoot, syncLanguageOnTelegramStart]);
+  }, [tickPassiveIncome, evaluateOfflineEarningsOnBoot, syncDaily24HourReset, syncLanguageOnTelegramStart]);
 
   // Dynamic Telegram Mini App Top Header, Background, and Bottom Bar Colors per Tab, City District, Morse Mode, and Splash
   useEffect(() => {
@@ -463,81 +616,127 @@ export const App: React.FC = () => {
     };
   }, [activeTab, citySubScreen, setTab, setCitySubScreen]);
 
-  // Connect to Firebase Firestore asynchronously after initial paint so 500KB+ Firebase SDK never blocks LCP/INP
+  // Debounced player state sync to RatsRace SQLite WAL backend + pagehide/30s heartbeat flush
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      import('../shared/lib/firebaseClient')
-        .then((fb) => fb.testFirestoreConnectionOnce())
-        .catch(() => {});
-    }, 1200);
-    return () => window.clearTimeout(timer);
-  }, []);
+    const flushPlayerSync = (keepalive = false) => {
+      const state = useGameStore.getState();
+      const tid = Number(state.telegramId || 0);
+      if (!tid) return;
+      // Avoid polluting SQLite with temporary synthetic guest IDs while Telegram initData auth is in flight
+      const tgInitData = getTelegramWebAppClient()?.initData;
+      if (tgInitData && tid >= 7_200_000_000) return;
 
-  useEffect(() => {
-    const state = useGameStore.getState();
-    const botStartedAt = state.botStartedAtTimestamp || Date.now() - 11 * 86400 * 1000;
-    const daysInBot = Math.max(1, Math.floor((Date.now() - botStartedAt) / (86400 * 1000)) + 1);
-    const ownedSkins = state.ownedSkins || [];
-    const teddyCount =
-      (ownedSkins.includes('teddy_friend_1') ? 1 : 0) +
-      (ownedSkins.includes('teddy_friend_5') ? 5 : 0);
-    const syncPayload = {
-      telegramId: Number(state.telegramId || 918273645),
-      username: state.username || 'JustRats_Trader',
-      telegramDisplayName: state.telegramDisplayName || 'Trader',
-      walletAddress: state.walletAddress || '',
-      characterLevel,
-      balanceCheese: Math.floor(state.balanceCheese),
-      lifetimeMinedCheese: Math.floor(state.lifetimeMinedCheese),
-      profitPerHour: Math.floor(profitPerHour),
-      starsSpentTotal,
-      starsPurchasesCount: starsSpentTotal > 0 ? 1 : 0,
-      daysInBot,
-      streakDay,
-      accountAgeYears: accountAgeYears || 3,
-      referralsCount,
-      teddyFriendsBought: teddyCount,
-      luckyBoxesOpenedTotal,
-      onchainCheckinsCount: state.onchainCheckinsCount || 0,
-      joinedCommunityId: state.joinedCommunityId || '',
-      epicItemsCount: Math.max(1, ownedSkins.length),
-      premiumItemsCount: ownedSkins.length,
-      basicItemsCount: characterLevel,
-      collectionAirdropPoints: ownedSkins.length * 250 + characterLevel * 100,
-      isBanned: false,
-    };
-
-    import('../shared/lib/firebaseClient')
-      .then((fb) => fb.syncUserProfileToFirestore(syncPayload))
-      .catch(() => {});
-
-    fetch('/api/users/sync', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...syncPayload,
+      const botStartedAt = state.botStartedAtTimestamp || Date.now();
+      const daysInBot = Math.max(1, Math.floor((Date.now() - botStartedAt) / (86400 * 1000)) + 1);
+      const ownedSkins = state.ownedSkins || [];
+      const legacyTeddyCount =
+        (ownedSkins.includes('teddy_friend_1') ? 1 : 0) +
+        (ownedSkins.includes('teddy_friend_5') ? 5 : 0);
+      const teddyCount = Math.max(state.teddyFriendsCount || 0, legacyTeddyCount);
+      const syncPayload = {
+        telegramId: tid,
+        username: state.username || 'RatsRace_Player',
+        telegramDisplayName: state.telegramDisplayName || 'Racer',
+        walletAddress: state.walletAddress || '',
+        characterLevel: state.characterLevel,
+        balanceCheese: Math.floor(state.balanceCheese),
+        lifetimeMinedCheese: Math.floor(state.lifetimeMinedCheese),
+        profitPerHour: Math.floor(state.profitPerHour),
+        starsSpentTotal: state.starsSpentTotal,
+        starsPurchasesCount: state.starsPurchasesCount || 0,
+        daysInBot,
+        streakDay: state.streakDay,
+        accountAgeYears: state.accountAgeYears || 1,
+        isTelegramPremium: Boolean(state.isTelegramPremium),
+        lang: state.lang,
+        botNotificationsEnabled: Boolean(state.botNotificationsEnabled),
+        referralsCount: state.referralsCount,
+        teddyFriendsBought: teddyCount,
+        luckyBoxesOpenedTotal: state.luckyBoxesOpenedTotal,
+        onchainCheckinsCount: state.onchainCheckinsCount || 0,
+        joinedCommunityId: state.joinedCommunityId || '',
+        epicItemsCount: Math.max(0, ownedSkins.length - 1),
+        premiumItemsCount: Math.max(0, ownedSkins.length - 1),
+        basicItemsCount: state.characterLevel,
+        collectionAirdropPoints: ownedSkins.length * 250 + state.characterLevel * 100,
         negotiationWins: state.negotiationWins || 0,
         negotiationTotalWonCheese: state.negotiationTotalWonCheese || 0,
-      }),
-    }).catch(() => {});
+        isBanned: false,
+        stateSnapshot: buildCompactCloudStateSnapshot(state),
+      };
 
-    // Backup critical player state to Telegram Native CloudStorage (Bot API 6.9+)
-    syncSnapshotToTelegramCloudStorage({
-      telegramId: syncPayload.telegramId,
-      characterLevel: syncPayload.characterLevel,
-      balanceCheese: syncPayload.balanceCheese,
-      profitPerHour: syncPayload.profitPerHour,
-      walletAddress: state.walletAddress,
-      updatedAt: Date.now(),
-    });
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (tgInitData) {
+        headers['X-Telegram-Init-Data'] = tgInitData;
+      }
+      try {
+        const userTok = window.sessionStorage.getItem('ratsrace_user_token');
+        if (userTok) {
+          headers.Authorization = `Bearer ${userTok}`;
+          headers['X-User-Token'] = userTok;
+        }
+      } catch {
+        // ignore
+      }
+
+      fetch('/api/users/sync', {
+        method: 'POST',
+        headers,
+        keepalive,
+        body: JSON.stringify(syncPayload),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((syncRes) => {
+          if (!syncRes?.ok) return;
+          if (Array.isArray(syncRes.referrals)) {
+            useGameStore.getState().syncReferralsFromServer(syncRes.referrals);
+          }
+        })
+        .catch(() => {});
+
+      if (!keepalive) {
+        syncSnapshotToTelegramCloudStorage({
+          telegramId: syncPayload.telegramId,
+          characterLevel: syncPayload.characterLevel,
+          balanceCheese: syncPayload.balanceCheese,
+          profitPerHour: syncPayload.profitPerHour,
+          walletAddress: state.walletAddress,
+          updatedAt: Date.now(),
+        });
+      }
+    };
+
+    const syncTimer = window.setTimeout(() => flushPlayerSync(false), 1500);
+    const heartbeatTimer = window.setInterval(() => flushPlayerSync(false), 30_000);
+    const handleHideFlush = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPlayerSync(true);
+      }
+    };
+    document.addEventListener('visibilitychange', handleHideFlush);
+
+    return () => {
+      window.clearTimeout(syncTimer);
+      window.clearInterval(heartbeatTimer);
+      document.removeEventListener('visibilitychange', handleHideFlush);
+    };
   }, [
+    telegramId,
     characterLevel,
     profitPerHour,
     starsSpentTotal,
     streakDay,
     referralsCount,
+    teddyFriendsCount,
+    walletAddress,
+    joinedCommunityId,
+    onchainCheckinsCount,
+    negotiationWins,
     luckyBoxesOpenedTotal,
     accountAgeYears,
+    isTelegramPremium,
+    lang,
+    botNotificationsEnabled,
   ]);
 
   const whaleTier = calculateStarsWhaleTier(starsSpentTotal);
@@ -787,130 +986,151 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* MODAL 2: X Empire Level Up Celebration Modal (Exact Video 1 00:14-00:18 Match) */}
+      {/* MODAL 2: X Empire Level Up Celebration Modal (Localized across all 15 languages) */}
       {levelUpSpec && (
-        <div className="fixed inset-0 z-50 bg-[#131C31]/95 backdrop-blur-md flex items-center justify-center p-4">
+        <div
+          dir={isRtl ? 'rtl' : 'ltr'}
+          className="fixed inset-0 z-50 bg-[#131C31]/95 backdrop-blur-md flex items-center justify-center p-4"
+        >
           <div className="relative bg-gradient-to-b from-[#1B2A4A] to-[#131C31] border border-white/15 rounded-3xl max-w-sm w-full p-5 text-center space-y-3 shadow-2xl overflow-hidden">
             <div className="w-40 h-40 rounded-full bg-emerald-500/20 blur-3xl mx-auto absolute -top-10 left-1/2 -translate-x-1/2 pointer-events-none" />
             <img
-              src={levelUpSpec.image}
+              src={
+                levelUpSpec.image.startsWith('/assets/mice/')
+                  ? `${levelUpSpec.image}?v=75`
+                  : levelUpSpec.image
+              }
               alt={levelUpSpec.title_en}
               width={112}
               height={112}
               loading="lazy"
               decoding="async"
-              className="relative z-10 w-28 h-28 rounded-2xl mx-auto object-cover object-top border-2 border-emerald-400/60 shadow-lg"
+              className="relative z-10 w-28 h-28 rounded-2xl mx-auto object-contain object-top border-2 border-emerald-400/60 shadow-lg"
             />
             <h3 className="text-3xl font-extrabold text-white tracking-tight">
-              Level {levelUpSpec.level}
+              {fT.levelUpTitle(levelUpSpec.level)}
             </h3>
             <div className="text-xs font-bold text-slate-300">
               &ldquo;{lang === 'fa' ? levelUpSpec.title_fa : levelUpSpec.title_en}&rdquo;
             </div>
             <div className="text-xs font-bold text-amber-300">
-              🔥 New improves available! (+{levelUpSpec.rewardCheese.toLocaleString()} Coins)
+              🔥 {fT.levelUpNewImproves(levelUpSpec.rewardCheese.toLocaleString('en-US'))}
             </div>
-            <p className="text-[11px] text-emerald-300 font-semibold">
-              {levelUpSpec.unlocks_fa}
-            </p>
+            {lang === 'fa' && (
+              <p className="text-[11px] text-emerald-300 font-semibold">
+                {levelUpSpec.unlocks_fa}
+              </p>
+            )}
             <button
               onClick={dismissLevelUpModal}
               className="w-full py-3 rounded-2xl bg-[#22C55E] hover:bg-[#16A34A] text-white font-extrabold text-sm shadow-lg transition active:scale-95"
             >
-              I&apos;m good!
+              {fT.levelUpContinueBtn}
             </button>
           </div>
         </div>
       )}
 
       {/* MODAL 3: Boosters & Upgrades Modal */}
-      {showBoostModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-[#12121A] border border-amber-500/40 rounded-3xl max-w-sm w-full p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-black text-amber-300">🚀 {t.boost_btn}</h3>
-              <button
-                onClick={() => setShowBoostModal(false)}
-                className="w-7 h-7 rounded-full bg-white/10 text-xs"
-              >
-                ✕
-              </button>
-            </div>
+      {showBoostModal && (() => {
+        const multitapCost = Math.round(2500 * Math.pow(1.8, Math.floor(tapBonusPower / 2)));
+        const energyCapCost = Math.round(
+          3000 * Math.pow(1.85, Math.max(0, Math.floor((energyMax - 1000) / 500)))
+        );
+        return (
+          <div
+            dir={isRtl ? 'rtl' : 'ltr'}
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+          >
+            <div className="bg-[#12121A] border border-amber-500/40 rounded-3xl max-w-sm w-full p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-black text-amber-300">🚀 {t.boost_btn}</h3>
+                <button
+                  onClick={() => setShowBoostModal(false)}
+                  className="w-7 h-7 rounded-full bg-white/10 text-xs"
+                >
+                  ✕
+                </button>
+              </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                onClick={() => {
-                  const ok = useFreeRefill();
-                  if (ok) {
-                    addToast(lang === 'fa' ? 'انرژی فول شد!' : 'Energy Refilled!', '⚡ 100%', 'success');
-                    setShowBoostModal(false);
-                  }
-                }}
-                className="bg-[#181826] border border-cyan-500/35 rounded-2xl p-3 text-right"
-              >
-                <div className="text-xl">⚡</div>
-                <div className="text-xs font-black text-white mt-1">
-                  {lang === 'fa' ? 'شارژ کامل رایگان' : 'Full Energy'}
-                </div>
-                <div className="text-[10px] text-cyan-400 font-mono-num">
-                  {freeRefillsRemaining} / 3 {lang === 'fa' ? 'باقی‌مانده' : 'Left'}
-                </div>
-              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  onClick={() => {
+                    const ok = useFreeRefill();
+                    if (ok) {
+                      addToast(fT.boostFullEnergy, '⚡ 100%', 'success');
+                      setShowBoostModal(false);
+                    }
+                  }}
+                  className={`bg-[#181826] border border-cyan-500/35 rounded-2xl p-3 ${isRtl ? 'text-right' : 'text-left'}`}
+                >
+                  <div className="text-xl">⚡</div>
+                  <div className="text-xs font-black text-white mt-1">
+                    {fT.boostFullEnergy}
+                  </div>
+                  <div className="text-[10px] text-cyan-400 font-mono-num">
+                    {freeRefillsRemaining} / 3 {fT.boostRemaining}
+                  </div>
+                </button>
 
-              <button
-                onClick={() => {
-                  const ok = activateTurbo();
-                  if (ok) {
-                    addToast(
-                      lang === 'fa' ? '🔥 حالت توربو ۵x فعال شد!' : '🔥 5x Turbo Activated!',
-                      '20 Seconds Zero-Energy 5x Tap!',
-                      'levelup'
-                    );
-                    setShowBoostModal(false);
-                  }
-                }}
-                className="bg-[#181826] border border-amber-500/35 rounded-2xl p-3 text-right"
-              >
-                <div className="text-xl">🔥</div>
-                <div className="text-xs font-black text-white mt-1">
-                  {lang === 'fa' ? 'توربو ۵ برابر (۲۰ ثانیه)' : '5x Turbo Mode'}
-                </div>
-                <div className="text-[10px] text-amber-400 font-mono-num">
-                  {turboBoostsRemaining} / 3 {lang === 'fa' ? 'باقی‌مانده' : 'Left'}
-                </div>
-              </button>
-            </div>
+                <button
+                  onClick={() => {
+                    const ok = activateTurbo();
+                    if (ok) {
+                      addToast(`🔥 ${fT.boostTurboMode}`, '20s 5x Tap!', 'levelup');
+                      setShowBoostModal(false);
+                    }
+                  }}
+                  className={`bg-[#181826] border border-amber-500/35 rounded-2xl p-3 ${isRtl ? 'text-right' : 'text-left'}`}
+                >
+                  <div className="text-xl">🔥</div>
+                  <div className="text-xs font-black text-white mt-1">
+                    {fT.boostTurboMode}
+                  </div>
+                  <div className="text-[10px] text-amber-400 font-mono-num">
+                    {turboBoostsRemaining} / 3 {fT.boostRemaining}
+                  </div>
+                </button>
+              </div>
 
-            <div className="space-y-2 pt-1">
-              <button
-                onClick={() => {
-                  const ok = upgradeMultitap(15000);
-                  if (ok) addToast(lang === 'fa' ? 'قدرت تپ ارتقا یافت!' : 'Multitap Upgraded!', '+2/tap', 'success');
-                }}
-                className="w-full p-3 rounded-2xl bg-[#181826] border border-white/10 flex items-center justify-between text-xs font-bold"
-              >
-                <span>👆 {lang === 'fa' ? 'ارتقای قدرت پنجه (+2/tap)' : 'Upgrade Multitap (+2/tap)'}</span>
-                <span className="font-mono-num text-amber-300">🧀 15,000</span>
-              </button>
+              <div className="space-y-2 pt-1">
+                <button
+                  onClick={() => {
+                    const ok = upgradeMultitap(multitapCost);
+                    if (ok) addToast(fT.boostUpgradeTap, '+2/tap', 'success');
+                  }}
+                  className="w-full p-3 rounded-2xl bg-[#181826] border border-white/10 flex items-center justify-between text-xs font-bold"
+                >
+                  <span>👆 {fT.boostUpgradeTap}</span>
+                  <span dir="ltr" className="font-mono-num text-amber-300">
+                    🧀 {multitapCost.toLocaleString('en-US')}
+                  </span>
+                </button>
 
-              <button
-                onClick={() => {
-                  const ok = upgradeEnergyCap(20000);
-                  if (ok) addToast(lang === 'fa' ? 'سقف انرژی افزایش یافت!' : 'Energy Cap Upgraded!', '+500 ⚡', 'success');
-                }}
-                className="w-full p-3 rounded-2xl bg-[#181826] border border-white/10 flex items-center justify-between text-xs font-bold"
-              >
-                <span>🔋 {lang === 'fa' ? 'افزایش ظرفیت باتری (+500)' : 'Upgrade Energy Limit (+500)'}</span>
-                <span className="font-mono-num text-amber-300">🧀 20,000</span>
-              </button>
+                <button
+                  onClick={() => {
+                    const ok = upgradeEnergyCap(energyCapCost);
+                    if (ok) addToast(fT.boostUpgradeEnergy, '+500 ⚡', 'success');
+                  }}
+                  className="w-full p-3 rounded-2xl bg-[#181826] border border-white/10 flex items-center justify-between text-xs font-bold"
+                >
+                  <span>🔋 {fT.boostUpgradeEnergy}</span>
+                  <span dir="ltr" className="font-mono-num text-amber-300">
+                    🧀 {energyCapCost.toLocaleString('en-US')}
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* MODAL 4: Candle Sliding Puzzle Modal (Golden Key) */}
       {showCandlePuzzleModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+        <div
+          dir={isRtl ? 'rtl' : 'ltr'}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+        >
           <div className="bg-[#12121A] border border-amber-500/40 rounded-3xl max-w-sm w-full p-4 space-y-3 text-center">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-black text-amber-300">🔑 {t.candle_puzzle_btn}</h3>
@@ -964,7 +1184,7 @@ export const App: React.FC = () => {
                     totalTapsLifetime,
                     luckyBoxesOpenedTotal,
                   },
-                  minFloor: 75_000,
+                  minFloor: 3_500,
                 });
                 const ok = solveCandlePuzzle(dynamicPuzzleCheese);
                 if (ok) {
@@ -979,11 +1199,8 @@ export const App: React.FC = () => {
               className="w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 disabled:opacity-40 text-black font-black text-xs"
             >
               {candlePuzzleSolvedToday
-                ? lang === 'fa'
-                  ? '✅ پازل امروز حل شده است'
-                  : '✅ Solved Today'
-                : lang === 'fa'
-                ? `دریافت +۱ کلید طلایی و +${calculateDynamicScaledReward({
+                ? fT.statusCompleted
+                : `+1 🔑 & +${calculateDynamicScaledReward({
                     multiplier: 0.25,
                     characterLevel,
                     profitPerHour,
@@ -996,9 +1213,8 @@ export const App: React.FC = () => {
                       totalTapsLifetime,
                       luckyBoxesOpenedTotal,
                     },
-                    minFloor: 75_000,
-                  }).toLocaleString('en-US')} سکه`
-                : 'Claim +1 Golden Key & Dynamic Cheese'}
+                    minFloor: 3_500,
+                  }).toLocaleString('en-US')} 🧀`}
             </button>
           </div>
         </div>
@@ -1006,11 +1222,14 @@ export const App: React.FC = () => {
 
       {/* MODAL 5: Daily Streak Calendar Modal */}
       {showDailyStreakModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+        <div
+          dir={isRtl ? 'rtl' : 'ltr'}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+        >
           <div className="bg-[#12121A] border border-orange-500/40 rounded-3xl max-w-sm w-full p-4 space-y-3 text-center">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-black text-orange-400">
-                🔥 {lang === 'fa' ? `تقویم وفاداری روزانه (روز ${streakDay})` : `Daily Streak (Day ${streakDay})`}
+                🔥 {fT.dailyStreakModalTitle} ({streakDay})
               </h3>
               <button
                 onClick={() => setShowDailyStreakModal(false)}
@@ -1034,14 +1253,14 @@ export const App: React.FC = () => {
                     totalTapsLifetime,
                     luckyBoxesOpenedTotal,
                   },
-                  minFloor: d * 25_000,
+                  minFloor: d * 1_500,
                 });
                 const compactDayReward =
                   dayReward >= 1_000_000_000
                     ? `${Number((dayReward / 1_000_000_000).toFixed(1))}B`
                     : dayReward >= 1_000_000
                     ? `${Number((dayReward / 1_000_000).toFixed(1))}M`
-                    : `${Math.round(dayReward / 1000)}K`;
+                    : `${(dayReward / 1000).toFixed(dayReward >= 10_000 ? 0 : 1)}K`;
                 return (
                   <div
                     key={d}
@@ -1051,8 +1270,8 @@ export const App: React.FC = () => {
                         : 'bg-[#181826] border-white/10 text-slate-400'
                     }`}
                   >
-                    <div>Day {d}</div>
-                    <div className="text-amber-300 font-black mt-0.5">+{compactDayReward}</div>
+                    <div>D{d}</div>
+                    <div dir="ltr" className="text-amber-300 font-black mt-0.5">+{compactDayReward}</div>
                   </div>
                 );
               })}
@@ -1062,22 +1281,18 @@ export const App: React.FC = () => {
                 const reward = claimDailyStreak();
                 if (reward > 0) {
                   addToast(
-                    lang === 'fa' ? '🔥 پاداش حضور روزانه دریافت شد!' : '🔥 Daily Streak Claimed!',
-                    `+${reward.toLocaleString()} 🧀 & +1 🎟️`,
+                    fT.dailyStreakModalTitle,
+                    `+${reward.toLocaleString('en-US')} 🧀 & +1 🎟️`,
                     'levelup'
                   );
                 } else {
-                  addToast(
-                    lang === 'fa' ? 'قبلاً دریافت شده' : 'Already Claimed Today',
-                    lang === 'fa' ? 'فردا دوباره سر بزنید!' : 'Come back tomorrow!',
-                    'warning'
-                  );
+                  addToast(fT.statusCompleted, '', 'warning');
                 }
                 setShowDailyStreakModal(false);
               }}
               className="w-full py-2.5 rounded-xl bg-gradient-to-r from-orange-400 to-amber-500 text-black font-black text-xs"
             >
-              🎁 {lang === 'fa' ? 'دریافت جایزه امروز' : 'Claim Daily Streak'}
+              🎁 {fT.dailyStreakClaimBtn}
             </button>
           </div>
         </div>
@@ -1085,12 +1300,15 @@ export const App: React.FC = () => {
 
       {/* MODAL 6: Telegram Stars VIP Storefront */}
       {showStarsStoreModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+        <div
+          dir={isRtl ? 'rtl' : 'ltr'}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+        >
           <div className="bg-[#12121A] border border-purple-500/50 rounded-3xl max-w-md w-full p-4 space-y-3 max-h-[88vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-black text-purple-300">
-                  ⭐ {lang === 'fa' ? 'فروشگاه VIP استارز تلگرام' : 'Telegram Stars VIP Store'}
+                  ⭐ {fT.starsStoreTitle}
                 </h3>
                 <div className="text-[10px] text-amber-300 font-bold">
                   {lang === 'fa' ? whaleTier.labelFa : whaleTier.labelEn}
@@ -1121,11 +1339,6 @@ export const App: React.FC = () => {
                   <button
                     onClick={() => {
                       buyWithTelegramStars(item.sku, item.stars, item.rewards);
-                      addToast(
-                        lang === 'fa' ? '⭐ خرید VIP استارز انجام شد!' : '⭐ Stars Purchase Complete!',
-                        `+${item.stars} ⭐ Airdrop Weight`,
-                        'stars'
-                      );
                       setShowStarsStoreModal(false);
                     }}
                     className="px-3 py-2 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 text-white font-black text-xs whitespace-nowrap"
@@ -1140,7 +1353,7 @@ export const App: React.FC = () => {
             <div className="pt-2 border-t border-white/10 space-y-2">
               <div className="flex items-center justify-between px-1">
                 <span className="text-[11px] font-black text-emerald-300">
-                  {lang === 'fa' ? 'انتخاب بسته ستاره‌های تلگرام' : 'Select Telegram Stars Package'}
+                  {lang === 'fa' ? 'انتخاب بسته ستاره‌های تلگرام' : 'Telegram Stars Packages'}
                 </span>
                 <span className="text-[10px] text-slate-400 font-mono-num">Official Rates</span>
               </div>
@@ -1151,15 +1364,8 @@ export const App: React.FC = () => {
                     type="button"
                     onClick={() => {
                       buyWithTelegramStars(`stars_pack_${pkg.stars}`, pkg.stars, {
-                        cheese: pkg.stars * 2500,
+                        cheese: pkg.stars * 500,
                       });
-                      addToast(
-                        lang === 'fa'
-                          ? `⭐ بسته ${pkg.labelFa} فعال شد!`
-                          : `⭐ ${pkg.stars.toLocaleString('en-US')} Stars Activated!`,
-                        `${pkg.priceDisplay} • +${(pkg.stars * 2500).toLocaleString('en-US')} 🪙`,
-                        'stars'
-                      );
                       setShowStarsStoreModal(false);
                     }}
                     className="w-full px-3.5 py-2.5 flex items-center justify-between hover:bg-white/[0.04] active:bg-white/[0.08] transition text-xs"
@@ -1182,59 +1388,69 @@ export const App: React.FC = () => {
       )}
 
       {/* MODAL 7: DOGS / PAWS Style Telegram Account Age Scanner */}
-      {showAccountScannerModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-[#12121A] border border-emerald-500/40 rounded-3xl max-w-sm w-full p-4 space-y-3 text-center">
-            <div className="text-4xl">🏅</div>
-            <h3 className="text-sm font-black text-emerald-400">
-              {lang === 'fa'
-                ? 'اسکنر قدمت اکانت تلگرام و وفاداری (DOGS Scanner)'
-                : 'Telegram OG Account Age Scanner'}
-            </h3>
-            <div className="bg-[#09090D] border border-white/10 rounded-2xl p-3 text-right text-xs space-y-1.5">
-              <div>
-                • {lang === 'fa' ? 'قدمت اکانت تلگرام:' : 'Account Age:'}{' '}
-                <strong className="text-amber-300">{accountAgeYears} Years (Top 8% OG)</strong>
+      {showAccountScannerModal && (() => {
+        const ogMeta = estimateTelegramAccountAge(telegramId);
+        return (
+          <div
+            dir={isRtl ? 'rtl' : 'ltr'}
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+          >
+            <div className="bg-[#12121A] border border-emerald-500/40 rounded-3xl max-w-sm w-full p-4 space-y-3 text-center">
+              <div className="text-4xl">🏅</div>
+              <h3 className="text-sm font-black text-emerald-400">
+                {lang === 'fa'
+                  ? 'اسکنر قدمت اکانت تلگرام و وفاداری (OG Scanner)'
+                  : 'Telegram OG Account Age Scanner'}
+              </h3>
+              <div className={`bg-[#09090D] border border-white/10 rounded-2xl p-3 ${isRtl ? 'text-right' : 'text-left'} text-xs space-y-1.5`}>
+                <div>
+                  • {lang === 'fa' ? 'قدمت اکانت تلگرام:' : 'Account Age:'}{' '}
+                  <strong className="text-amber-300">
+                    {accountAgeYears} Years ({lang === 'fa' ? ogMeta.cohortBadgeFa : ogMeta.cohortBadgeEn})
+                  </strong>
+                </div>
+                <div>
+                  • Telegram Premium:{' '}
+                  <strong className={isTelegramPremium ? 'text-cyan-300' : 'text-slate-400'}>
+                    {isTelegramPremium
+                      ? 'Active ✅ (+15K 🧀)'
+                      : lang === 'fa'
+                        ? 'اکانت استاندارد (پرمیوم: +15K 🧀)'
+                        : 'Standard (Premium: +15K 🧀)'}
+                  </strong>
+                </div>
+                <div>
+                  • {lang === 'fa' ? 'روز ورود در سال ۳۶۵ روزه:' : '365-Day Cohort:'}{' '}
+                  <strong className="text-emerald-400">Day #{joinDayOfYear}</strong>
+                </div>
               </div>
-              <div>
-                • Telegram Premium: <strong className="text-cyan-300">Active ✅ (+100K 🧀)</strong>
-              </div>
-              <div>
-                • {lang === 'fa' ? 'روز ورود در سال ۳۶۵ روزه:' : '365-Day Cohort:'}{' '}
-                <strong className="text-emerald-400">Day #{joinDayOfYear}</strong>
-              </div>
+              <button
+                onClick={() => {
+                  const ok = claimAccountAgeReward();
+                  if (ok) {
+                    const bonusCheese = accountAgeYears * 2500 + (isTelegramPremium ? 15000 : 0);
+                    addToast(
+                      lang === 'fa' ? '🏅 پاداش قدمت اکانت دریافت شد!' : '🏅 OG Reward Claimed!',
+                      `+${bonusCheese.toLocaleString('en-US')} 🧀 & +1 🔑`,
+                      'levelup'
+                    );
+                  } else {
+                    addToast(fT.statusCompleted, 'OG Verified ✅', 'success');
+                  }
+                  setShowAccountScannerModal(false);
+                }}
+                className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-400 to-cyan-500 text-black font-black text-xs"
+              >
+                {accountAgeScanned
+                  ? fT.statusCompleted
+                  : lang === 'fa'
+                    ? 'دریافت پاداش قدمت +۱ کلید طلایی'
+                    : 'Claim OG Reward + 1 Key'}
+              </button>
             </div>
-            <button
-              onClick={() => {
-                const ok = claimAccountAgeReward();
-                if (ok) {
-                  addToast(
-                    lang === 'fa' ? '🏅 پاداش قدمت اکانت دریافت شد!' : '🏅 OG Reward Claimed!',
-                    `+${(accountAgeYears * 45000).toLocaleString()} 🧀 & +1 🔑`,
-                    'levelup'
-                  );
-                } else {
-                  addToast(
-                    lang === 'fa' ? 'قبلاً اسکن شده است' : 'Already Claimed',
-                    'OG Verified ✅',
-                    'success'
-                  );
-                }
-                setShowAccountScannerModal(false);
-              }}
-              className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-400 to-cyan-500 text-black font-black text-xs"
-            >
-              {accountAgeScanned
-                ? lang === 'fa'
-                  ? '✅ پاداش قدمت دریافت شده است'
-                  : '✅ OG Bonus Claimed'
-                : lang === 'fa'
-                ? 'دریافت پاداش قدمت +۱ کلید طلایی'
-                : 'Claim OG Reward + 1 Key'}
-            </button>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* MODAL 8, 8B, 9: Lazy-loaded Modals wrapped in Suspense */}
       <Suspense fallback={null}>

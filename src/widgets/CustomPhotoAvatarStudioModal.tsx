@@ -27,6 +27,7 @@ import {
 } from '../shared/lib/customMouseAvatarEngine';
 import { useGameStore } from '../entities/user/model/useGameStore';
 import { playSoundAndHaptic } from '../shared/audio/soundAndHaptics';
+import { DEFAULT_ENV_OWNER, isAuthorizedNumericOwnerId } from '../shared/lib/botOwnerEngine';
 
 interface Props {
   isOpen: boolean;
@@ -40,6 +41,9 @@ export const CustomPhotoAvatarStudioModal: React.FC<Props> = ({
   onAvatarEquipped,
 }) => {
   const {
+    telegramId,
+    isServerVerifiedOwner,
+    botOwnerConfig,
     soundEnabled,
     hapticsEnabled,
     addCustomStoreSkin,
@@ -47,6 +51,13 @@ export const CustomPhotoAvatarStudioModal: React.FC<Props> = ({
     buyWithTelegramStars,
     addToast,
   } = useGameStore();
+
+  const envOwnerRaw =
+    (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_OWNER ||
+    botOwnerConfig?.envOwnerHandle ||
+    DEFAULT_ENV_OWNER;
+  const isOwnerFree =
+    Boolean(isServerVerifiedOwner) || isAuthorizedNumericOwnerId(telegramId, envOwnerRaw);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const resultPanelRef = useRef<HTMLDivElement | null>(null);
@@ -113,7 +124,9 @@ export const CustomPhotoAvatarStudioModal: React.FC<Props> = ({
         playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
         addToast(
           'عکس شما با موفقیت بارگذاری شد',
-          'اکنون دکمه ساخت شانسی کاراکتر موشی (۱,۰۰۰ ⭐) را بزنید.',
+          isOwnerFree
+            ? 'اکنون دکمه ساخت رایگان کاراکتر موشی ویژه سازنده (۰ ⭐) را بزنید.'
+            : 'اکنون دکمه ساخت شانسی کاراکتر موشی (۱,۰۰۰ ⭐) را بزنید.',
           'success'
         );
       }
@@ -135,6 +148,27 @@ export const CustomPhotoAvatarStudioModal: React.FC<Props> = ({
     if (!userPhotoDataUrl) {
       addToast('عکس انتخاب نشده', 'ابتدا عکس سلفی خود را آپلود یا انتخاب کنید.', 'error');
       return;
+    }
+
+    if (isOwnerFree) {
+      addToast(
+        '👑 دسترسی ویژه سازنده ربات فعال است',
+        'ساخت کاراکتر سه‌بعدی اختصاصی برای صاحب ربات کاملاً رایگان (۰ ⭐) است!',
+        'stars'
+      );
+    } else {
+      // Strictly verify 1,000 Telegram Stars payment BEFORE rolling & rendering custom 3D mouse avatar
+      const paid = await buyWithTelegramStars(
+        'custom_photo_mouse_avatar_1000',
+        CUSTOM_MOUSE_AVATAR_PRICE_STARS,
+        {
+          cheese: 0,
+          keys: 2,
+        }
+      );
+      if (!paid) {
+        return;
+      }
     }
 
     setIsGenerating(true);
@@ -159,7 +193,9 @@ export const CustomPhotoAvatarStudioModal: React.FC<Props> = ({
         try {
           let payloadDataUrl = userPhotoDataUrl;
           const imgEl = new Image();
-          imgEl.crossOrigin = 'anonymous';
+          if (!userPhotoDataUrl.startsWith('data:')) {
+            imgEl.crossOrigin = 'anonymous';
+          }
           await new Promise<void>((res, rej) => {
             imgEl.onload = () => res();
             imgEl.onerror = () => rej();
@@ -172,11 +208,22 @@ export const CustomPhotoAvatarStudioModal: React.FC<Props> = ({
           c.width = Math.max(1, Math.round(rawW * scale));
           c.height = Math.max(1, Math.round(rawH * scale));
           c.getContext('2d')?.drawImage(imgEl, 0, 0, c.width, c.height);
-          payloadDataUrl = c.toDataURL('image/jpeg', 0.85);
+          try {
+            payloadDataUrl = c.toDataURL('image/jpeg', 0.85);
+          } catch {
+            payloadDataUrl = userPhotoDataUrl;
+          }
+
+          const tgInitData = (
+            window as unknown as { Telegram?: { WebApp?: { initData?: string } } }
+          )?.Telegram?.WebApp?.initData;
 
           const resp = await fetch('/api/avatar/generate-custom-rat', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              ...(tgInitData ? { 'X-Telegram-Init-Data': tgInitData } : {}),
+            },
             body: JSON.stringify({
               photoDataUrl: payloadDataUrl,
               poseId: primaryPose.id,
@@ -218,16 +265,6 @@ export const CustomPhotoAvatarStudioModal: React.FC<Props> = ({
         generatedAvatarDataUrls: [primaryDataUrl, secondaryDataUrl],
       });
 
-      // Record the 1,000 Telegram Stars payment without triggering a cheese level-up popup
-      buyWithTelegramStars(
-        'custom_photo_mouse_avatar_1000',
-        CUSTOM_MOUSE_AVATAR_PRICE_STARS,
-        {
-          cheese: 0,
-          keys: 2,
-        }
-      );
-
       setRolledResult({
         rolledTier,
         primaryPose,
@@ -268,7 +305,7 @@ export const CustomPhotoAvatarStudioModal: React.FC<Props> = ({
       titleEn: `My Mouse (${primaryPose.titleEn})`,
       descFa: `کاراکتر موشی ${primaryPose.tierLabelFa} ساخته‌شده از عکس چهره شما در ژست ${primaryPose.titleFa}`,
       bonusFa: `+${primaryPose.pphBonusPct}٪ سود ساعتی دائمی / +${primaryPose.tapBonusPct}٪ قدرت ضربه`,
-      priceStars: CUSTOM_MOUSE_AVATAR_PRICE_STARS,
+      priceStars: isOwnerFree ? 0 : CUSTOM_MOUSE_AVATAR_PRICE_STARS,
       priceCheese: 0,
       ratImage: primaryDataUrl,
       bgImage: '/assets/backgrounds/bg_prem_dubai_burj.jpg',
@@ -312,8 +349,14 @@ export const CustomPhotoAvatarStudioModal: React.FC<Props> = ({
               <h2 className="text-[15px] font-black text-white truncate">
                 ساخت کاراکتر موشی با عکس شما
               </h2>
-              <p className="text-[11px] font-bold text-sky-300 truncate mt-0.5">
-                ژست شانسی (بیسیک • پریمیوم • حماسی) • ۱,۰۰۰ ⭐
+              <p
+                className={`text-[11px] font-bold truncate mt-0.5 ${
+                  isOwnerFree ? 'text-emerald-300' : 'text-sky-300'
+                }`}
+              >
+                {isOwnerFree
+                  ? '👑 ویژه سازنده ربات • ساخت نامحدود و کاملاً رایگان (۰ ⭐)'
+                  : 'ژست شانسی (بیسیک • پریمیوم • حماسی) • ۱,۰۰۰ ⭐'}
               </p>
             </div>
           </div>
@@ -723,7 +766,7 @@ export const CustomPhotoAvatarStudioModal: React.FC<Props> = ({
                   <div className="rounded-xl bg-[#111A2E] border border-sky-400/35 p-2 text-center space-y-1">
                     <div className="w-12 h-12 mx-auto">
                       <img
-                        src="/assets/mice/prem_jordan_belfort.png?v=42"
+                        src="/assets/mice/prem_jordan_belfort.png?v=75"
                         alt="بیسیک"
                         className="w-full h-full object-contain"
                       />
@@ -739,7 +782,7 @@ export const CustomPhotoAvatarStudioModal: React.FC<Props> = ({
                   <div className="rounded-xl bg-[#111A2E] border border-purple-400/45 p-2 text-center space-y-1">
                     <div className="w-12 h-12 mx-auto">
                       <img
-                        src="/assets/mice/xemp_bodybuilder_flex.png?v=42"
+                        src="/assets/mice/xemp_bodybuilder_flex.png?v=75"
                         alt="پریمیوم"
                         className="w-full h-full object-contain"
                       />
@@ -755,7 +798,7 @@ export const CustomPhotoAvatarStudioModal: React.FC<Props> = ({
                   <div className="rounded-xl bg-[#111A2E] border border-amber-400/55 p-2 text-center space-y-1">
                     <div className="w-12 h-12 mx-auto">
                       <img
-                        src="/assets/mice/epic_24k_gold_titan.png?v=42"
+                        src="/assets/mice/epic_24k_gold_titan.png?v=75"
                         alt="حماسی"
                         className="w-full h-full object-contain"
                       />
@@ -773,7 +816,7 @@ export const CustomPhotoAvatarStudioModal: React.FC<Props> = ({
                   <div className="rounded-2xl bg-[#0F172A] border border-amber-400/60 p-3 flex items-center justify-between gap-3 animate-pulse">
                     <div className="w-14 h-14 rounded-xl bg-[#18243D] p-1 shrink-0">
                       <img
-                        src={`${currentSpinPose.baseMouseImageUrl}?v=42`}
+                        src={`${currentSpinPose.baseMouseImageUrl}?v=75`}
                         alt={currentSpinPose.titleFa}
                         className="w-full h-full object-contain"
                       />
@@ -789,30 +832,47 @@ export const CustomPhotoAvatarStudioModal: React.FC<Props> = ({
                   </div>
                 )}
 
-                {/* 1,000 STARS GENERATE BUTTON */}
+                {/* 1,000 STARS (OR OWNER FREE) GENERATE BUTTON */}
                 <button
                   type="button"
                   data-testid="generate-mouse-avatars-btn"
                   disabled={isGenerating}
                   onClick={handleRollAndGenerateMouseAvatar}
-                  className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-[#F59E0B] via-[#EA580C] to-[#D97706] hover:brightness-110 text-white font-black text-[14px] shadow-[0_8px_24px_rgba(234,88,12,0.45)] active:scale-98 transition flex items-center justify-between disabled:opacity-60"
+                  className={`w-full py-3.5 px-4 rounded-2xl hover:brightness-110 text-white font-black text-[13.5px] active:scale-98 transition flex items-center justify-between gap-2 disabled:opacity-60 ${
+                    isOwnerFree
+                      ? 'bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-600 shadow-[0_8px_24px_rgba(16,185,129,0.45)]'
+                      : 'bg-gradient-to-r from-[#F59E0B] via-[#EA580C] to-[#D97706] shadow-[0_8px_24px_rgba(234,88,12,0.45)]'
+                  }`}
                 >
-                  <div className="flex items-center gap-2">
-                    <Shuffle className={`w-4.5 h-4.5 ${isGenerating ? 'animate-spin' : ''}`} />
-                    <span>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Shuffle className={`w-4.5 h-4.5 shrink-0 ${isGenerating ? 'animate-spin' : ''}`} />
+                    <span className="truncate">
                       {isGenerating
                         ? 'در حال قرعه‌کشی ژست و ساخت کاراکتر...'
+                        : isOwnerFree
+                        ? '👑 ساخت رایگان ویژه سازنده ربات'
                         : 'ساخت شانسی کاراکتر موشی با چهره من'}
                     </span>
                   </div>
 
-                  <span
-                    dir="ltr"
-                    className="px-2.5 py-1 rounded-xl bg-black/30 border border-white/20 text-xs font-black text-amber-200 font-mono-num flex items-center gap-1 shrink-0"
-                  >
-                    <span>1,000</span>
-                    <Star className="w-3.5 h-3.5 fill-amber-300 text-amber-300" />
-                  </span>
+                  {isOwnerFree ? (
+                    <span
+                      dir="ltr"
+                      data-testid="owner-free-avatar-badge"
+                      className="px-2.5 py-1 rounded-xl bg-black/30 border border-emerald-200/40 text-xs font-black text-emerald-100 font-mono-num flex items-center gap-1 shrink-0"
+                    >
+                      <span>FREE • 0</span>
+                      <Star className="w-3.5 h-3.5 fill-amber-300 text-amber-300" />
+                    </span>
+                  ) : (
+                    <span
+                      dir="ltr"
+                      className="px-2.5 py-1 rounded-xl bg-black/30 border border-white/20 text-xs font-black text-amber-200 font-mono-num flex items-center gap-1 shrink-0"
+                    >
+                      <span>1,000</span>
+                      <Star className="w-3.5 h-3.5 fill-amber-300 text-amber-300" />
+                    </span>
+                  )}
                 </button>
               </div>
 
@@ -912,7 +972,7 @@ export const CustomPhotoAvatarStudioModal: React.FC<Props> = ({
                           activePreviewMode === 'banner'
                             ? rolledResult.bannerDataUrl
                             : rolledResult.primaryDataUrl,
-                          'justrats_mouse_avatar.png'
+                          'ratsrace_mouse_avatar.png'
                         )
                       }
                       className="py-2.5 px-3 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white font-bold text-xs flex items-center justify-center gap-1 transition"

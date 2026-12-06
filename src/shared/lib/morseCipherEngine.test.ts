@@ -49,11 +49,11 @@ test('getDailyMorseCipher rotates deterministically by day and respects custom o
   const c1 = getDailyMorseCipher(day1, null, 1);
   const c2 = getDailyMorseCipher(day2, null, 1);
   assert.notEqual(c1.word, c2.word);
-  assert.equal(c1.rewardCheese, 1_000_000);
+  assert.equal(c1.rewardCheese, 4_500);
   assert.equal(c1.rewardKeys, 1);
 
-  const cLvl5 = getDailyMorseCipher(day1, null, 5);
-  assert.ok(cLvl5.rewardCheese > 1_000_000);
+  const cLvl6 = getDailyMorseCipher(day1, null, 6, 3_500_000);
+  assert.ok(cLvl6.rewardCheese > 1_000_000);
 
   const custom = getDailyMorseCipher(day1, 'ton', 1);
   assert.equal(custom.word, 'TON');

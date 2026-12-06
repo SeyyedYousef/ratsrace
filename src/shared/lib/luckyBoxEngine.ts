@@ -98,16 +98,16 @@ export interface BoxCategoryOddsSummary {
 
 export const DEFAULT_LUCKY_BOX_INVENTORY: Record<LuckyBoxId, number> = {
   free_daily: 1,
-  daily: 2,
-  mixed: 1,
-  empires: 1,
-  heroes: 1,
-  avatars: 2,
-  villains: 1,
-  cyber: 1,
-  tycoons: 1,
-  legends: 1,
-  special_avatars: 1,
+  daily: 0,
+  mixed: 0,
+  empires: 0,
+  heroes: 0,
+  avatars: 0,
+  villains: 0,
+  cyber: 0,
+  tycoons: 0,
+  legends: 0,
+  special_avatars: 0,
 };
 
 function formatDropPctBadge(pct: number): string {
@@ -153,7 +153,7 @@ interface ThemedBoxBlueprint {
   premiumAvatarIds: string[];
   basicAvatarIds: string[];
   backgroundIds: string[];
-  frameIds: [string, string, string]; // [epicFrame, premiumFrame, basicFrame]
+  frameIds: string[]; // Dynamic list of Epic, Premium, and Basic frames summing cleanly to 9.0%
   teddyPack: { smallCount: number; bigCount: number };
   offlineHours: { primaryHours: number; eliteHours: number };
   pphBoostAmount: number;
@@ -214,6 +214,7 @@ const BOX_BLUEPRINTS: ThemedBoxBlueprint[] = [
       'frame_epic_archangel_seraph',
       'frame_prem_royal_laurel',
       'frame_basic_starter_bronze',
+      'frame_basic_amber_honeycomb',
     ],
     teddyPack: { smallCount: 1, bigCount: 3 },
     offlineHours: { primaryHours: 6, eliteHours: 12 },
@@ -266,7 +267,9 @@ const BOX_BLUEPRINTS: ThemedBoxBlueprint[] = [
     frameIds: [
       'frame_epic_valhalla_thor',
       'frame_prem_phoenix_wings',
+      'frame_prem_eclipse_solar',
       'frame_basic_gold_ring',
+      'frame_basic_carbon_stealth',
     ],
     teddyPack: { smallCount: 1, bigCount: 4 },
     offlineHours: { primaryHours: 8, eliteHours: 16 },
@@ -319,8 +322,11 @@ const BOX_BLUEPRINTS: ThemedBoxBlueprint[] = [
     ],
     frameIds: [
       'frame_epic_persepolis_wings',
+      'frame_epic_chronos_clockwork',
       'frame_prem_samurai_crest',
+      'frame_prem_celestial_astrolabe',
       'frame_basic_emerald_pulse',
+      'frame_basic_sakura_petal',
     ],
     teddyPack: { smallCount: 1, bigCount: 5 },
     offlineHours: { primaryHours: 12, eliteHours: 24 },
@@ -373,8 +379,11 @@ const BOX_BLUEPRINTS: ThemedBoxBlueprint[] = [
     ],
     frameIds: [
       'frame_epic_infinity_gems',
+      'frame_epic_phoenix_inferno',
       'frame_prem_poseidon_trident',
+      'frame_prem_thunder_volt',
       'frame_basic_sapphire_orbit',
+      'frame_basic_frost_crystal',
     ],
     teddyPack: { smallCount: 2, bigCount: 5 },
     offlineHours: { primaryHours: 12, eliteHours: 24 },
@@ -427,8 +436,11 @@ const BOX_BLUEPRINTS: ThemedBoxBlueprint[] = [
     ],
     frameIds: [
       'frame_epic_dragon_sovereign',
+      'frame_epic_prism_hologram',
       'frame_prem_diamond_halo',
+      'frame_prem_emerald_serpent',
       'frame_basic_silver_crest',
+      'frame_basic_retro_arcade',
     ],
     teddyPack: { smallCount: 2, bigCount: 5 },
     offlineHours: { primaryHours: 12, eliteHours: 24 },
@@ -480,7 +492,9 @@ const BOX_BLUEPRINTS: ThemedBoxBlueprint[] = [
     ],
     frameIds: [
       'frame_epic_blackhole_singularity',
+      'frame_epic_obsidian_crown',
       'frame_prem_viper_fangs',
+      'frame_prem_crimson_katana',
       'frame_basic_obsidian_edge',
     ],
     teddyPack: { smallCount: 2, bigCount: 6 },
@@ -534,6 +548,7 @@ const BOX_BLUEPRINTS: ThemedBoxBlueprint[] = [
     ],
     frameIds: [
       'frame_epic_cyber_overlord',
+      'frame_epic_aurora_borealis',
       'frame_prem_neon_glitch',
       'frame_basic_cyber_hex',
     ],
@@ -816,36 +831,50 @@ function buildLuckyBoxFromBlueprint(bp: ThemedBoxBlueprint): LuckyBoxSpec {
     });
   });
 
-  // 5. PROFILE AVATAR FRAMES (Total: 9.0% -> Epic 1.5%, Premium 3.0%, Basic 4.5%)
-  const frameWeights = [1.5, 3.0, 4.5];
-  const sampleAvatars = [
-    getAvatarById(bp.epicAvatarIds[0]).imageUrl,
-    getAvatarById(bp.premiumAvatarIds[0]).imageUrl,
-    getAvatarById(bp.basicAvatarIds[0]).imageUrl,
-  ];
-  bp.frameIds.forEach((frameId, idx) => {
-    const frame = getFrameById(frameId);
-    const weight = frameWeights[idx];
-    lootTable.push({
-      id: `${bp.id}_frame_${frame.id}`,
-      titleFa: `فریم ${frame.title_fa}`,
-      subtitleFa: `${frame.bonus_fa} + نمایش در پروفایل و جدول امتیازات`,
-      shortBadgeFa:
-        frame.tier === 'epic'
-          ? 'فریم حماسی 🔥'
-          : frame.tier === 'premium'
-          ? 'فریم پریمیوم 👑'
-          : 'فریم بیسیک ✨',
-      rarity: frame.tier === 'epic' ? 'mythic' : frame.tier === 'premium' ? 'epic' : 'rare',
-      rewardType: 'frame',
-      avatarTier: frame.tier,
-      frameId: frame.id,
-      dropChancePct: weight,
-      dropBadgeText: formatDropPctBadge(weight),
-      imageUrl: sampleAvatars[idx],
-      amount: 1,
+  // 5. PROFILE AVATAR FRAMES (Total: exactly 9.0% distributed proportionally by tier: Epic 1.5%, Premium 3.0%, Basic 4.5%)
+  const resolvedFrames = bp.frameIds.map((frameId) => getFrameById(frameId));
+  const epicFrames = resolvedFrames.filter((f) => f.tier === 'epic');
+  const premFrames = resolvedFrames.filter((f) => f.tier === 'premium');
+  const basicFrames = resolvedFrames.filter((f) => f.tier === 'basic');
+  const sampleAvatarByTier: Record<AvatarTierCategory, string> = {
+    epic: getAvatarById(bp.epicAvatarIds[0]).imageUrl,
+    premium: getAvatarById(bp.premiumAvatarIds[0]).imageUrl,
+    basic: getAvatarById(bp.basicAvatarIds[0]).imageUrl,
+  };
+
+  const pushTierFrames = (frames: AvatarFrameSpec[], tierBudgetPct: number) => {
+    if (frames.length === 0) return;
+    const each = Number((tierBudgetPct / frames.length).toFixed(4));
+    frames.forEach((frame, idx) => {
+      const weight =
+        idx === frames.length - 1
+          ? Number((tierBudgetPct - each * (frames.length - 1)).toFixed(4))
+          : each;
+      lootTable.push({
+        id: `${bp.id}_frame_${frame.id}`,
+        titleFa: `فریم ${frame.title_fa}`,
+        subtitleFa: `${frame.bonus_fa} + نمایش در پروفایل و جدول امتیازات`,
+        shortBadgeFa:
+          frame.tier === 'epic'
+            ? 'فریم حماسی 🔥'
+            : frame.tier === 'premium'
+            ? 'فریم پریمیوم 👑'
+            : 'فریم بیسیک ✨',
+        rarity: frame.tier === 'epic' ? 'mythic' : frame.tier === 'premium' ? 'epic' : 'rare',
+        rewardType: 'frame',
+        avatarTier: frame.tier,
+        frameId: frame.id,
+        dropChancePct: weight,
+        dropBadgeText: formatDropPctBadge(weight),
+        imageUrl: sampleAvatarByTier[frame.tier],
+        amount: 1,
+      });
     });
-  });
+  };
+
+  pushTierFrames(epicFrames, 1.5);
+  pushTierFrames(premFrames, 3.0);
+  pushTierFrames(basicFrames, 4.5);
 
   // 6. TEDDY FRIENDS (Total: 8.0% -> 5.5% + 2.5%)
   lootTable.push(
@@ -995,11 +1024,19 @@ function buildLuckyBoxFromBlueprint(bp: ThemedBoxBlueprint): LuckyBoxSpec {
     theme: bp.theme,
     starPrice: bp.starPrice,
     cheesePrice: bp.cheesePrice,
-    initialFreeCount: bp.initialFreeCount,
+    initialFreeCount: bp.id === 'free_daily' ? 1 : 0,
     heroImageUrl: bp.heroImageUrl,
-    coverCharacters,
+    coverCharacters: coverCharacters.map((u) =>
+      u.startsWith('/assets/mice/') && !u.includes('?') ? `${u}?v=75` : u
+    ),
     chestAccentColor: bp.chestAccentColor,
-    lootTable,
+    lootTable: lootTable.map((lt) => ({
+      ...lt,
+      imageUrl:
+        lt.imageUrl.startsWith('/assets/mice/') && !lt.imageUrl.includes('?')
+          ? `${lt.imageUrl}?v=75`
+          : lt.imageUrl,
+    })),
   };
 }
 
@@ -1033,12 +1070,12 @@ export const FREE_DAILY_24H_LUCKY_BOX: LuckyBoxSpec = buildLuckyBoxFromBlueprint
   ],
   teddyPack: { smallCount: 1, bigCount: 2 },
   offlineHours: { primaryHours: 2, eliteHours: 4 },
-  pphBoostAmount: 1_500,
-  energyPackAmount: 500,
+  pphBoostAmount: 180,
+  energyPackAmount: 250,
   shieldCount: 1,
   keysCount: 1,
-  coinsSmall: 25_000,
-  coinsJackpot: 100_000,
+  coinsSmall: 2_500,
+  coinsJackpot: 7_500,
 });
 
 export const LUCKY_BOXES_CATALOG: LuckyBoxSpec[] = BOX_BLUEPRINTS.map(buildLuckyBoxFromBlueprint);
@@ -1051,6 +1088,27 @@ export const ALL_LUCKY_BOXES_WITH_FREE_DAILY: LuckyBoxSpec[] = [
 export function getLuckyBoxById(boxId: LuckyBoxId): LuckyBoxSpec {
   if (boxId === 'free_daily') return FREE_DAILY_24H_LUCKY_BOX;
   return LUCKY_BOXES_CATALOG.find((b) => b.id === boxId) || LUCKY_BOXES_CATALOG[0];
+}
+
+/**
+ * Finds all Lucky Boxes containing a specific store avatar, background, or profile frame.
+ * Enables direct "Available in: <Crate Name>" badges & 1-click navigation from the Store!
+ */
+export function findLuckyBoxesContainingItem(query: {
+  skinId?: string;
+  backgroundId?: string;
+  frameId?: string;
+}): LuckyBoxSpec[] {
+  return ALL_LUCKY_BOXES_WITH_FREE_DAILY.filter((box) =>
+    box.lootTable.some(
+      (item) =>
+        (query.skinId && item.rewardType === 'avatar' && item.skinId === query.skinId) ||
+        (query.backgroundId &&
+          item.rewardType === 'background' &&
+          item.backgroundId === query.backgroundId) ||
+        (query.frameId && item.rewardType === 'frame' && item.frameId === query.frameId)
+    )
+  );
 }
 
 /**

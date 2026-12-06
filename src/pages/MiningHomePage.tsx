@@ -100,7 +100,7 @@ export const MiningHomePage: React.FC<Props> = ({
 
   const [ratScale, setRatScale] = useState(1);
   const [, setPumpIntensity] = useState(0);
-  const [showTapHud, setShowTapHud] = useState(true);
+  const [showTapHud, setShowTapHud] = useState(false);
   const [balancePop, setBalancePop] = useState(false);
 
   const prevBalanceFloorRef = useRef<number>(Math.floor(balanceCheese));
@@ -274,7 +274,30 @@ export const MiningHomePage: React.FC<Props> = ({
     }
     hudHideTimeoutRef.current = window.setTimeout(() => {
       setShowTapHud(false);
-    }, 5000);
+    }, 3500);
+  };
+
+  const handleExitMorseMode = (e?: React.MouseEvent | React.PointerEvent) => {
+    if (e) e.stopPropagation();
+    if (holdDashTimerRef.current !== null) {
+      window.clearTimeout(holdDashTimerRef.current);
+      holdDashTimerRef.current = null;
+    }
+    if (letterLockTimeoutRef.current !== null) {
+      window.clearTimeout(letterLockTimeoutRef.current);
+      letterLockTimeoutRef.current = null;
+    }
+    if (wordInactivityTimeoutRef.current !== null) {
+      window.clearTimeout(wordInactivityTimeoutRef.current);
+      wordInactivityTimeoutRef.current = null;
+    }
+    setIsHoldingDash(false);
+    morseSequenceRef.current = '';
+    decodedLettersRef.current = '';
+    setMorseSequence('');
+    setDecodedLetters('');
+    playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+    useGameStore.setState({ morseModeActive: false });
   };
 
   const triggerProgressiveGrowthAndBacklight = (forceCrimson: boolean = false) => {
@@ -469,7 +492,7 @@ export const MiningHomePage: React.FC<Props> = ({
       ? skinSpec.cutoutImage
       : activeLevelSpec.ratImage);
   const ratLayerSrc = rawRatLayerSrc.startsWith('/assets/mice/')
-    ? `${rawRatLayerSrc}?v=42`
+    ? `${rawRatLayerSrc}?v=75`
     : rawRatLayerSrc;
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -725,8 +748,8 @@ export const MiningHomePage: React.FC<Props> = ({
             transform: `scale(${ratScale})`,
             transformOrigin: '50% 88%',
             filter: activeBurst
-              ? `drop-shadow(0 0 14px ${activeBurst.primaryColor}CC) drop-shadow(0 5px 12px rgba(0,0,0,0.34))`
-              : 'drop-shadow(0 5px 12px rgba(0,0,0,0.34))',
+              ? `drop-shadow(0 0 18px ${activeBurst.primaryColor}AA)`
+              : 'none',
           }}
           className="absolute inset-0 z-20 w-full h-full object-contain object-bottom pb-[6%] pt-[6%] will-change-transform pointer-events-none select-none"
         />
@@ -775,6 +798,21 @@ export const MiningHomePage: React.FC<Props> = ({
                   ({morseSecondsLeft}s)
                 </span>
               </div>
+
+              {/* Explicit Clickable Exit Button for Morse Cipher Mode */}
+              {morseModeActive && !morseWordSolvedFlash && (
+                <button
+                  type="button"
+                  data-testid="exit-morse-mode-btn"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onPointerUp={(e) => e.stopPropagation()}
+                  onClick={handleExitMorseMode}
+                  className="pointer-events-auto mt-1 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-rose-600/90 hover:bg-rose-500 active:scale-95 border border-rose-300/45 text-[11.5px] font-black text-white shadow-[0_4px_14px_rgba(225,29,72,0.45)] transition"
+                >
+                  <span>✕</span>
+                  <span>{lang === 'fa' ? 'خروج از کد مورس' : 'Exit Morse Mode'}</span>
+                </button>
+              )}
 
               {/* Pure Floating Decoded Letters + Live Signals (Zero Background Box) */}
               <div
@@ -827,12 +865,12 @@ export const MiningHomePage: React.FC<Props> = ({
           )}
         </div>
 
-        {/* LOCKED BOTTOM HUD (z-30): Fixed at bottom corners, never shifts or jumps upward */}
+        {/* LOCKED BOTTOM HUD (z-30): Hidden while idle, appears smoothly when user taps! */}
         <div
           data-testid="mining-bottom-hud"
           dir="ltr"
-          className={`absolute bottom-3.5 left-0 right-0 z-30 px-5 flex items-end justify-between transition-opacity duration-200 pointer-events-none ${
-            showTapHud ? 'opacity-100' : 'opacity-85'
+          className={`absolute bottom-3.5 left-0 right-0 z-30 px-5 flex items-end justify-between transition-all duration-300 pointer-events-none ${
+            showTapHud ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
           }`}
         >
           <button
@@ -842,7 +880,9 @@ export const MiningHomePage: React.FC<Props> = ({
               e.stopPropagation();
               onOpenBoostModal();
             }}
-            className="pointer-events-auto flex flex-col items-center group active:scale-95 transition select-none"
+            className={`${
+              showTapHud ? 'pointer-events-auto' : 'pointer-events-none'
+            } flex flex-col items-center group active:scale-95 transition select-none`}
           >
             <div className="w-[12px] h-[3.5px] rounded-t-[2px] bg-[#CBD5E1]/75 mb-[1px]" />
             <div className="relative w-[30px] h-[44px] rounded-[7px] border-[1.8px] border-[#CBD5E1]/75 bg-[#64748B]/40 backdrop-blur-md overflow-hidden flex items-center justify-center shadow-[0_4px_14px_rgba(0,0,0,0.5)]">
@@ -875,7 +915,9 @@ export const MiningHomePage: React.FC<Props> = ({
               e.stopPropagation();
               onOpenBoostModal();
             }}
-            className="pointer-events-auto text-right active:scale-95 transition select-none pb-0.5"
+            className={`${
+              showTapHud ? 'pointer-events-auto' : 'pointer-events-none'
+            } text-right active:scale-95 transition select-none pb-0.5`}
           >
             <div className="flex items-center justify-end gap-1.5">
               <GoldCoinIcon className="w-5 h-5" withUpArrow />

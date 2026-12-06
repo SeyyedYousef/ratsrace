@@ -23,6 +23,8 @@ import {
   formatFullNumberEn,
 } from '../shared/lib/userProfileStatsEngine';
 import { playSoundAndHaptic } from '../shared/audio/soundAndHaptics';
+import { DEFAULT_LUCKY_BOX_INVENTORY } from '../shared/lib/luckyBoxEngine';
+import { getFullAppPack } from '../shared/i18n/fullAppI18n';
 
 type FilterTabId = 'all' | ProfileStatCategory;
 type ShowcaseTab = 'avatars' | 'frames';
@@ -43,9 +45,9 @@ export const UserProfilePage: React.FC = () => {
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [showPrestigeConfirm, setShowPrestigeConfirm] = useState(false);
   const [draftDisplayName, setDraftDisplayName] = useState(
-    state.telegramDisplayName || 'ارباب موش‌ها | Godrat'
+    state.telegramDisplayName || 'قهرمان RatsRace'
   );
-  const [draftUsername, setDraftUsername] = useState(state.username || 'GodratTrader');
+  const [draftUsername, setDraftUsername] = useState(state.username || 'RatsRace_Player');
 
   const activeLevelNum = state.previewLevelOverride ?? state.characterLevel;
   const levelSpec =
@@ -67,7 +69,7 @@ export const UserProfilePage: React.FC = () => {
     skinSpec?.image ||
     levelSpec.image;
   const avatarImgSrc = rawAvatarImgSrc.startsWith('/assets/mice/')
-    ? `${rawAvatarImgSrc}?v=42`
+    ? `${rawAvatarImgSrc}?v=75`
     : rawAvatarImgSrc;
 
   const equippedSkinTitleFa =
@@ -84,42 +86,34 @@ export const UserProfilePage: React.FC = () => {
     [state.communitiesList, state.joinedCommunityId]
   );
 
-  const effectiveLifetimeTapped =
-    state.lifetimeTappedCheese > 0
-      ? state.lifetimeTappedCheese
-      : Math.round(state.lifetimeMinedCheese * 0.42);
-  const effectiveLifetimePassive =
-    state.lifetimePassiveCardCheese > 0
-      ? state.lifetimePassiveCardCheese
-      : Math.round(state.lifetimeMinedCheese * 0.46);
-  const effectiveTotalTaps =
-    state.totalTapsLifetime > 0
-      ? state.totalTapsLifetime
-      : Math.max(state.tapsToday, Math.round(effectiveLifetimeTapped / Math.max(1, levelSpec.baseTap)));
+  // Exact real tracked stats — zero fabricated fallback percentages or fake days!
+  const effectiveLifetimeTapped = Math.max(0, state.lifetimeTappedCheese || 0);
+  const effectiveLifetimePassive = Math.max(0, state.lifetimePassiveCardCheese || 0);
+  const effectiveTotalTaps = Math.max(0, state.totalTapsLifetime || 0);
 
   const todayUtcKey = getUtcDateKey();
   const freeDailyBoxClaimedToday = state.lastFreeDailyBoxClaimDate === todayUtcKey;
+  const dailyRewardClaimedToday = state.lastStreakClaimDate === todayUtcKey;
 
   const report = useMemo(
     () =>
       computeUserProfileReport({
-        telegramId: state.telegramId || 918273645,
-        username: state.username || 'GodratTrader',
-        telegramDisplayName: state.telegramDisplayName || 'ارباب موش‌ها | Godrat',
-        accountAgeYears: state.accountAgeYears || 6,
-        isTelegramPremium: true,
+        telegramId: state.telegramId || 0,
+        username: state.username || 'RatsRace_Player',
+        telegramDisplayName: state.telegramDisplayName || 'قهرمان RatsRace',
+        accountAgeYears: state.accountAgeYears || 1,
+        isTelegramPremium: Boolean(state.isTelegramPremium),
         walletAddress: state.walletAddress,
-        botStartedAtTimestamp:
-          state.botStartedAtTimestamp || Date.now() - 11 * 86400 * 1000,
+        botStartedAtTimestamp: state.botStartedAtTimestamp || Date.now(),
         nowTimestamp: Date.now(),
-        joinDayOfYear: state.joinDayOfYear || 12,
+        joinDayOfYear: state.joinDayOfYear || 1,
         streakDay: state.streakDay || 1,
 
         balanceCheese: state.balanceCheese,
         lifetimeMinedCheese: state.lifetimeMinedCheese,
         lifetimeTappedCheese: effectiveLifetimeTapped,
         lifetimePassiveCardCheese: effectiveLifetimePassive,
-        lifetimeSpentCheese: state.lifetimeSpentCheese || 18500,
+        lifetimeSpentCheese: state.lifetimeSpentCheese || 0,
         totalTapsLifetime: effectiveTotalTaps,
         tapsToday: state.tapsToday,
         profitPerHour: state.profitPerHour,
@@ -132,28 +126,19 @@ export const UserProfilePage: React.FC = () => {
         freeRefillsRemaining: state.freeRefillsRemaining,
         turboBoostsRemaining: state.turboBoostsRemaining,
         autoBotExpiresAt: state.autoBotExpiresAt,
+        autoBotMaxHours: state.autoBotMaxHours,
         syndicateBoosterUntil: state.syndicateBoosterUntil,
 
         starsSpentTotal: state.starsSpentTotal,
-        starsPurchasesCount:
-          state.starsPurchasesCount || (state.starsSpentTotal > 0 ? 2 : 0),
-        luckyBoxesOpenedTotal: state.luckyBoxesOpenedTotal || 3,
-        luckyBoxInventory: state.luckyBoxInventory || {
-          daily: 1,
-          mixed: 1,
-          avatars: 2,
-          special_avatars: 1,
-        },
+        starsPurchasesCount: state.starsPurchasesCount || 0,
+        luckyBoxesOpenedTotal: state.luckyBoxesOpenedTotal || 0,
+        luckyBoxInventory: state.luckyBoxInventory || DEFAULT_LUCKY_BOX_INVENTORY,
         freeDailyBoxClaimedToday,
 
         cardLevels: state.cardLevels || {},
         upgradesToday: state.upgradesToday,
         ownedSkins: state.ownedSkins || ['default_rat'],
-        ownedFrames: state.ownedFrames || [
-          'frame_basic_starter_bronze',
-          'frame_basic_gold_ring',
-          'frame_prem_royal_laurel',
-        ],
+        ownedFrames: state.ownedFrames || ['frame_basic_starter_bronze'],
         ownedBackgrounds: state.ownedBackgrounds || ['bg_lvl1_bronze_vault'],
         equippedSkinId: state.equippedSkin,
         equippedFrameId: state.equippedFrame,
@@ -168,9 +153,8 @@ export const UserProfilePage: React.FC = () => {
 
         investedFundsCountToday: (state.investedFundsToday || []).length,
         negotiationWins: state.negotiationWins || 0,
-        negotiationBattlesTotal:
-          state.negotiationBattlesTotal || Math.max(state.negotiationWins || 0, 4),
-        negotiationXp: state.negotiationXp || 120,
+        negotiationBattlesTotal: state.negotiationBattlesTotal || 0,
+        negotiationXp: state.negotiationXp || 0,
         negotiationTotalWonCheese: state.negotiationTotalWonCheese || 0,
         pvpLossShields: state.pvpLossShields,
         joinedCommunityName: joinedCommunity ? joinedCommunity.name : state.syndicateName,
@@ -181,6 +165,7 @@ export const UserProfilePage: React.FC = () => {
         candlePuzzleSolvedToday: state.candlePuzzleSolvedToday,
         riddleSolvedToday: state.riddleSolvedToday,
         rebusSolvedToday: state.rebusSolvedToday,
+        dailyRewardClaimedToday,
       }),
     [
       state,
@@ -191,9 +176,11 @@ export const UserProfilePage: React.FC = () => {
       equippedFrameSpec.title_fa,
       joinedCommunity,
       freeDailyBoxClaimedToday,
+      dailyRewardClaimedToday,
     ]
   );
 
+  // ONLY show truly owned / unlocked avatars (including custom skins) — NEVER show locked mice in user's collection!
   const showcaseAvatars = useMemo(() => {
     const ownedSet = new Set<string>(state.ownedSkins || ['default_rat']);
     for (const av of TRADER_AVATARS_CATALOG) {
@@ -202,24 +189,40 @@ export const UserProfilePage: React.FC = () => {
       }
     }
     const ownedCatalogItems = TRADER_AVATARS_CATALOG.filter((a) => ownedSet.has(a.id));
-    const featuredEpics = TRADER_AVATARS_CATALOG.filter(
-      (a) => a.tier === 'epic' && !ownedSet.has(a.id)
-    ).slice(0, 2);
+    const customItems = (state.customStoreSkins || []).map((cs) => ({
+      id: cs.id,
+      tier: (cs.tier === 'basic' || cs.tier === 'premium' || cs.tier === 'epic' ? cs.tier : 'epic') as
+        | 'basic'
+        | 'premium'
+        | 'epic',
+      title_fa: cs.titleFa || 'موش اختصاصی من',
+      title_en: cs.titleEn || 'My Custom Mouse',
+      role_fa: cs.descFa || 'آواتار اختصاصی',
+      story_fa: '',
+      bonus_fa: cs.bonusFa || '+۳۵٪ سود ساعتی',
+      priceStars: cs.starsPrice || 1000,
+      priceCheese: 0,
+      pphBonusPct: 35,
+      tapBonusPct: 35,
+      imageUrl: cs.ratImage,
+      primaryColor: '#0066FF',
+      secondaryColor: '#1E3A8A',
+      accentColor: '#FBBF24',
+    }));
 
-    const combined = [...ownedCatalogItems, ...featuredEpics];
+    const combined = [...customItems, ...ownedCatalogItems];
     const tierOrder = { epic: 3, premium: 2, basic: 1 };
     return combined
       .sort((a, b) => {
         const aEq = state.equippedSkin === a.id ? 1 : 0;
         const bEq = state.equippedSkin === b.id ? 1 : 0;
         if (aEq !== bEq) return bEq - aEq;
-        const aOwn = ownedSet.has(a.id) ? 1 : 0;
-        const bOwn = ownedSet.has(b.id) ? 1 : 0;
-        if (aOwn !== bOwn) return bOwn - aOwn;
         return tierOrder[b.tier] - tierOrder[a.tier];
       })
-      .slice(0, 3);
-  }, [state.ownedSkins, state.characterLevel, state.equippedSkin]);
+      .slice(0, 6);
+  }, [state.ownedSkins, state.customStoreSkins, state.characterLevel, state.equippedSkin]);
+
+  const fT = getFullAppPack(state.lang);
 
   const handleCopyValue = (key: string, text: string, labelFa: string) => {
     playSoundAndHaptic('click', state.soundEnabled, state.hapticsEnabled);
@@ -227,7 +230,7 @@ export const UserProfilePage: React.FC = () => {
       navigator.clipboard.writeText(text).catch(() => {});
     }
     setCopiedKey(key);
-    state.addToast(`کپی شد: ${labelFa}`, text, 'success');
+    state.addToast(fT.copiedToast(labelFa), text, 'success');
     window.setTimeout(() => {
       setCopiedKey((prev) => (prev === key ? null : prev));
     }, 1800);
@@ -269,9 +272,9 @@ export const UserProfilePage: React.FC = () => {
     }
   };
 
-  const normalizedUsername = (state.username || 'GodratTrader').startsWith('@')
+  const normalizedUsername = (state.username || 'RatsRace_Player').startsWith('@')
     ? state.username
-    : `@${state.username || 'GodratTrader'}`;
+    : `@${state.username || 'RatsRace_Player'}`;
 
   const hasPersianChars = (str: string) => /[\u0600-\u06FF]/.test(str);
 
@@ -320,8 +323,8 @@ export const UserProfilePage: React.FC = () => {
             type="button"
             data-testid="profile-toggle-edit-btn"
             onClick={() => {
-              setDraftDisplayName(state.telegramDisplayName || 'ارباب موش‌ها | Godrat');
-              setDraftUsername(state.username || 'GodratTrader');
+              setDraftDisplayName(state.telegramDisplayName || 'قهرمان RatsRace');
+              setDraftUsername(state.username || 'RatsRace_Player');
               setIsEditingProfile((v) => !v);
             }}
             aria-label="ویرایش مشخصات تلگرام"
@@ -372,7 +375,7 @@ export const UserProfilePage: React.FC = () => {
               data-testid="profile-telegram-display-name"
               className="text-[17px] font-black text-white tracking-tight"
             >
-              {state.telegramDisplayName || 'ارباب موش‌ها | Godrat'}
+              {state.telegramDisplayName || 'قهرمان RatsRace'}
             </h1>
 
             <div className="flex items-center justify-center gap-2 text-xs text-slate-400 font-medium">
@@ -391,7 +394,7 @@ export const UserProfilePage: React.FC = () => {
                 onClick={() =>
                   handleCopyValue(
                     'hero_id',
-                    String(state.telegramId || 918273645),
+                    String(state.telegramId || 0),
                     'آیدی عددی تلگرام'
                   )
                 }
@@ -402,7 +405,7 @@ export const UserProfilePage: React.FC = () => {
                   data-testid="profile-telegram-numeric-id"
                   className="font-mono-num font-bold text-slate-200"
                 >
-                  {state.telegramId || 918273645}
+                  {state.telegramId || 0}
                 </span>
                 {copiedKey === 'hero_id' ? (
                   <Check className="w-3 h-3 text-emerald-400" />
@@ -516,7 +519,7 @@ export const UserProfilePage: React.FC = () => {
             <div className="text-[10.5px] text-slate-400">
               جعبه‌های بازشده:{' '}
               <span dir="ltr" className="font-mono-num text-slate-300">
-                {formatFullNumberEn(state.luckyBoxesOpenedTotal || 3)}
+                {formatFullNumberEn(state.luckyBoxesOpenedTotal || 0)}
               </span>
             </div>
           </div>
@@ -607,7 +610,7 @@ export const UserProfilePage: React.FC = () => {
               <button
                 type="button"
                 data-testid="profile-prestige-open-confirm-btn"
-                disabled={state.characterLevel < 10 && state.lifetimeMinedCheese < 1_000_000}
+                disabled={state.characterLevel < 10}
                 onClick={() => setShowPrestigeConfirm(true)}
                 className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:bg-white/5 disabled:text-slate-500 text-[#0F1726] font-black text-[11px] transition shrink-0"
               >
@@ -749,10 +752,7 @@ export const UserProfilePage: React.FC = () => {
             {showcaseTab === 'avatars' ? (
               <div className="grid grid-cols-3 gap-2">
                 {showcaseAvatars.map((av) => {
-                  const isUnlockedByLvl =
-                    av.unlockLevel !== undefined && av.unlockLevel <= state.characterLevel;
-                  const isOwned =
-                    (state.ownedSkins || []).includes(av.id) || isUnlockedByLvl;
+                  const isOwned = true;
                   const isEquipped =
                     state.equippedSkin === av.id && state.previewLevelOverride === null;
 
@@ -770,7 +770,7 @@ export const UserProfilePage: React.FC = () => {
                       : 'text-sky-400';
 
                   const imgSrc = av.imageUrl.startsWith('/assets/mice/')
-                    ? `${av.imageUrl}?v=42`
+                    ? `${av.imageUrl}?v=75`
                     : av.imageUrl;
 
                   return (
@@ -831,12 +831,13 @@ export const UserProfilePage: React.FC = () => {
               <div className="grid grid-cols-3 gap-2">
                 {AVATAR_FRAMES_CATALOG.filter(
                   (f) =>
+                    f.unlockType === 'free_starter' ||
                     (state.ownedFrames || []).includes(f.id) ||
-                    f.id === 'frame_epic_emperor_sovereign'
+                    (f.unlockLevel !== undefined && f.unlockLevel <= state.characterLevel)
                 )
-                  .slice(0, 3)
+                  .slice(0, 6)
                   .map((frame) => {
-                    const isOwned = (state.ownedFrames || []).includes(frame.id);
+                    const isOwned = true;
                     const isEquipped = state.equippedFrame === frame.id;
                     const tierText =
                       frame.tier === 'epic'

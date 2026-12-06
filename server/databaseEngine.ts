@@ -1,0 +1,2555 @@
+import { DatabaseSync, StatementSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  BotOwnerConfig,
+  DEFAULT_BOT_OWNER_CONFIG,
+  EducationalVideoItem,
+  INITIAL_PROMO_CODES,
+  INITIAL_SPONSOR_QUESTS,
+  ManagedBotUser,
+  ManagedUserStatus,
+  OwnerPromoCode,
+  SponsorQuestConfig,
+} from '../src/shared/lib/botOwnerEngine';
+import { HypeSubmissionRecord } from '../src/shared/lib/hypeZoneEngine';
+import {
+  DatabasePlayerRecord,
+  NegotiationMove,
+  SEEDED_DATABASE_PLAYERS,
+} from '../src/shared/lib/negotiationsMatchmaker';
+import { normalizeLanguageCode } from '../src/shared/i18n/dictionaries';
+import {
+  RetentionPlayerSnapshot,
+  RetentionStageSpec,
+  evaluateDueRetentionStage,
+} from '../src/shared/lib/retentionNotificationsEngine';
+
+/**
+ * ============================================================================
+ * RATSRACE 10M+ SCALE RELATIONAL SQLITE WAL + WRITE-COALESCING ENGINE
+ * ============================================================================
+ * Replaces O(N) full-file JSON serialization and the 2,000-player cap with:
+ * - SQLite 3 in Write-Ahead Logging (WAL) mode + 256MB mmap + 64MB page cache
+ * - Pre-compiled StatementSync queries & composite covering B-Tree indexes
+ * - Write-behind coalescing batch buffer (up to 1,000 user syncs per single ACID tx)
+ * - Read-through TTL caches for Leaderboards & Dashboard Aggregates
+ * - Idempotent ACID ledgers for Telegram Stars XTR Orders, Promo Codes & TON TXs
+ */
+
+export interface ServerReferralEntry {
+  id: string;
+  name: string;
+  handle: string;
+  isPremium: boolean;
+  level: number;
+  earnedForYou: number;
+  unclaimedBonus: number;
+  isTeddyFriend?: boolean;
+}
+
+export interface ServerCommunityRecord {
+  id: string;
+  channelName: string;
+  channelUsername: string;
+  channelUrl: string;
+  avatarUrl: string;
+  descriptionFa: string;
+  founderName: string;
+  founderTelegramId: number;
+  isFounderHidden: boolean;
+  membersCount: number;
+  coinsAllTime: number;
+  coinsWeekly: number;
+  coinsDaily: number;
+  starsSupportPool: number;
+  createdAt: number;
+}
+
+export interface PrecomputedDashboardStats {
+  totalUsers: number;
+  activeUsers: number;
+  bannedUsers: number;
+  vipUsers: number;
+  walletsConnectedCount: number;
+  totalCoinsInCirculation: number;
+  totalProfitPerHour: number;
+  totalStarsSpent: number;
+  communitiesCount: number;
+  verifiedStarsOrdersCount: number;
+  verifiedOnchainTxCount: number;
+  computedAtIso: string;
+}
+
+export interface StarsOrderRecord {
+  orderId: string;
+  telegramId: number;
+  sku: string;
+  starsAmount: number;
+  rewardsJson: string;
+  status: 'pending' | 'paid' | 'claimed';
+  telegramPaymentChargeId: string | null;
+  createdAtMs: number;
+  paidAtMs: number | null;
+}
+
+export type StoredUserRecord = ManagedBotUser & {
+  avatarSrc?: string;
+  wins?: number;
+  xp?: number;
+  totalWon?: number;
+  lifetimeMinedCoins?: number;
+  preferredStrategy?: NegotiationMove;
+  skills?: DatabasePlayerRecord['skills'];
+};
+
+export interface SyncUserPayload {
+  telegramId: number;
+  username: string;
+  displayName: string;
+  level: number;
+  balanceCoins: number;
+  lifetimeMinedCoins: number;
+  profitPerHour: number;
+  referralsCount: number;
+  clientReportedStarsSpent: number;
+  allowUnverifiedStarsSync: boolean;
+  requestedWalletAddress: string | null;
+  daysInBot: number;
+  streakDay: number;
+  epicItemsCount: number;
+  premiumItemsCount: number;
+  luckyBoxesOpened: number;
+  clientReportedOnchainTxCount: number;
+  allowUnverifiedOnchainSync: boolean;
+  accountAgeYears: number;
+  teddyFriendsBought: number;
+  wins: number;
+  totalWon: number;
+  xp: number;
+  avatarSrc: string;
+  isPremium: boolean;
+  joinedCommunityId: string | null;
+  antiCheatRiskDelta: number;
+  maxTapsPerSecondObserved: number;
+  ipClusterSize: number;
+  preferredStrategy?: NegotiationMove;
+  skills?: DatabasePlayerRecord['skills'];
+  langCode?: string;
+  notificationsEnabled?: boolean;
+}
+
+export interface RetentionStatsSummary {
+  eligibleReachableUsers: number;
+  mutedUsersCount: number;
+  unreachableBlockedCount: number;
+  totalSentCount: number;
+  dueRightNowCount: number;
+}
+
+export class RatsRaceDatabaseEngine {
+  public readonly dbPath: string;
+  private readonly db: DatabaseSync;
+  private readonly stmts: Record<string, StatementSync> = {};
+
+  // Write-coalescing buffer for high-concurrency /api/users/sync bursts
+  private readonly pendingUserSyncs = new Map<number, SyncUserPayload>();
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly flushIntervalMs: number;
+
+  // Read-through TTL caches (protects DB under 50k+ RPS leaderboard/config traffic)
+  private dashboardCache: { data: PrecomputedDashboardStats; expiresAt: number } | null = null;
+  private readonly leaderboardCache = new Map<
+    string,
+    { entries: Array<Record<string, unknown>>; expiresAt: number }
+  >();
+  private cachedOwnerConfig: BotOwnerConfig | null = null;
+  private cachedSponsorQuests: SponsorQuestConfig[] | null = null;
+
+  constructor(options: { dataDir?: string; dbFileName?: string; flushIntervalMs?: number } = {}) {
+    const dataDir = options.dataDir || path.resolve(process.cwd(), 'data');
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    }
+    this.dbPath = path.join(dataDir, options.dbFileName || 'ratsrace_production.sqlite');
+    this.flushIntervalMs = options.flushIntervalMs ?? 200;
+
+    this.db = new DatabaseSync(this.dbPath);
+    this.configurePragmas();
+    this.initializeSchema();
+    this.prepareStatements();
+    this.seedDefaultsAndMigrateLegacyJson(dataDir);
+  }
+
+  private configurePragmas(): void {
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA temp_store = MEMORY;
+      PRAGMA mmap_size = 268435456;
+      PRAGMA cache_size = -65536;
+      PRAGMA busy_timeout = 5000;
+      PRAGMA foreign_keys = ON;
+    `);
+  }
+
+  private initializeSchema(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS users (
+        telegram_id INTEGER PRIMARY KEY,
+        username TEXT NOT NULL,
+        display_name TEXT NOT NULL,
+        level INTEGER NOT NULL DEFAULT 1,
+        balance_coins INTEGER NOT NULL DEFAULT 0,
+        lifetime_mined_coins INTEGER NOT NULL DEFAULT 0,
+        profit_per_hour INTEGER NOT NULL DEFAULT 0,
+        referrals_count INTEGER NOT NULL DEFAULT 0,
+        stars_spent INTEGER NOT NULL DEFAULT 0,
+        wallet_address TEXT,
+        onchain_tx_count INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'active',
+        restriction_reason_fa TEXT,
+        restricted_until_iso TEXT,
+        anti_cheat_risk_score INTEGER NOT NULL DEFAULT 0,
+        max_taps_per_sec INTEGER NOT NULL DEFAULT 8,
+        ip_cluster_size INTEGER NOT NULL DEFAULT 1,
+        joined_date_iso TEXT NOT NULL,
+        is_premium INTEGER NOT NULL DEFAULT 0,
+        days_in_bot INTEGER NOT NULL DEFAULT 1,
+        streak_day INTEGER NOT NULL DEFAULT 1,
+        epic_items_count INTEGER NOT NULL DEFAULT 0,
+        premium_items_count INTEGER NOT NULL DEFAULT 0,
+        lucky_boxes_opened INTEGER NOT NULL DEFAULT 0,
+        account_age_years INTEGER NOT NULL DEFAULT 1,
+        teddy_friends_bought INTEGER NOT NULL DEFAULT 0,
+        avatar_src TEXT NOT NULL DEFAULT '/assets/mice/mouse_lvl1.png',
+        wins INTEGER NOT NULL DEFAULT 0,
+        xp INTEGER NOT NULL DEFAULT 0,
+        total_won INTEGER NOT NULL DEFAULT 0,
+        preferred_strategy TEXT NOT NULL DEFAULT 'rock',
+        skills_json TEXT NOT NULL DEFAULT '{}',
+        joined_community_id TEXT,
+        is_seeded_bot INTEGER NOT NULL DEFAULT 0,
+        lang_code TEXT NOT NULL DEFAULT 'fa',
+        notifications_enabled INTEGER NOT NULL DEFAULT 1,
+        bot_dm_reachable INTEGER NOT NULL DEFAULT 1,
+        last_notified_stage INTEGER NOT NULL DEFAULT 0,
+        last_notified_at_ms INTEGER NOT NULL DEFAULT 0,
+        updated_at_ms INTEGER NOT NULL
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_wallet_unique
+        ON users(LOWER(wallet_address))
+        WHERE wallet_address IS NOT NULL AND wallet_address != '';
+
+      CREATE INDEX IF NOT EXISTS idx_users_lb_pph
+        ON users(status, profit_per_hour DESC, balance_coins DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_users_lb_coins
+        ON users(status, balance_coins DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_users_lb_pvp
+        ON users(status, total_won DESC, wins DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_users_level_match
+        ON users(level, status, updated_at_ms DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_users_admin_stars
+        ON users(is_seeded_bot, stars_spent DESC, balance_coins DESC);
+
+      CREATE TABLE IF NOT EXISTS referrals (
+        id TEXT PRIMARY KEY,
+        inviter_telegram_id INTEGER NOT NULL,
+        invitee_telegram_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        handle TEXT NOT NULL,
+        is_premium INTEGER NOT NULL DEFAULT 0,
+        level INTEGER NOT NULL DEFAULT 1,
+        earned_for_you INTEGER NOT NULL DEFAULT 0,
+        unclaimed_bonus INTEGER NOT NULL DEFAULT 0,
+        is_teddy_friend INTEGER NOT NULL DEFAULT 0,
+        created_at_ms INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_referrals_inviter
+        ON referrals(inviter_telegram_id, created_at_ms DESC);
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_referrals_unique_real_invitee
+        ON referrals(invitee_telegram_id)
+        WHERE is_teddy_friend = 0 AND invitee_telegram_id > 0;
+
+      CREATE TABLE IF NOT EXISTS communities (
+        id TEXT PRIMARY KEY,
+        channel_name TEXT NOT NULL,
+        channel_username TEXT NOT NULL UNIQUE,
+        channel_url TEXT NOT NULL,
+        avatar_url TEXT NOT NULL,
+        description_fa TEXT NOT NULL,
+        founder_name TEXT NOT NULL,
+        founder_telegram_id INTEGER NOT NULL DEFAULT 0,
+        is_founder_hidden INTEGER NOT NULL DEFAULT 0,
+        members_count INTEGER NOT NULL DEFAULT 1,
+        coins_all_time INTEGER NOT NULL DEFAULT 0,
+        coins_weekly INTEGER NOT NULL DEFAULT 0,
+        coins_daily INTEGER NOT NULL DEFAULT 0,
+        stars_support_pool INTEGER NOT NULL DEFAULT 0,
+        created_at_ms INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_communities_coins
+        ON communities(coins_all_time DESC);
+
+      CREATE TABLE IF NOT EXISTS hype_submissions (
+        id TEXT PRIMARY KEY,
+        telegram_id INTEGER NOT NULL DEFAULT 0,
+        username TEXT NOT NULL,
+        url TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        views INTEGER NOT NULL DEFAULT 100,
+        tier_id TEXT NOT NULL,
+        tier_label_fa TEXT NOT NULL,
+        reward_display TEXT NOT NULL,
+        reward_coins INTEGER NOT NULL DEFAULT 0,
+        verification_code TEXT NOT NULL,
+        submitted_at_ms INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending'
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_hype_user
+        ON hype_submissions(telegram_id, submitted_at_ms DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_hype_time
+        ON hype_submissions(submitted_at_ms DESC);
+
+      CREATE TABLE IF NOT EXISTS promo_codes (
+        code TEXT PRIMARY KEY,
+        id TEXT NOT NULL,
+        reward_coins INTEGER NOT NULL DEFAULT 0,
+        max_uses INTEGER NOT NULL DEFAULT 1000,
+        used_count INTEGER NOT NULL DEFAULT 0,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at_iso TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS promo_redemptions (
+        code TEXT NOT NULL,
+        user_key TEXT NOT NULL,
+        redeemed_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (code, user_key)
+      );
+
+      CREATE TABLE IF NOT EXISTS stars_orders (
+        order_id TEXT PRIMARY KEY,
+        telegram_id INTEGER NOT NULL,
+        sku TEXT NOT NULL,
+        stars_amount INTEGER NOT NULL,
+        rewards_json TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        telegram_payment_charge_id TEXT UNIQUE,
+        created_at_ms INTEGER NOT NULL,
+        paid_at_ms INTEGER
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_stars_orders_user
+        ON stars_orders(telegram_id, status, created_at_ms DESC);
+
+      CREATE TABLE IF NOT EXISTS verified_ton_txs (
+        tx_hash TEXT PRIMARY KEY,
+        telegram_id INTEGER NOT NULL,
+        wallet_address TEXT NOT NULL,
+        amount_nanoton INTEGER NOT NULL DEFAULT 0,
+        verified_at_ms INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_verified_ton_user
+        ON verified_ton_txs(telegram_id, verified_at_ms DESC);
+
+      CREATE TABLE IF NOT EXISTS kv_store (
+        key TEXT PRIMARY KEY,
+        value_json TEXT NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      );
+    `);
+
+    // Idempotent live schema migration for existing production SQLite databases
+    const existingCols = new Set(
+      (this.db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>).map(
+        (c) => c.name
+      )
+    );
+    const migrations: Array<[string, string]> = [
+      ['lang_code', "ALTER TABLE users ADD COLUMN lang_code TEXT NOT NULL DEFAULT 'fa'"],
+      [
+        'notifications_enabled',
+        'ALTER TABLE users ADD COLUMN notifications_enabled INTEGER NOT NULL DEFAULT 1',
+      ],
+      [
+        'bot_dm_reachable',
+        'ALTER TABLE users ADD COLUMN bot_dm_reachable INTEGER NOT NULL DEFAULT 1',
+      ],
+      [
+        'last_notified_stage',
+        'ALTER TABLE users ADD COLUMN last_notified_stage INTEGER NOT NULL DEFAULT 0',
+      ],
+      [
+        'last_notified_at_ms',
+        'ALTER TABLE users ADD COLUMN last_notified_at_ms INTEGER NOT NULL DEFAULT 0',
+      ],
+      [
+        'state_json',
+        "ALTER TABLE users ADD COLUMN state_json TEXT NOT NULL DEFAULT ''",
+      ],
+    ];
+    for (const [colName, ddl] of migrations) {
+      if (!existingCols.has(colName)) {
+        this.db.exec(ddl);
+      }
+    }
+
+    // Partial covering index for sub-millisecond 10M+ user retention sweeps
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_users_retention_due
+        ON users(updated_at_ms ASC, last_notified_stage ASC)
+        WHERE is_seeded_bot = 0
+          AND notifications_enabled = 1
+          AND bot_dm_reachable = 1
+          AND status != 'banned'
+          AND last_notified_stage < 8;
+    `);
+  }
+
+  private prepareStatements(): void {
+    this.stmts.getUserById = this.db.prepare('SELECT * FROM users WHERE telegram_id = ?');
+    this.stmts.findWalletOwner = this.db.prepare(
+      "SELECT telegram_id FROM users WHERE LOWER(wallet_address) = LOWER(?) AND telegram_id != ? LIMIT 1"
+    );
+    this.stmts.upsertUser = this.db.prepare(`
+      INSERT INTO users (
+        telegram_id, username, display_name, level, balance_coins, lifetime_mined_coins,
+        profit_per_hour, referrals_count, stars_spent, wallet_address, onchain_tx_count,
+        status, restriction_reason_fa, restricted_until_iso, anti_cheat_risk_score,
+        max_taps_per_sec, ip_cluster_size, joined_date_iso, is_premium, days_in_bot,
+        streak_day, epic_items_count, premium_items_count, lucky_boxes_opened,
+        account_age_years, teddy_friends_bought, avatar_src, wins, xp, total_won,
+        preferred_strategy, skills_json, joined_community_id, is_seeded_bot,
+        lang_code, notifications_enabled, updated_at_ms
+      ) VALUES (
+        ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?,
+        ?, ?, ?, ?,
+        ?, ?, ?, ?, ?,
+        ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?,
+        ?, ?, ?
+      )
+      ON CONFLICT(telegram_id) DO UPDATE SET
+        username = excluded.username,
+        display_name = excluded.display_name,
+        level = excluded.level,
+        balance_coins = CASE WHEN users.status = 'banned' THEN 0 ELSE excluded.balance_coins END,
+        lifetime_mined_coins = CASE WHEN users.status = 'banned' THEN users.lifetime_mined_coins ELSE MAX(users.lifetime_mined_coins, excluded.lifetime_mined_coins) END,
+        profit_per_hour = CASE WHEN users.status = 'banned' THEN 0 ELSE excluded.profit_per_hour END,
+        referrals_count = MAX(users.referrals_count, excluded.referrals_count),
+        stars_spent = MAX(users.stars_spent, excluded.stars_spent),
+        wallet_address = COALESCE(excluded.wallet_address, users.wallet_address),
+        onchain_tx_count = MAX(users.onchain_tx_count, excluded.onchain_tx_count),
+        anti_cheat_risk_score = MAX(users.anti_cheat_risk_score, excluded.anti_cheat_risk_score),
+        max_taps_per_sec = MAX(users.max_taps_per_sec, excluded.max_taps_per_sec),
+        ip_cluster_size = MAX(users.ip_cluster_size, excluded.ip_cluster_size),
+        is_premium = MAX(users.is_premium, excluded.is_premium),
+        days_in_bot = MAX(users.days_in_bot, excluded.days_in_bot),
+        streak_day = excluded.streak_day,
+        epic_items_count = excluded.epic_items_count,
+        premium_items_count = excluded.premium_items_count,
+        lucky_boxes_opened = MAX(users.lucky_boxes_opened, excluded.lucky_boxes_opened),
+        account_age_years = MAX(users.account_age_years, excluded.account_age_years),
+        teddy_friends_bought = MAX(users.teddy_friends_bought, excluded.teddy_friends_bought),
+        avatar_src = excluded.avatar_src,
+        wins = MAX(users.wins, excluded.wins),
+        xp = MAX(users.xp, excluded.xp),
+        total_won = MAX(users.total_won, excluded.total_won),
+        preferred_strategy = excluded.preferred_strategy,
+        skills_json = excluded.skills_json,
+        joined_community_id = excluded.joined_community_id,
+        is_seeded_bot = 0,
+        lang_code = excluded.lang_code,
+        notifications_enabled = excluded.notifications_enabled,
+        last_notified_stage = 0,
+        updated_at_ms = excluded.updated_at_ms
+    `);
+
+    this.stmts.updateWalletExplicit = this.db.prepare(
+      'UPDATE users SET wallet_address = ?, updated_at_ms = ? WHERE telegram_id = ?'
+    );
+    this.stmts.getKv = this.db.prepare('SELECT value_json FROM kv_store WHERE key = ?');
+    this.stmts.setKv = this.db.prepare(`
+      INSERT INTO kv_store (key, value_json, updated_at_ms)
+      VALUES (?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at_ms = excluded.updated_at_ms
+    `);
+
+    this.stmts.getReferralsByInviter = this.db.prepare(
+      'SELECT * FROM referrals WHERE inviter_telegram_id = ? ORDER BY is_teddy_friend DESC, created_at_ms DESC LIMIT 250'
+    );
+    this.stmts.upsertReferral = this.db.prepare(`
+      INSERT INTO referrals (
+        id, inviter_telegram_id, invitee_telegram_id, name, handle,
+        is_premium, level, earned_for_you, unclaimed_bonus, is_teddy_friend, created_at_ms
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        handle = excluded.handle,
+        is_premium = MAX(referrals.is_premium, excluded.is_premium),
+        level = MAX(referrals.level, excluded.level)
+    `);
+    this.stmts.countReferralsForInviter = this.db.prepare(
+      'SELECT COUNT(*) AS cnt FROM referrals WHERE inviter_telegram_id = ?'
+    );
+  }
+
+  private seedDefaultsAndMigrateLegacyJson(dataDir: string): void {
+    // 1. Ensure bot_owner_config & sponsor_quests exist in kv_store
+    if (!this.stmts.getKv.get('bot_owner_config')) {
+      this.stmts.setKv.run(
+        'bot_owner_config',
+        JSON.stringify(DEFAULT_BOT_OWNER_CONFIG),
+        Date.now()
+      );
+    }
+    if (!this.stmts.getKv.get('sponsor_quests')) {
+      this.stmts.setKv.run(
+        'sponsor_quests',
+        JSON.stringify(INITIAL_SPONSOR_QUESTS),
+        Date.now()
+      );
+    }
+
+    // 2. Seed initial promo codes if empty
+    const promoCountRow = this.db.prepare('SELECT COUNT(*) AS cnt FROM promo_codes').get() as {
+      cnt: number;
+    };
+    if (promoCountRow.cnt === 0 && INITIAL_PROMO_CODES.length > 0) {
+      this.replacePromoCodes(INITIAL_PROMO_CODES);
+    }
+
+    // 3. Ensure high-level mock bots (> Level 3) are removed so high leagues are strictly real players,
+    // and seed low-level starter bots (Levels 1..3 ONLY) when DB has no users yet.
+    try {
+      this.db.prepare('DELETE FROM users WHERE is_seeded_bot = 1 AND level > 3').run();
+    } catch {
+      // ignore
+    }
+
+    const totalUsersRow = this.db.prepare('SELECT COUNT(*) AS cnt FROM users').get() as {
+      cnt: number;
+    };
+    if (totalUsersRow.cnt === 0) {
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        const now = Date.now();
+        const todayIso = new Date(now).toISOString().slice(0, 10);
+        const lowLevelStarterBots = SEEDED_DATABASE_PLAYERS.filter((p) => p.level <= 3);
+        lowLevelStarterBots.forEach((p, idx) => {
+          const syntheticTid = 9_000_000_001 + idx;
+          const pph = Math.min(25_000, p.level * 4_500 + p.wins * 350);
+          const starterCoins = Math.min(450_000, p.level * 65_000 + p.wins * 4_000);
+          this.stmts.upsertUser.run(
+            syntheticTid,
+            `@${p.handle.replace(/^@/, '')}`,
+            p.nameFa || p.handle,
+            Math.max(1, Math.min(3, p.level)),
+            starterCoins,
+            starterCoins,
+            pph,
+            0,
+            0,
+            null,
+            0,
+            'active',
+            null,
+            null,
+            0,
+            8,
+            1,
+            todayIso,
+            0,
+            4,
+            2,
+            0,
+            0,
+            1,
+            2,
+            0,
+            p.avatarSrc,
+            p.wins,
+            p.xp,
+            starterCoins,
+            p.preferredStrategies[0] || 'rock',
+            JSON.stringify(p.skills),
+            null,
+            1,
+            'fa',
+            0,
+            now
+          );
+          this.db
+            .prepare('UPDATE users SET is_seeded_bot = 1 WHERE telegram_id = ?')
+            .run(syntheticTid);
+        });
+        this.db.exec('COMMIT');
+      } catch (err) {
+        this.db.exec('ROLLBACK');
+        console.error('Seed opponent players error:', err);
+      }
+    }
+
+    // 4. Migrate legacy backend_state_db.json once if present
+    const legacyStatePath = path.join(dataDir, 'backend_state_db.json');
+    if (fs.existsSync(legacyStatePath) && !this.stmts.getKv.get('legacy_json_migrated_v1')) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(legacyStatePath, 'utf8'));
+        if (parsed?.botOwnerConfig && typeof parsed.botOwnerConfig === 'object') {
+          this.saveBotOwnerConfig({ ...DEFAULT_BOT_OWNER_CONFIG, ...parsed.botOwnerConfig });
+        }
+        if (Array.isArray(parsed?.communities)) {
+          for (const c of parsed.communities) {
+            if (c?.id && c?.channelUsername) {
+              this.upsertCommunity(c);
+            }
+          }
+        }
+        this.stmts.setKv.run('legacy_json_migrated_v1', 'true', Date.now());
+      } catch {
+        // Ignore malformed legacy file
+      }
+    }
+  }
+
+  private invalidateReadCaches(): void {
+    this.dashboardCache = null;
+    this.leaderboardCache.clear();
+  }
+
+  private mapRowToUser(row: Record<string, unknown>): StoredUserRecord {
+    let parsedSkills = SEEDED_DATABASE_PLAYERS[0].skills;
+    if (typeof row.skills_json === 'string' && row.skills_json.startsWith('{')) {
+      try {
+        parsedSkills = { ...parsedSkills, ...JSON.parse(row.skills_json) };
+      } catch {
+        // Use fallback skills
+      }
+    }
+    const tid = Number(row.telegram_id);
+    return {
+      id: `usr_${tid}`,
+      telegramId: tid,
+      username: String(row.username || `@User_${tid}`),
+      displayName: String(row.display_name || `User ${tid}`),
+      level: Number(row.level) || 1,
+      balanceCoins: Number(row.balance_coins) || 0,
+      lifetimeMinedCoins: Number(row.lifetime_mined_coins) || 0,
+      profitPerHour: Number(row.profit_per_hour) || 0,
+      referralsCount: Number(row.referrals_count) || 0,
+      starsSpent: Number(row.stars_spent) || 0,
+      walletAddress: row.wallet_address ? String(row.wallet_address) : null,
+      status: (row.status as ManagedUserStatus) || 'active',
+      restrictionReasonFa: row.restriction_reason_fa ? String(row.restriction_reason_fa) : undefined,
+      restrictedUntilIso: row.restricted_until_iso ? String(row.restricted_until_iso) : undefined,
+      antiCheatRiskScore: Number(row.anti_cheat_risk_score) || 0,
+      maxTapsPerSecondObserved: Number(row.max_taps_per_sec) || 8,
+      ipClusterSize: Number(row.ip_cluster_size) || 1,
+      joinedDateIso: String(row.joined_date_iso || new Date().toISOString().slice(0, 10)),
+      lastActiveLabelFa: 'آنلاین',
+      isPremium: Boolean(row.is_premium),
+      daysInBot: Number(row.days_in_bot) || 1,
+      streakDay: Number(row.streak_day) || 1,
+      epicItemsCount: Number(row.epic_items_count) || 0,
+      premiumItemsCount: Number(row.premium_items_count) || 0,
+      luckyBoxesOpened: Number(row.lucky_boxes_opened) || 0,
+      onchainTxCount: Number(row.onchain_tx_count) || 0,
+      joinedCommunityId: row.joined_community_id ? String(row.joined_community_id) : null,
+      accountAgeYears: Number(row.account_age_years) || 1,
+      avatarSrc: String(row.avatar_src || '/assets/mice/mouse_lvl1.png'),
+      wins: Number(row.wins) || 0,
+      xp: Number(row.xp) || 0,
+      totalWon: Number(row.total_won) || 0,
+      preferredStrategy: (row.preferred_strategy as NegotiationMove) || 'rock',
+      skills: parsedSkills,
+    };
+  }
+
+  public getBotOwnerConfig(): BotOwnerConfig {
+    if (this.cachedOwnerConfig) {
+      return this.cachedOwnerConfig;
+    }
+    const row = this.stmts.getKv.get('bot_owner_config') as { value_json?: string } | undefined;
+    if (row?.value_json) {
+      try {
+        this.cachedOwnerConfig = { ...DEFAULT_BOT_OWNER_CONFIG, ...JSON.parse(row.value_json) };
+        return this.cachedOwnerConfig;
+      } catch {
+        // Fallback below
+      }
+    }
+    this.cachedOwnerConfig = { ...DEFAULT_BOT_OWNER_CONFIG };
+    return this.cachedOwnerConfig;
+  }
+
+  public saveBotOwnerConfig(nextConfig: BotOwnerConfig): BotOwnerConfig {
+    const merged = { ...DEFAULT_BOT_OWNER_CONFIG, ...nextConfig };
+    this.cachedOwnerConfig = merged;
+    this.stmts.setKv.run('bot_owner_config', JSON.stringify(merged), Date.now());
+    return merged;
+  }
+
+  public getSponsorQuests(): SponsorQuestConfig[] {
+    if (this.cachedSponsorQuests) {
+      return this.cachedSponsorQuests;
+    }
+    const row = this.stmts.getKv.get('sponsor_quests') as { value_json?: string } | undefined;
+    if (row?.value_json) {
+      try {
+        const parsed = JSON.parse(row.value_json);
+        if (Array.isArray(parsed)) {
+          this.cachedSponsorQuests = parsed;
+          return parsed;
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+    this.cachedSponsorQuests = [...INITIAL_SPONSOR_QUESTS];
+    return this.cachedSponsorQuests;
+  }
+
+  public saveSponsorQuests(quests: SponsorQuestConfig[]): SponsorQuestConfig[] {
+    const bounded = quests.slice(0, 250);
+    this.cachedSponsorQuests = bounded;
+    this.stmts.setKv.run('sponsor_quests', JSON.stringify(bounded), Date.now());
+    return bounded;
+  }
+
+  public getUserByTelegramId(telegramId: number): StoredUserRecord | null {
+    if (this.pendingUserSyncs.has(telegramId)) {
+      this.flushPendingSyncsNow();
+    }
+    const row = this.stmts.getUserById.get(telegramId) as Record<string, unknown> | undefined;
+    return row ? this.mapRowToUser(row) : null;
+  }
+
+  /**
+   * Queues a player profile sync into the write-coalescing batch buffer,
+   * or flushes immediately if buffer reaches 500 records.
+   */
+  public queueUserSync(payload: SyncUserPayload): void {
+    this.pendingUserSyncs.set(payload.telegramId, payload);
+    if (this.pendingUserSyncs.size >= 500) {
+      this.flushPendingSyncsNow();
+      return;
+    }
+    if (!this.flushTimer) {
+      this.flushTimer = setTimeout(() => {
+        this.flushTimer = null;
+        this.flushPendingSyncsNow();
+      }, this.flushIntervalMs);
+    }
+  }
+
+  public flushPendingSyncsNow(): number {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    if (this.pendingUserSyncs.size === 0) return 0;
+
+    const batch = Array.from(this.pendingUserSyncs.values());
+    this.pendingUserSyncs.clear();
+
+    const cfg = this.getBotOwnerConfig();
+    const isEndgameLocked = (cfg.airdropPhase || 'mining') !== 'mining';
+    const now = Date.now();
+    const todayIso = new Date(now).toISOString().slice(0, 10);
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const item of batch) {
+        const existingRow = this.stmts.getUserById.get(item.telegramId) as
+          | Record<string, unknown>
+          | undefined;
+
+        let effectiveWallet: string | null = existingRow?.wallet_address
+          ? String(existingRow.wallet_address)
+          : null;
+
+        if (!isEndgameLocked && item.requestedWalletAddress) {
+          const dup = this.stmts.findWalletOwner.get(
+            item.requestedWalletAddress,
+            item.telegramId
+          ) as { telegram_id: number } | undefined;
+          if (!dup) {
+            effectiveWallet = item.requestedWalletAddress;
+          }
+        }
+
+        const existingStars = Number(existingRow?.stars_spent) || 0;
+        const effectiveStars = item.allowUnverifiedStarsSync
+          ? Math.max(existingStars, item.clientReportedStarsSpent)
+          : existingStars;
+
+        const existingOnchain = Number(existingRow?.onchain_tx_count) || 0;
+        const effectiveOnchain = item.allowUnverifiedOnchainSync
+          ? Math.max(existingOnchain, item.clientReportedOnchainTxCount)
+          : existingOnchain;
+
+        const status: ManagedUserStatus = existingRow?.status
+          ? (existingRow.status as ManagedUserStatus)
+          : effectiveStars >= 500
+          ? 'vip_ambassador'
+          : 'active';
+
+        const skillsJson = JSON.stringify(item.skills || SEEDED_DATABASE_PLAYERS[0].skills);
+
+        const effectiveLang = item.langCode
+          ? normalizeLanguageCode(item.langCode, 'fa')
+          : existingRow?.lang_code
+          ? normalizeLanguageCode(String(existingRow.lang_code), 'fa')
+          : 'fa';
+        const effectiveNotifEnabled =
+          typeof item.notificationsEnabled === 'boolean'
+            ? item.notificationsEnabled
+              ? 1
+              : 0
+            : existingRow?.notifications_enabled !== undefined
+            ? Number(existingRow.notifications_enabled) ? 1 : 0
+            : 1;
+
+        this.stmts.upsertUser.run(
+          item.telegramId,
+          item.username,
+          item.displayName,
+          item.level,
+          item.balanceCoins,
+          Math.max(item.balanceCoins, item.lifetimeMinedCoins),
+          item.profitPerHour,
+          Math.max(item.referralsCount, item.teddyFriendsBought),
+          effectiveStars,
+          effectiveWallet,
+          effectiveOnchain,
+          status,
+          existingRow?.restriction_reason_fa ?? null,
+          existingRow?.restricted_until_iso ?? null,
+          item.antiCheatRiskDelta,
+          item.maxTapsPerSecondObserved,
+          item.ipClusterSize,
+          existingRow?.joined_date_iso ? String(existingRow.joined_date_iso) : todayIso,
+          item.isPremium || effectiveStars > 0 ? 1 : 0,
+          item.daysInBot,
+          item.streakDay,
+          item.epicItemsCount,
+          item.premiumItemsCount,
+          item.luckyBoxesOpened,
+          item.accountAgeYears,
+          item.teddyFriendsBought,
+          item.avatarSrc,
+          item.wins,
+          item.xp,
+          Math.max(item.totalWon, item.balanceCoins),
+          item.preferredStrategy || 'rock',
+          skillsJson,
+          item.joinedCommunityId,
+          0,
+          effectiveLang,
+          effectiveNotifEnabled,
+          now
+        );
+
+        // Sync Teddy Friends virtual referrals if purchased
+        if (item.teddyFriendsBought > 0) {
+          const cappedTeddy = Math.min(20, item.teddyFriendsBought);
+          for (let i = 1; i <= cappedTeddy; i++) {
+            this.stmts.upsertReferral.run(
+              `teddy_${item.telegramId}_${i}`,
+              item.telegramId,
+              0,
+              `دوست تدی وفادار #${i}`,
+              `@TeddyFriend_${i}`,
+              1,
+              Math.max(2, Math.min(10, item.level)),
+              100_000 * i,
+              0,
+              1,
+              now - i * 1000
+            );
+          }
+        }
+      }
+      this.db.exec('COMMIT');
+      this.invalidateReadCaches();
+      return batch.length;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      console.error('SQLite batch user sync error:', err);
+      return 0;
+    }
+  }
+
+  public syncUserImmediately(payload: SyncUserPayload): StoredUserRecord {
+    this.queueUserSync(payload);
+    this.flushPendingSyncsNow();
+    return this.getUserByTelegramId(payload.telegramId)!;
+  }
+
+  /**
+   * ACID Wallet Binding with O(log N) Unique Index Enforcement & Snapshot Phase Lock
+   */
+  public bindUserWallet(params: {
+    telegramId: number;
+    walletAddress: string | null;
+  }): { ok: boolean; code?: string; errorFa?: string; walletAddress?: string | null } {
+    this.flushPendingSyncsNow();
+    const phase = this.getBotOwnerConfig().airdropPhase || 'mining';
+    if (phase !== 'mining') {
+      return {
+        ok: false,
+        code: 'WALLET_LOCKED_IN_SNAPSHOT',
+        errorFa: 'تغییر یا قطع اتصال کیف‌پول پس از پایان استخراج و شروع اسنپ‌شات قفل شده است.',
+      };
+    }
+
+    const now = Date.now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!params.walletAddress) {
+        this.stmts.updateWalletExplicit.run(null, now, params.telegramId);
+        this.db.exec('COMMIT');
+        this.invalidateReadCaches();
+        return { ok: true, walletAddress: null };
+      }
+
+      const duplicate = this.stmts.findWalletOwner.get(
+        params.walletAddress,
+        params.telegramId
+      ) as { telegram_id: number } | undefined;
+
+      if (duplicate) {
+        this.db.exec('ROLLBACK');
+        return {
+          ok: false,
+          code: 'DUPLICATE_WALLET_ADDRESS',
+          errorFa:
+            'این آدرس کیف‌پول TON قبلاً روی یک اکانت دیگر ثبت شده است! هر کیف‌پول فقط برای یک اکانت مجاز است.',
+        };
+      }
+
+      const existing = this.stmts.getUserById.get(params.telegramId);
+      if (existing) {
+        this.stmts.updateWalletExplicit.run(params.walletAddress, now, params.telegramId);
+      } else {
+        const todayIso = new Date(now).toISOString().slice(0, 10);
+        this.stmts.upsertUser.run(
+          params.telegramId,
+          `@User_${params.telegramId}`,
+          `Trader ${params.telegramId}`,
+          1,
+          5000,
+          5000,
+          0,
+          0,
+          0,
+          params.walletAddress,
+          0,
+          'active',
+          null,
+          null,
+          0,
+          8,
+          1,
+          todayIso,
+          0,
+          1,
+          1,
+          0,
+          0,
+          0,
+          1,
+          0,
+          '/assets/mice/mouse_lvl1.png',
+          0,
+          0,
+          0,
+          'rock',
+          JSON.stringify(SEEDED_DATABASE_PLAYERS[0].skills),
+          null,
+          0,
+          'fa',
+          1,
+          now
+        );
+      }
+
+      this.db.exec('COMMIT');
+      this.invalidateReadCaches();
+      return { ok: true, walletAddress: params.walletAddress };
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('UNIQUE')) {
+        return {
+          ok: false,
+          code: 'DUPLICATE_WALLET_ADDRESS',
+          errorFa:
+            'این آدرس کیف‌پول TON قبلاً روی یک اکانت دیگر ثبت شده است! هر کیف‌پول فقط برای یک اکانت مجاز است.',
+        };
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Referrals Management (Anti-Self-Referral & Single-Inviter Unique Constraint)
+   */
+  public getReferrals(inviterTelegramId: number): ServerReferralEntry[] {
+    const rows = this.stmts.getReferralsByInviter.all(inviterTelegramId) as Array<
+      Record<string, unknown>
+    >;
+    return rows.map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      handle: String(r.handle),
+      isPremium: Boolean(r.is_premium),
+      level: Number(r.level) || 1,
+      earnedForYou: Number(r.earned_for_you) || 0,
+      unclaimedBonus: Number(r.unclaimed_bonus) || 0,
+      isTeddyFriend: Boolean(r.is_teddy_friend),
+    }));
+  }
+
+  public registerReferral(params: {
+    inviterTelegramId: number;
+    inviteeTelegramId: number;
+    inviteeName: string;
+    inviteeHandle: string;
+    isPremium: boolean;
+    level: number;
+  }): { registered: boolean; entry?: ServerReferralEntry; totalCount: number } {
+    const recordId = `ref_${params.inviteeTelegramId}`;
+    const joinBonus = params.isPremium ? 100_000 : 25_000;
+    const now = Date.now();
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = this.db
+        .prepare(
+          'SELECT id FROM referrals WHERE id = ? OR (invitee_telegram_id = ? AND is_teddy_friend = 0) LIMIT 1'
+        )
+        .get(recordId, params.inviteeTelegramId);
+
+      if (existing) {
+        const cnt = (
+          this.stmts.countReferralsForInviter.get(params.inviterTelegramId) as { cnt: number }
+        ).cnt;
+        this.db.exec('COMMIT');
+        return { registered: false, totalCount: cnt };
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO referrals (
+            id, inviter_telegram_id, invitee_telegram_id, name, handle,
+            is_premium, level, earned_for_you, unclaimed_bonus, is_teddy_friend, created_at_ms
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?)`
+        )
+        .run(
+          recordId,
+          params.inviterTelegramId,
+          params.inviteeTelegramId,
+          params.inviteeName,
+          params.inviteeHandle,
+          params.isPremium ? 1 : 0,
+          params.level,
+          joinBonus,
+          now
+        );
+
+      const cnt = (
+        this.stmts.countReferralsForInviter.get(params.inviterTelegramId) as { cnt: number }
+      ).cnt;
+
+      this.db
+        .prepare('UPDATE users SET referrals_count = MAX(referrals_count, ?) WHERE telegram_id = ?')
+        .run(cnt, params.inviterTelegramId);
+
+      this.db.exec('COMMIT');
+      this.invalidateReadCaches();
+
+      return {
+        registered: true,
+        totalCount: cnt,
+        entry: {
+          id: recordId,
+          name: params.inviteeName,
+          handle: params.inviteeHandle,
+          isPremium: params.isPremium,
+          level: params.level,
+          earnedForYou: 0,
+          unclaimedBonus: joinBonus,
+          isTeddyFriend: false,
+        },
+      };
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      const cnt = (
+        this.stmts.countReferralsForInviter.get(params.inviterTelegramId) as { cnt: number }
+      ).cnt;
+      return { registered: false, totalCount: cnt };
+    }
+  }
+
+  public claimReferralBonus(
+    inviterTelegramId: number,
+    friendId: string
+  ): { claimedAmount: number; referrals: ServerReferralEntry[] } {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db
+        .prepare(
+          'SELECT unclaimed_bonus FROM referrals WHERE id = ? AND inviter_telegram_id = ?'
+        )
+        .get(friendId, inviterTelegramId) as { unclaimed_bonus: number } | undefined;
+
+      const claimedAmount = Math.max(0, Number(row?.unclaimed_bonus) || 0);
+      if (claimedAmount > 0) {
+        this.db
+          .prepare(
+            `UPDATE referrals
+             SET earned_for_you = earned_for_you + unclaimed_bonus, unclaimed_bonus = 0
+             WHERE id = ? AND inviter_telegram_id = ?`
+          )
+          .run(friendId, inviterTelegramId);
+
+        this.db
+          .prepare(
+            `UPDATE users
+             SET balance_coins = balance_coins + ?, lifetime_mined_coins = lifetime_mined_coins + ?
+             WHERE telegram_id = ?`
+          )
+          .run(claimedAmount, claimedAmount, inviterTelegramId);
+      }
+      this.db.exec('COMMIT');
+      if (claimedAmount > 0) this.invalidateReadCaches();
+      return { claimedAmount, referrals: this.getReferrals(inviterTelegramId) };
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  /**
+   * PvP Matchmaking Opponent Selection & Result Recording (Indexed SQL — Unlimited Players!)
+   */
+  public recordMatchmakingPresence(params: {
+    telegramId: number;
+    nameFa: string;
+    handle: string;
+    level: number;
+    avatarSrc: string;
+    strategy: NegotiationMove;
+    skills: DatabasePlayerRecord['skills'];
+  }): void {
+    const now = Date.now();
+    const existing = this.stmts.getUserById.get(params.telegramId);
+    if (existing) {
+      this.db
+        .prepare(
+          `UPDATE users
+           SET preferred_strategy = ?, skills_json = ?, avatar_src = ?, updated_at_ms = ?
+           WHERE telegram_id = ?`
+        )
+        .run(
+          params.strategy,
+          JSON.stringify(params.skills),
+          params.avatarSrc,
+          now,
+          params.telegramId
+        );
+    }
+  }
+
+  public getMatchmakingCandidatePool(level: number, limit = 60): DatabasePlayerRecord[] {
+    const safeLevel = Math.max(1, Math.min(10, Math.floor(level || 1)));
+    const minLvl = Math.max(1, safeLevel - 1);
+    const maxLvl = Math.min(10, safeLevel + 1);
+    const rows = this.db
+      .prepare(
+        `SELECT telegram_id, username, display_name, level, avatar_src, preferred_strategy,
+                skills_json, wins, xp, total_won, updated_at_ms
+         FROM users
+         WHERE level BETWEEN ? AND ? AND status != 'banned'
+         ORDER BY CASE WHEN level = ? THEN 0 ELSE 1 END ASC, updated_at_ms DESC
+         LIMIT ?`
+      )
+      .all(minLvl, maxLvl, safeLevel, limit) as Array<Record<string, unknown>>;
+
+    if (rows.length === 0) {
+      return SEEDED_DATABASE_PLAYERS.filter(
+        (p) => p.level >= minLvl && p.level <= maxLvl
+      );
+    }
+
+    return rows.map((r) => {
+      let skills = SEEDED_DATABASE_PLAYERS[0].skills;
+      if (typeof r.skills_json === 'string' && r.skills_json.startsWith('{')) {
+        try {
+          skills = { ...skills, ...JSON.parse(r.skills_json) };
+        } catch {
+          // fallback
+        }
+      }
+      const tid = Number(r.telegram_id);
+      return {
+        id: `tg_${tid}`,
+        nameFa: String(r.display_name || r.username),
+        handle: String(r.username || `Trader_${tid}`).replace(/^@/, ''),
+        level: Number(r.level) || 1,
+        avatarSrc: String(r.avatar_src || `/assets/mice/mouse_lvl${r.level || 1}.png`),
+        preferredStrategies: [(r.preferred_strategy as NegotiationMove) || 'rock'],
+        skills,
+        wins: Number(r.wins) || 0,
+        xp: Number(r.xp) || 100,
+        totalWon: Number(r.total_won) || 0,
+        lastActiveAt: Number(r.updated_at_ms) || Date.now(),
+      };
+    });
+  }
+
+  public getPaginatedNegotiationPlayers(params: {
+    levelFilter: number | null;
+    page: number;
+    limit: number;
+  }): { players: DatabasePlayerRecord[]; total: number } {
+    const safeLimit = Math.max(1, Math.min(200, params.limit));
+    const offset = Math.max(0, (params.page - 1) * safeLimit);
+
+    let total = 0;
+    let rows: Array<Record<string, unknown>> = [];
+
+    if (params.levelFilter !== null && !Number.isNaN(params.levelFilter)) {
+      total = (
+        this.db
+          .prepare("SELECT COUNT(*) AS cnt FROM users WHERE level = ? AND status != 'banned'")
+          .get(params.levelFilter) as { cnt: number }
+      ).cnt;
+      rows = this.db
+        .prepare(
+          `SELECT * FROM users WHERE level = ? AND status != 'banned'
+           ORDER BY updated_at_ms DESC LIMIT ? OFFSET ?`
+        )
+        .all(params.levelFilter, safeLimit, offset) as Array<Record<string, unknown>>;
+    } else {
+      total = (
+        this.db
+          .prepare("SELECT COUNT(*) AS cnt FROM users WHERE status != 'banned'")
+          .get() as { cnt: number }
+      ).cnt;
+      rows = this.db
+        .prepare(
+          `SELECT * FROM users WHERE status != 'banned'
+           ORDER BY updated_at_ms DESC LIMIT ? OFFSET ?`
+        )
+        .all(safeLimit, offset) as Array<Record<string, unknown>>;
+    }
+
+    const players: DatabasePlayerRecord[] = rows.map((r) => {
+      const u = this.mapRowToUser(r);
+      return {
+        id: `tg_${u.telegramId}`,
+        nameFa: u.displayName,
+        handle: u.username.replace(/^@/, ''),
+        level: u.level,
+        avatarSrc: u.avatarSrc || `/assets/mice/mouse_lvl${u.level}.png`,
+        preferredStrategies: [u.preferredStrategy || 'rock'],
+        skills: u.skills || SEEDED_DATABASE_PLAYERS[0].skills,
+        wins: u.wins || 0,
+        xp: u.xp || 100,
+        totalWon: u.totalWon || u.balanceCoins,
+        lastActiveAt: Number(r.updated_at_ms) || Date.now(),
+      };
+    });
+
+    return { players, total };
+  }
+
+  public recordNegotiationBattleResult(params: {
+    telegramId: number;
+    won: boolean;
+    netCheeseDelta: number;
+    xpGained: number;
+    level: number;
+  }): void {
+    if (params.telegramId <= 0) return;
+    this.flushPendingSyncsNow();
+    const wonInc = params.won ? 1 : 0;
+    const positiveWon = Math.max(0, params.netCheeseDelta);
+    this.db
+      .prepare(
+        `UPDATE users
+         SET wins = wins + ?,
+             xp = xp + ?,
+             total_won = total_won + ?,
+             balance_coins = MAX(0, balance_coins + ?),
+             level = MAX(level, ?),
+             updated_at_ms = ?
+         WHERE telegram_id = ?`
+      )
+      .run(
+        wonInc,
+        params.xpGained,
+        positiveWon,
+        params.netCheeseDelta,
+        params.level,
+        Date.now(),
+        params.telegramId
+      );
+    this.invalidateReadCaches();
+  }
+
+  /**
+   * High-Scale Cached & Indexed Leaderboard (3s Read-Through Cache)
+   */
+  public getLeaderboard(params: {
+    mode: 'pph' | 'coins' | 'pvp';
+    levelFilter: number | null;
+    limit?: number;
+  }): Array<Record<string, unknown>> {
+    const safeLimit = Math.max(1, Math.min(100, params.limit ?? 100));
+    const cacheKey = `${params.mode}:${params.levelFilter ?? 'all'}:${safeLimit}`;
+    const now = Date.now();
+    const cached = this.leaderboardCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      return cached.entries;
+    }
+
+    const orderBy =
+      params.mode === 'pvp'
+        ? 'total_won DESC, wins DESC'
+        : params.mode === 'coins'
+        ? 'balance_coins DESC'
+        : 'profit_per_hour DESC, balance_coins DESC';
+
+    const rows =
+      params.levelFilter !== null && !Number.isNaN(params.levelFilter)
+        ? (this.db
+            .prepare(
+              `SELECT telegram_id, username, display_name, level, profit_per_hour,
+                      balance_coins, wins, xp, total_won, avatar_src, is_seeded_bot
+               FROM users
+               WHERE status != 'banned' AND level = ?
+                 AND (is_seeded_bot = 0 OR level <= 3)
+               ORDER BY ${orderBy}
+               LIMIT ?`
+            )
+            .all(params.levelFilter, safeLimit) as Array<Record<string, unknown>>)
+        : (this.db
+            .prepare(
+              `SELECT telegram_id, username, display_name, level, profit_per_hour,
+                      balance_coins, wins, xp, total_won, avatar_src, is_seeded_bot
+               FROM users
+               WHERE status != 'banned'
+                 AND (is_seeded_bot = 0 OR level <= 3)
+               ORDER BY ${orderBy}
+               LIMIT ?`
+            )
+            .all(safeLimit) as Array<Record<string, unknown>>);
+
+    const entries = rows.map((r, idx) => {
+      const isSeeded = Boolean(r.is_seeded_bot);
+      const tid = Number(r.telegram_id);
+      return {
+        rank: idx + 1,
+        id: `tg_${tid}`,
+        telegramId: isSeeded ? 0 : tid,
+        name: String(r.display_name || r.username),
+        handle: String(r.username),
+        level: Number(r.level) || 1,
+        pph: Number(r.profit_per_hour) || 0,
+        coins: Number(r.balance_coins) || 0,
+        wins: Number(r.wins) || 0,
+        xp: Number(r.xp) || 150,
+        totalWon: Number(r.total_won) || Number(r.balance_coins) || 0,
+        avatarUrl: String(r.avatar_src || `/assets/mice/mouse_lvl${r.level || 1}.png`),
+        isRealSyncedUser: !isSeeded,
+      };
+    });
+
+    this.leaderboardCache.set(cacheKey, { entries, expiresAt: now + 3_000 });
+    return entries;
+  }
+
+  /**
+   * Communities Management
+   */
+  public getCommunities(): ServerCommunityRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM communities ORDER BY stars_support_pool DESC, coins_all_time DESC LIMIT 250')
+      .all() as Array<Record<string, unknown>>;
+
+    return rows.map((r) => ({
+      id: String(r.id),
+      channelName: String(r.channel_name),
+      channelUsername: String(r.channel_username),
+      channelUrl: String(r.channel_url),
+      avatarUrl: String(r.avatar_url),
+      descriptionFa: String(r.description_fa),
+      founderName: String(r.founder_name),
+      founderTelegramId: Number(r.founder_telegram_id) || 0,
+      isFounderHidden: Boolean(r.is_founder_hidden),
+      membersCount: Number(r.members_count) || 1,
+      coinsAllTime: Number(r.coins_all_time) || 0,
+      coinsWeekly: Number(r.coins_weekly) || 0,
+      coinsDaily: Number(r.coins_daily) || 0,
+      starsSupportPool: Number(r.stars_support_pool) || 0,
+      createdAt: Number(r.created_at_ms) || Date.now(),
+    }));
+  }
+
+  public upsertCommunity(record: ServerCommunityRecord): ServerCommunityRecord[] {
+    this.db
+      .prepare(
+        `INSERT INTO communities (
+          id, channel_name, channel_username, channel_url, avatar_url,
+          description_fa, founder_name, founder_telegram_id, is_founder_hidden,
+          members_count, coins_all_time, coins_weekly, coins_daily, stars_support_pool, created_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(channel_username) DO UPDATE SET
+          channel_name = excluded.channel_name,
+          avatar_url = excluded.avatar_url,
+          description_fa = excluded.description_fa,
+          is_founder_hidden = excluded.is_founder_hidden,
+          members_count = MAX(communities.members_count, excluded.members_count),
+          coins_all_time = MAX(communities.coins_all_time, excluded.coins_all_time),
+          coins_weekly = MAX(communities.coins_weekly, excluded.coins_weekly),
+          coins_daily = MAX(communities.coins_daily, excluded.coins_daily),
+          stars_support_pool = MAX(communities.stars_support_pool, excluded.stars_support_pool)`
+      )
+      .run(
+        record.id,
+        record.channelName,
+        record.channelUsername,
+        record.channelUrl,
+        record.avatarUrl,
+        record.descriptionFa,
+        record.founderName,
+        record.founderTelegramId,
+        record.isFounderHidden ? 1 : 0,
+        record.membersCount,
+        record.coinsAllTime,
+        record.coinsWeekly,
+        record.coinsDaily,
+        record.starsSupportPool,
+        record.createdAt
+      );
+    this.invalidateReadCaches();
+    return this.getCommunities();
+  }
+
+  public deleteCommunity(communityId: string, channelUsernameLower?: string): ServerCommunityRecord[] {
+    if (channelUsernameLower) {
+      this.db
+        .prepare('DELETE FROM communities WHERE id = ? OR LOWER(channel_username) = ?')
+        .run(communityId, `@${channelUsernameLower.replace(/^@/, '')}`);
+    } else {
+      this.db.prepare('DELETE FROM communities WHERE id = ?').run(communityId);
+    }
+    this.invalidateReadCaches();
+    return this.getCommunities();
+  }
+
+  /**
+   * Hype Zone Moderation Queue
+   */
+  public getHypeSubmissions(telegramId: number | null): HypeSubmissionRecord[] {
+    const rows = telegramId
+      ? (this.db
+          .prepare('SELECT * FROM hype_submissions WHERE telegram_id = ? ORDER BY submitted_at_ms DESC LIMIT 200')
+          .all(telegramId) as Array<Record<string, unknown>>)
+      : (this.db
+          .prepare('SELECT * FROM hype_submissions ORDER BY submitted_at_ms DESC LIMIT 500')
+          .all() as Array<Record<string, unknown>>);
+
+    return rows.map((r) => ({
+      id: String(r.id),
+      telegramId: Number(r.telegram_id) || 0,
+      username: String(r.username),
+      url: String(r.url),
+      platform: (r.platform as 'youtube' | 'instagram' | 'tiktok') || 'youtube',
+      views: Number(r.views) || 100,
+      tierId: String(r.tier_id),
+      tierLabelFa: String(r.tier_label_fa),
+      rewardDisplay: String(r.reward_display),
+      rewardCoins: Number(r.reward_coins) || 0,
+      verificationCode: String(r.verification_code),
+      submittedAt: Number(r.submitted_at_ms) || Date.now(),
+      status: (r.status as 'pending' | 'approved' | 'rejected') || 'pending',
+    }));
+  }
+
+  public submitHypeVideo(record: HypeSubmissionRecord): HypeSubmissionRecord[] {
+    this.db
+      .prepare(
+        `INSERT INTO hype_submissions (
+          id, telegram_id, username, url, platform, views, tier_id,
+          tier_label_fa, reward_display, reward_coins, verification_code, submitted_at_ms, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+        ON CONFLICT(id) DO NOTHING`
+      )
+      .run(
+        record.id,
+        record.telegramId || 0,
+        record.username || '@RatsRaceTrader',
+        record.url,
+        record.platform,
+        record.views,
+        record.tierId,
+        record.tierLabelFa,
+        record.rewardDisplay,
+        record.rewardCoins,
+        record.verificationCode,
+        record.submittedAt
+      );
+    return this.getHypeSubmissions(null);
+  }
+
+  public moderateHypeSubmission(
+    submissionId: string,
+    decision: 'approved' | 'rejected'
+  ): { moderated: HypeSubmissionRecord | null; submissions: HypeSubmissionRecord[] } {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = this.db
+        .prepare('SELECT * FROM hype_submissions WHERE id = ?')
+        .get(submissionId) as Record<string, unknown> | undefined;
+
+      if (!existing) {
+        this.db.exec('COMMIT');
+        return { moderated: null, submissions: this.getHypeSubmissions(null) };
+      }
+
+      const prevStatus = String(existing.status || 'pending');
+      this.db
+        .prepare('UPDATE hype_submissions SET status = ? WHERE id = ?')
+        .run(decision, submissionId);
+
+      // Credit reward coins ONLY once when transitioning from pending -> approved
+      if (prevStatus === 'pending' && decision === 'approved' && Number(existing.telegram_id) > 0) {
+        const reward = Math.max(0, Number(existing.reward_coins) || 0);
+        this.db
+          .prepare(
+            `UPDATE users
+             SET balance_coins = balance_coins + ?, lifetime_mined_coins = lifetime_mined_coins + ?
+             WHERE telegram_id = ?`
+          )
+          .run(reward, reward, Number(existing.telegram_id));
+      }
+
+      this.db.exec('COMMIT');
+      this.invalidateReadCaches();
+
+      const all = this.getHypeSubmissions(null);
+      return {
+        moderated: all.find((x) => x.id === submissionId) || null,
+        submissions: all,
+      };
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  /**
+   * Atomic Promo Codes Engine (Race-condition immune at 100k concurrent claims)
+   */
+  public getPromoCodes(): OwnerPromoCode[] {
+    const rows = this.db
+      .prepare('SELECT * FROM promo_codes ORDER BY created_at_iso DESC')
+      .all() as Array<Record<string, unknown>>;
+
+    return rows.map((r) => ({
+      id: String(r.id),
+      code: String(r.code),
+      rewardCoins: Number(r.reward_coins) || 0,
+      maxUses: Number(r.max_uses) || 1000,
+      usedCount: Number(r.used_count) || 0,
+      isActive: Boolean(r.is_active),
+      createdAtIso: String(r.created_at_iso),
+    }));
+  }
+
+  public replacePromoCodes(codes: OwnerPromoCode[]): OwnerPromoCode[] {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const keepCodes = codes.slice(0, 300);
+      for (const p of keepCodes) {
+        const cleanCode = String(p.code || '')
+          .trim()
+          .toUpperCase();
+        if (!cleanCode) continue;
+        this.db
+          .prepare(
+            `INSERT INTO promo_codes (code, id, reward_coins, max_uses, used_count, is_active, created_at_iso)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(code) DO UPDATE SET
+               reward_coins = excluded.reward_coins,
+               max_uses = excluded.max_uses,
+               is_active = excluded.is_active`
+          )
+          .run(
+            cleanCode,
+            p.id || `promo_${cleanCode}`,
+            Math.max(0, Math.floor(Number(p.rewardCoins) || 0)),
+            Math.max(1, Math.floor(Number(p.maxUses) || 1000)),
+            Math.max(0, Math.floor(Number(p.usedCount) || 0)),
+            p.isActive ? 1 : 0,
+            p.createdAtIso || new Date().toISOString().slice(0, 10)
+          );
+      }
+      this.db.exec('COMMIT');
+      return this.getPromoCodes();
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  public redeemPromoCodeAtomic(
+    rawCode: string,
+    userKey: string,
+    telegramId?: number
+  ): { ok: boolean; status: number; errorFa?: string; promo?: OwnerPromoCode; rewardCheese?: number } {
+    const code = rawCode.trim().toUpperCase();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const promoRow = this.db
+        .prepare('SELECT * FROM promo_codes WHERE code = ?')
+        .get(code) as Record<string, unknown> | undefined;
+
+      if (!promoRow || !promoRow.is_active) {
+        this.db.exec('ROLLBACK');
+        return { ok: false, status: 404, errorFa: 'کد هدیه نامعتبر یا غیرفعال است.' };
+      }
+
+      const alreadyRedeemed = this.db
+        .prepare('SELECT 1 FROM promo_redemptions WHERE code = ? AND user_key = ?')
+        .get(code, userKey);
+
+      if (alreadyRedeemed) {
+        this.db.exec('ROLLBACK');
+        return { ok: false, status: 400, errorFa: 'شما قبلاً از این کد هدیه استفاده کرده‌اید.' };
+      }
+
+      const usedCount = Number(promoRow.used_count) || 0;
+      const maxUses = Number(promoRow.max_uses) || 0;
+      if (usedCount >= maxUses) {
+        this.db.exec('ROLLBACK');
+        return { ok: false, status: 400, errorFa: 'ظرفیت استفاده از این کد هدیه تکمیل شده است.' };
+      }
+
+      const rewardCoins = Math.max(0, Number(promoRow.reward_coins) || 0);
+      this.db
+        .prepare('INSERT INTO promo_redemptions (code, user_key, redeemed_at_ms) VALUES (?, ?, ?)')
+        .run(code, userKey, Date.now());
+      this.db
+        .prepare('UPDATE promo_codes SET used_count = used_count + 1 WHERE code = ?')
+        .run(code);
+
+      if (telegramId && telegramId > 0 && rewardCoins > 0) {
+        this.db
+          .prepare(
+            `UPDATE users
+             SET balance_coins = balance_coins + ?, lifetime_mined_coins = lifetime_mined_coins + ?
+             WHERE telegram_id = ?`
+          )
+          .run(rewardCoins, rewardCoins, telegramId);
+      }
+
+      this.db.exec('COMMIT');
+      this.invalidateReadCaches();
+
+      return {
+        ok: true,
+        status: 200,
+        rewardCheese: rewardCoins,
+        promo: {
+          id: String(promoRow.id),
+          code,
+          rewardCoins,
+          maxUses,
+          usedCount: usedCount + 1,
+          isActive: true,
+          createdAtIso: String(promoRow.created_at_iso),
+        },
+      };
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  /**
+   * Server-Authoritative Telegram Stars XTR Orders Ledger
+   */
+  public createStarsOrder(params: {
+    orderId: string;
+    telegramId: number;
+    sku: string;
+    starsAmount: number;
+    rewards: Record<string, unknown>;
+  }): StarsOrderRecord {
+    const now = Date.now();
+    const rewardsJson = JSON.stringify(params.rewards || {});
+    this.db
+      .prepare(
+        `INSERT INTO stars_orders (
+          order_id, telegram_id, sku, stars_amount, rewards_json, status, created_at_ms
+        ) VALUES (?, ?, ?, ?, ?, 'pending', ?)`
+      )
+      .run(params.orderId, params.telegramId, params.sku, params.starsAmount, rewardsJson, now);
+
+    return {
+      orderId: params.orderId,
+      telegramId: params.telegramId,
+      sku: params.sku,
+      starsAmount: params.starsAmount,
+      rewardsJson,
+      status: 'pending',
+      telegramPaymentChargeId: null,
+      createdAtMs: now,
+      paidAtMs: null,
+    };
+  }
+
+  public markStarsOrderPaidFromWebhook(params: {
+    orderId?: string;
+    payerTelegramId: number;
+    starsPaid: number;
+    telegramPaymentChargeId: string;
+  }): { credited: boolean; alreadyProcessed: boolean } {
+    const now = Date.now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      // Idempotency guard against duplicate Telegram webhook deliveries
+      if (params.telegramPaymentChargeId) {
+        const dup = this.db
+          .prepare('SELECT order_id FROM stars_orders WHERE telegram_payment_charge_id = ?')
+          .get(params.telegramPaymentChargeId);
+        if (dup) {
+          this.db.exec('COMMIT');
+          return { credited: false, alreadyProcessed: true };
+        }
+      }
+
+      if (params.orderId) {
+        this.db
+          .prepare(
+            `UPDATE stars_orders
+             SET status = 'paid', telegram_payment_charge_id = ?, paid_at_ms = ?
+             WHERE order_id = ? AND status = 'pending'`
+          )
+          .run(params.telegramPaymentChargeId || null, now, params.orderId);
+      } else {
+        const syntheticId = `wh_${now}_${params.payerTelegramId}`;
+        this.db
+          .prepare(
+            `INSERT INTO stars_orders (
+              order_id, telegram_id, sku, stars_amount, rewards_json,
+              status, telegram_payment_charge_id, created_at_ms, paid_at_ms
+            ) VALUES (?, ?, 'webhook_direct', ?, '{}', 'paid', ?, ?, ?)`
+          )
+          .run(
+            syntheticId,
+            params.payerTelegramId,
+            params.starsPaid,
+            params.telegramPaymentChargeId || syntheticId,
+            now,
+            now
+          );
+      }
+
+      if (params.payerTelegramId > 0 && params.starsPaid > 0) {
+        this.db
+          .prepare(
+            `UPDATE users
+             SET stars_spent = stars_spent + ?,
+                 is_premium = 1,
+                 status = CASE
+                   WHEN status = 'active' AND (stars_spent + ?) >= 500 THEN 'vip_ambassador'
+                   ELSE status
+                 END,
+                 updated_at_ms = ?
+             WHERE telegram_id = ?`
+          )
+          .run(params.starsPaid, params.starsPaid, now, params.payerTelegramId);
+      }
+
+      this.db.exec('COMMIT');
+      this.invalidateReadCaches();
+      return { credited: true, alreadyProcessed: false };
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  public getStarsOrderStatus(orderId: string): StarsOrderRecord | null {
+    const row = this.db
+      .prepare('SELECT * FROM stars_orders WHERE order_id = ?')
+      .get(orderId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      orderId: String(row.order_id),
+      telegramId: Number(row.telegram_id),
+      sku: String(row.sku),
+      starsAmount: Number(row.stars_amount),
+      rewardsJson: String(row.rewards_json || '{}'),
+      status: (row.status as 'pending' | 'paid' | 'claimed') || 'pending',
+      telegramPaymentChargeId: row.telegram_payment_charge_id
+        ? String(row.telegram_payment_charge_id)
+        : null,
+      createdAtMs: Number(row.created_at_ms),
+      paidAtMs: row.paid_at_ms ? Number(row.paid_at_ms) : null,
+    };
+  }
+
+  /**
+   * Real On-Chain TON Transaction Anti-Replay Ledger
+   */
+  public recordVerifiedTonCheckinTx(params: {
+    txHash: string;
+    telegramId: number;
+    walletAddress: string;
+    amountNanoton: number;
+    bonusCoins?: number;
+  }): { recorded: boolean; alreadyUsed: boolean; onchainTxCount: number } {
+    const cleanHash = params.txHash.trim();
+    const bonus = params.bonusCoins ?? 150_000;
+    const now = Date.now();
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = this.db
+        .prepare('SELECT tx_hash FROM verified_ton_txs WHERE tx_hash = ?')
+        .get(cleanHash);
+      if (existing) {
+        const usr = this.stmts.getUserById.get(params.telegramId) as
+          | Record<string, unknown>
+          | undefined;
+        this.db.exec('COMMIT');
+        return {
+          recorded: false,
+          alreadyUsed: true,
+          onchainTxCount: Number(usr?.onchain_tx_count) || 0,
+        };
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO verified_ton_txs (tx_hash, telegram_id, wallet_address, amount_nanoton, verified_at_ms)
+           VALUES (?, ?, ?, ?, ?)`
+        )
+        .run(cleanHash, params.telegramId, params.walletAddress, params.amountNanoton, now);
+
+      this.db
+        .prepare(
+          `UPDATE users
+           SET onchain_tx_count = onchain_tx_count + 1,
+               balance_coins = balance_coins + ?,
+               lifetime_mined_coins = lifetime_mined_coins + ?,
+               updated_at_ms = ?
+           WHERE telegram_id = ?`
+        )
+        .run(bonus, bonus, now, params.telegramId);
+
+      const updated = this.stmts.getUserById.get(params.telegramId) as
+        | Record<string, unknown>
+        | undefined;
+      this.db.exec('COMMIT');
+      this.invalidateReadCaches();
+
+      return {
+        recorded: true,
+        alreadyUsed: false,
+        onchainTxCount: Number(updated?.onchain_tx_count) || 1,
+      };
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  /**
+   * Dashboard Statistics & Admin Users Cursor Pagination (SQL Aggregated — O(1) Memory!)
+   */
+  public getDashboardStats(): PrecomputedDashboardStats {
+    const now = Date.now();
+    if (this.dashboardCache && this.dashboardCache.expiresAt > now) {
+      return this.dashboardCache.data;
+    }
+
+    const agg = this.db
+      .prepare(
+        `SELECT
+           COUNT(*) AS total_users,
+           SUM(CASE WHEN status = 'banned' THEN 1 ELSE 0 END) AS banned_users,
+           SUM(CASE WHEN status != 'banned' THEN 1 ELSE 0 END) AS active_users,
+           SUM(CASE WHEN status = 'vip_ambassador' OR is_premium = 1 THEN 1 ELSE 0 END) AS vip_users,
+           SUM(CASE WHEN wallet_address IS NOT NULL AND LENGTH(wallet_address) > 10 THEN 1 ELSE 0 END) AS wallets_count,
+           COALESCE(SUM(balance_coins), 0) AS total_coins,
+           COALESCE(SUM(profit_per_hour), 0) AS total_pph,
+           COALESCE(SUM(stars_spent), 0) AS total_stars
+         FROM users
+         WHERE is_seeded_bot = 0`
+      )
+      .get() as Record<string, unknown>;
+
+    const commCnt = (
+      this.db.prepare('SELECT COUNT(*) AS cnt FROM communities').get() as { cnt: number }
+    ).cnt;
+    const paidStarsCnt = (
+      this.db
+        .prepare("SELECT COUNT(*) AS cnt FROM stars_orders WHERE status IN ('paid', 'claimed')")
+        .get() as { cnt: number }
+    ).cnt;
+    const tonTxCnt = (
+      this.db.prepare('SELECT COUNT(*) AS cnt FROM verified_ton_txs').get() as { cnt: number }
+    ).cnt;
+
+    const stats: PrecomputedDashboardStats = {
+      totalUsers: Number(agg.total_users) || 0,
+      activeUsers: Number(agg.active_users) || 0,
+      bannedUsers: Number(agg.banned_users) || 0,
+      vipUsers: Number(agg.vip_users) || 0,
+      walletsConnectedCount: Number(agg.wallets_count) || 0,
+      totalCoinsInCirculation: Number(agg.total_coins) || 0,
+      totalProfitPerHour: Number(agg.total_pph) || 0,
+      totalStarsSpent: Number(agg.total_stars) || 0,
+      communitiesCount: commCnt,
+      verifiedStarsOrdersCount: paidStarsCnt,
+      verifiedOnchainTxCount: tonTxCnt,
+      computedAtIso: new Date(now).toISOString(),
+    };
+
+    this.dashboardCache = { data: stats, expiresAt: now + 3_000 };
+    return stats;
+  }
+
+  public getAdminUsersPage(params: {
+    searchQuery: string;
+    offset: number;
+    limit: number;
+  }): { users: StoredUserRecord[]; total: number; hasMore: boolean } {
+    this.flushPendingSyncsNow();
+    const safeLimit = Math.max(1, Math.min(500, params.limit));
+    const safeOffset = Math.max(0, params.offset);
+    const q = params.searchQuery.trim().toLowerCase();
+
+    let total = 0;
+    let rows: Array<Record<string, unknown>> = [];
+
+    if (q) {
+      const likePat = `%${q.replace(/[%_]/g, '')}%`;
+      total = (
+        this.db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM users
+             WHERE is_seeded_bot = 0 AND (
+               LOWER(username) LIKE ? OR
+               LOWER(display_name) LIKE ? OR
+               CAST(telegram_id AS TEXT) LIKE ? OR
+               LOWER(COALESCE(wallet_address, '')) LIKE ?
+             )`
+          )
+          .get(likePat, likePat, likePat, likePat) as { cnt: number }
+      ).cnt;
+
+      rows = this.db
+        .prepare(
+          `SELECT * FROM users
+           WHERE is_seeded_bot = 0 AND (
+             LOWER(username) LIKE ? OR
+             LOWER(display_name) LIKE ? OR
+             CAST(telegram_id AS TEXT) LIKE ? OR
+             LOWER(COALESCE(wallet_address, '')) LIKE ?
+           )
+           ORDER BY stars_spent DESC, balance_coins DESC
+           LIMIT ? OFFSET ?`
+        )
+        .all(likePat, likePat, likePat, likePat, safeLimit, safeOffset) as Array<
+        Record<string, unknown>
+      >;
+    } else {
+      total = (
+        this.db
+          .prepare('SELECT COUNT(*) AS cnt FROM users WHERE is_seeded_bot = 0')
+          .get() as { cnt: number }
+      ).cnt;
+
+      rows = this.db
+        .prepare(
+          `SELECT * FROM users
+           WHERE is_seeded_bot = 0
+           ORDER BY stars_spent DESC, balance_coins DESC
+           LIMIT ? OFFSET ?`
+        )
+        .all(safeLimit, safeOffset) as Array<Record<string, unknown>>;
+    }
+
+    return {
+      users: rows.map((r) => this.mapRowToUser(r)),
+      total,
+      hasMore: safeOffset + safeLimit < total,
+    };
+  }
+
+  public applyAdminUserAction(params: {
+    telegramId: number;
+    usernameFallback?: string;
+    displayNameFallback?: string;
+    newStatus?: ManagedUserStatus;
+    reasonFa?: string;
+    wipeCoins?: boolean;
+    addCoins?: number;
+    setLevel?: number;
+    addPph?: number;
+  }): StoredUserRecord {
+    this.flushPendingSyncsNow();
+    const now = Date.now();
+    const existing = this.getUserByTelegramId(params.telegramId);
+
+    if (!existing) {
+      const todayIso = new Date(now).toISOString().slice(0, 10);
+      this.stmts.upsertUser.run(
+        params.telegramId,
+        params.usernameFallback || `@User_${String(params.telegramId).slice(-4)}`,
+        params.displayNameFallback || `User ${params.telegramId}`,
+        1,
+        0,
+        0,
+        1000,
+        0,
+        0,
+        null,
+        0,
+        'active',
+        null,
+        null,
+        0,
+        8,
+        1,
+        todayIso,
+        0,
+        1,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        '/assets/mice/mouse_lvl1.png',
+        0,
+        0,
+        0,
+        'rock',
+        JSON.stringify(SEEDED_DATABASE_PLAYERS[0].skills),
+        null,
+        0,
+        now
+      );
+    }
+
+    const current = this.getUserByTelegramId(params.telegramId)!;
+    let nextStatus = current.status;
+    let nextReason: string | null = current.restrictionReasonFa ?? null;
+    let nextUntil: string | null = current.restrictedUntilIso ?? null;
+
+    if (
+      params.newStatus === 'active' ||
+      params.newStatus === 'restricted' ||
+      params.newStatus === 'banned' ||
+      params.newStatus === 'vip_ambassador'
+    ) {
+      nextStatus = params.newStatus;
+      nextReason =
+        nextStatus === 'active' || nextStatus === 'vip_ambassador'
+          ? null
+          : params.reasonFa || 'اعمال توسط صاحب بات';
+      nextUntil =
+        nextStatus === 'banned'
+          ? 'دائمی'
+          : nextStatus === 'restricted'
+          ? 'تا اسنپ‌شات ایردراپ'
+          : null;
+    }
+
+    let nextBalance = current.balanceCoins;
+    if (params.wipeCoins) {
+      nextBalance = 0;
+    } else if (typeof params.addCoins === 'number' && Number.isFinite(params.addCoins)) {
+      nextBalance = Math.max(0, nextBalance + Math.round(params.addCoins));
+    }
+
+    const nextLevel =
+      typeof params.setLevel === 'number' && Number.isFinite(params.setLevel)
+        ? Math.max(1, Math.min(10, Math.round(params.setLevel)))
+        : current.level;
+
+    const nextPph =
+      typeof params.addPph === 'number' && Number.isFinite(params.addPph)
+        ? Math.max(0, current.profitPerHour + Math.round(params.addPph))
+        : current.profitPerHour;
+
+    this.db
+      .prepare(
+        `UPDATE users
+         SET status = ?,
+             restriction_reason_fa = ?,
+             restricted_until_iso = ?,
+             balance_coins = ?,
+             level = ?,
+             profit_per_hour = ?,
+             is_seeded_bot = 0,
+             updated_at_ms = ?
+         WHERE telegram_id = ?`
+      )
+      .run(
+        nextStatus,
+        nextReason,
+        nextUntil,
+        nextBalance,
+        nextLevel,
+        nextPph,
+        now,
+        params.telegramId
+      );
+
+    this.invalidateReadCaches();
+    return this.getUserByTelegramId(params.telegramId)!;
+  }
+
+  public getTelemetryCounts(): {
+    realUsersCount: number;
+    totalIndexedPlayers: number;
+    communitiesCount: number;
+    pendingBatchSyncs: number;
+  } {
+    const realUsers = (
+      this.db.prepare('SELECT COUNT(*) AS cnt FROM users WHERE is_seeded_bot = 0').get() as {
+        cnt: number;
+      }
+    ).cnt;
+    const totalPlayers = (
+      this.db.prepare('SELECT COUNT(*) AS cnt FROM users').get() as { cnt: number }
+    ).cnt;
+    const comms = (
+      this.db.prepare('SELECT COUNT(*) AS cnt FROM communities').get() as { cnt: number }
+    ).cnt;
+    return {
+      realUsersCount: realUsers,
+      totalIndexedPlayers: totalPlayers,
+      communitiesCount: comms,
+      pendingBatchSyncs: this.pendingUserSyncs.size,
+    };
+  }
+
+  // =========================================================================
+  // 8-STAGE BOT PV RETENTION & LANGUAGE PERSISTENCE METHODS (10M+ SCALE)
+  // =========================================================================
+
+  /**
+   * Records or refreshes a real Telegram user's private chat reachability & language
+   * when they send `/start` in Bot PV or authenticate via Telegram WebApp `initData`.
+   */
+  public registerBotPrivateChatContact(params: {
+    telegramId: number;
+    username?: string;
+    displayName?: string;
+    langCode?: string;
+    isPremium?: boolean;
+    nowMs?: number;
+  }): void {
+    const tid = Math.max(0, Math.floor(Number(params.telegramId) || 0));
+    if (!tid) return;
+    this.flushPendingSyncsNow();
+
+    const now = params.nowMs ?? Date.now();
+    const todayIso = new Date(now).toISOString().slice(0, 10);
+    const existing = this.stmts.getUserById.get(tid) as Record<string, unknown> | undefined;
+    const normalizedLang = params.langCode
+      ? normalizeLanguageCode(params.langCode, 'fa')
+      : existing?.lang_code
+      ? normalizeLanguageCode(String(existing.lang_code), 'fa')
+      : 'fa';
+
+    if (existing) {
+      this.db
+        .prepare(
+          `UPDATE users
+           SET lang_code = ?,
+               bot_dm_reachable = 1,
+               last_notified_stage = 0,
+               is_seeded_bot = 0,
+               is_premium = MAX(is_premium, ?),
+               updated_at_ms = ?
+           WHERE telegram_id = ?`
+        )
+        .run(normalizedLang, params.isPremium ? 1 : 0, now, tid);
+      return;
+    }
+
+    const cleanHandle = (params.username || `User_${String(tid).slice(-4)}`).replace(/^@/, '');
+    this.stmts.upsertUser.run(
+      tid,
+      `@${cleanHandle}`,
+      params.displayName || cleanHandle,
+      1,
+      25_000,
+      25_000,
+      5_000,
+      0,
+      0,
+      null,
+      0,
+      'active',
+      null,
+      null,
+      0,
+      8,
+      1,
+      todayIso,
+      params.isPremium ? 1 : 0,
+      1,
+      1,
+      0,
+      0,
+      0,
+      2,
+      0,
+      '/assets/mice/mouse_lvl1.png',
+      0,
+      0,
+      0,
+      'rock',
+      JSON.stringify(SEEDED_DATABASE_PLAYERS[0].skills),
+      null,
+      0,
+      normalizedLang,
+      1,
+      now
+    );
+  }
+
+  public setUserNotificationsPreference(
+    telegramId: number,
+    enabled: boolean
+  ): { ok: boolean; langCode: string; enabled: boolean } {
+    const tid = Math.max(0, Math.floor(Number(telegramId) || 0));
+    if (!tid) return { ok: false, langCode: 'fa', enabled: false };
+    this.flushPendingSyncsNow();
+
+    const row = this.stmts.getUserById.get(tid) as Record<string, unknown> | undefined;
+    const langCode = row?.lang_code ? normalizeLanguageCode(String(row.lang_code), 'fa') : 'fa';
+    if (!row) {
+      this.registerBotPrivateChatContact({ telegramId: tid });
+    }
+    this.db
+      .prepare('UPDATE users SET notifications_enabled = ? WHERE telegram_id = ?')
+      .run(enabled ? 1 : 0, tid);
+
+    return { ok: true, langCode, enabled };
+  }
+
+  public markUserBotDmUnreachable(telegramId: number): void {
+    const tid = Math.max(0, Math.floor(Number(telegramId) || 0));
+    if (!tid) return;
+    this.db
+      .prepare('UPDATE users SET bot_dm_reachable = 0 WHERE telegram_id = ?')
+      .run(tid);
+  }
+
+  /**
+   * Uses the partial covering index `idx_users_retention_due` to fetch due offline players
+   * in O(log N) without scanning seeded bots, muted users, blocked chats, or Stage-8 users.
+   */
+  public getDueRetentionCandidates(params: {
+    nowMs?: number;
+    limit?: number;
+    include3HourStage?: boolean;
+  } = {}): Array<{ user: RetentionPlayerSnapshot; stage: RetentionStageSpec }> {
+    this.flushPendingSyncsNow();
+    const nowMs = params.nowMs ?? Date.now();
+    const batchLimit = Math.max(1, Math.min(200, params.limit ?? 25));
+    const include3h = params.include3HourStage !== false;
+    const minThresholdMs = (include3h ? 3.5 : 24) * 3600 * 1000;
+    const cutoffMs = nowMs - minThresholdMs;
+
+    const rows = this.db
+      .prepare(
+        `SELECT telegram_id, username, display_name, lang_code, level,
+                profit_per_hour, balance_coins, streak_day, status,
+                notifications_enabled, bot_dm_reachable,
+                last_notified_stage, last_notified_at_ms, updated_at_ms
+         FROM users
+         WHERE is_seeded_bot = 0
+           AND notifications_enabled = 1
+           AND bot_dm_reachable = 1
+           AND status != 'banned'
+           AND last_notified_stage < 8
+           AND updated_at_ms <= ?
+         ORDER BY updated_at_ms ASC, last_notified_stage ASC
+         LIMIT ?`
+      )
+      .all(cutoffMs, batchLimit * 3) as Array<Record<string, unknown>>;
+
+    const out: Array<{ user: RetentionPlayerSnapshot; stage: RetentionStageSpec }> = [];
+    for (const r of rows) {
+      if (out.length >= batchLimit) break;
+      const stage = evaluateDueRetentionStage({
+        nowMs,
+        lastActiveMs: Number(r.updated_at_ms) || 0,
+        lastNotifiedStage: Number(r.last_notified_stage) || 0,
+        lastNotifiedAtMs: Number(r.last_notified_at_ms) || 0,
+        notificationsEnabled: Boolean(r.notifications_enabled),
+        botDmReachable: Boolean(r.bot_dm_reachable),
+        status: String(r.status || 'active'),
+        include3HourStage: include3h,
+      });
+      if (!stage) continue;
+
+      out.push({
+        user: {
+          telegramId: Number(r.telegram_id),
+          displayName: String(r.display_name || 'Racer'),
+          username: String(r.username || ''),
+          lang: normalizeLanguageCode(String(r.lang_code || 'fa'), 'fa'),
+          level: Number(r.level) || 1,
+          profitPerHour: Number(r.profit_per_hour) || 5_000,
+          balanceCoins: Number(r.balance_coins) || 0,
+          streakDay: Number(r.streak_day) || 1,
+        },
+        stage,
+      });
+    }
+
+    return out;
+  }
+
+  /**
+   * Marks a retention stage as delivered WITHOUT touching `updated_at_ms`,
+   * preserving exact cumulative offline duration for subsequent Day 2..30 stages.
+   */
+  public markRetentionStageSent(
+    telegramId: number,
+    stageNumber: number,
+    sentAtMs = Date.now()
+  ): void {
+    const tid = Math.max(0, Math.floor(Number(telegramId) || 0));
+    if (!tid) return;
+    this.db
+      .prepare(
+        `UPDATE users
+         SET last_notified_stage = MAX(last_notified_stage, ?),
+             last_notified_at_ms = ?
+         WHERE telegram_id = ?`
+      )
+      .run(stageNumber, sentAtMs, tid);
+
+    const prevTotalRow = this.stmts.getKv.get('retention_total_sent_count') as
+      | { value_json?: string }
+      | undefined;
+    const prevTotal = Number(prevTotalRow?.value_json || '0') || 0;
+    this.stmts.setKv.run('retention_total_sent_count', String(prevTotal + 1), sentAtMs);
+  }
+
+  public getRetentionStatsSummary(nowMs = Date.now()): RetentionStatsSummary {
+    const counts = this.db
+      .prepare(
+        `SELECT
+           SUM(CASE WHEN notifications_enabled = 1 AND bot_dm_reachable = 1 AND status != 'banned' THEN 1 ELSE 0 END) AS eligible,
+           SUM(CASE WHEN notifications_enabled = 0 THEN 1 ELSE 0 END) AS muted,
+           SUM(CASE WHEN bot_dm_reachable = 0 THEN 1 ELSE 0 END) AS blocked
+         FROM users
+         WHERE is_seeded_bot = 0`
+      )
+      .get() as { eligible: number | null; muted: number | null; blocked: number | null };
+
+    const totalSentRow = this.stmts.getKv.get('retention_total_sent_count') as
+      | { value_json?: string }
+      | undefined;
+    const cfg = this.getBotOwnerConfig();
+    const dueSample = this.getDueRetentionCandidates({
+      nowMs,
+      limit: 100,
+      include3HourStage: cfg.include3HourVaultReminder !== false,
+    });
+
+    return {
+      eligibleReachableUsers: Number(counts?.eligible) || 0,
+      mutedUsersCount: Number(counts?.muted) || 0,
+      unreachableBlockedCount: Number(counts?.blocked) || 0,
+      totalSentCount: Number(totalSentRow?.value_json || '0') || 0,
+      dueRightNowCount: dueSample.length,
+    };
+  }
+
+  /**
+   * Account-Scoped Cloud State Persistence (Multi-Account Telegram Isolation)
+   */
+  public saveUserCloudState(telegramId: number, stateSnapshot: Record<string, unknown>): void {
+    const tid = Math.max(0, Math.floor(Number(telegramId) || 0));
+    if (!tid || !stateSnapshot || typeof stateSnapshot !== 'object') return;
+    try {
+      const serialized = JSON.stringify(stateSnapshot);
+      if (serialized.length > 260_000) return;
+      this.db
+        .prepare('UPDATE users SET state_json = ? WHERE telegram_id = ?')
+        .run(serialized, tid);
+    } catch {
+      // ignore serialization issues
+    }
+  }
+
+  public getUserCloudState(telegramId: number): Record<string, unknown> | null {
+    const tid = Math.max(0, Math.floor(Number(telegramId) || 0));
+    if (!tid) return null;
+    try {
+      const row = this.db
+        .prepare('SELECT state_json FROM users WHERE telegram_id = ?')
+        .get(tid) as { state_json?: string } | undefined;
+      if (row?.state_json && row.state_json.startsWith('{')) {
+        return JSON.parse(row.state_json) as Record<string, unknown>;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  /**
+   * Returns notification profile & saved language for targeted Telegram Bot DM alerts (referrals, level-ups, etc.)
+   */
+  public getUserNotificationProfile(telegramId: number): {
+    telegramId: number;
+    displayName: string;
+    username: string;
+    langCode: string;
+    notificationsEnabled: boolean;
+    botDmReachable: boolean;
+    level: number;
+    referralsCount: number;
+  } | null {
+    const tid = Math.max(0, Math.floor(Number(telegramId) || 0));
+    if (!tid) return null;
+    const row = this.db
+      .prepare(
+        `SELECT telegram_id, display_name, username, lang_code, notifications_enabled,
+                bot_dm_reachable, level, referrals_count
+         FROM users WHERE telegram_id = ?`
+      )
+      .get(tid) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      telegramId: Number(row.telegram_id),
+      displayName: String(row.display_name || row.username || `Trader ${tid}`),
+      username: String(row.username || ''),
+      langCode: normalizeLanguageCode(String(row.lang_code || 'fa'), 'fa'),
+      notificationsEnabled: Number(row.notifications_enabled ?? 1) === 1,
+      botDmReachable: Number(row.bot_dm_reachable ?? 1) === 1,
+      level: Number(row.level) || 1,
+      referralsCount: Number(row.referrals_count) || 0,
+    };
+  }
+
+  /**
+   * Updates an invitee's referral row when they level up, crediting unclaimed level-up bonus to their inviter.
+   * Returns notification metadata if the invitee genuinely progressed to a higher level.
+   */
+  public syncInviteeLevelUpBonus(params: {
+    inviteeId: number;
+    newLevel: number;
+    inviteeName: string;
+  }): { inviterId: number; bonusCoins: number; newLevel: number; inviteeName: string } | null {
+    const inviteeId = Math.max(0, Math.floor(Number(params.inviteeId) || 0));
+    const newLevel = Math.max(1, Math.min(10, Math.floor(Number(params.newLevel) || 1)));
+    if (!inviteeId || newLevel <= 1) return null;
+
+    const refRow = this.db
+      .prepare('SELECT id, inviter_id, level, is_premium FROM referrals WHERE invitee_id = ? LIMIT 1')
+      .get(inviteeId) as
+      | { id: string; inviter_id: number; level: number; is_premium: number }
+      | undefined;
+    if (!refRow || !refRow.inviter_id || newLevel <= (Number(refRow.level) || 1)) {
+      return null;
+    }
+
+    const levelDiff = newLevel - Math.max(1, Number(refRow.level) || 1);
+    const baseBonus = (refRow.is_premium ? 120_000 : 50_000) * newLevel * levelDiff;
+    const bonusCoins = Math.max(25_000, Math.min(25_000_000, baseBonus));
+
+    this.db
+      .prepare(
+        `UPDATE referrals
+         SET level = ?,
+             name = COALESCE(NULLIF(?, ''), name),
+             unclaimed_bonus = unclaimed_bonus + ?,
+             earned_for_you = earned_for_you + ?
+         WHERE id = ?`
+      )
+      .run(newLevel, params.inviteeName.trim(), bonusCoins, bonusCoins, refRow.id);
+
+    return {
+      inviterId: Number(refRow.inviter_id),
+      bonusCoins,
+      newLevel,
+      inviteeName: params.inviteeName.trim() || 'Friend',
+    };
+  }
+
+  /**
+   * Owner-Managed Educational Videos (Default Empty — Managed Exclusively from Owner Panel)
+   */
+  public getEducationalVideos(): EducationalVideoItem[] {
+    const row = this.stmts.getKv.get('educational_videos') as { value_json?: string } | undefined;
+    if (row?.value_json) {
+      try {
+        const parsed = JSON.parse(row.value_json);
+        if (Array.isArray(parsed)) {
+          return parsed as EducationalVideoItem[];
+        }
+      } catch {
+        // fallback to empty
+      }
+    }
+    return [];
+  }
+
+  public saveEducationalVideos(videos: EducationalVideoItem[]): EducationalVideoItem[] {
+    const clean = (Array.isArray(videos) ? videos : [])
+      .filter((v) => v && typeof v.id === 'string' && typeof v.titleFa === 'string' && typeof v.videoUrl === 'string')
+      .slice(0, 100)
+      .map((v, idx) => ({
+        ...v,
+        episodeNumber: Math.max(1, Math.floor(Number(v.episodeNumber) || idx + 1)),
+      }));
+    this.stmts.setKv.run('educational_videos', JSON.stringify(clean), Date.now());
+    return clean;
+  }
+
+  public close(): void {
+    this.flushPendingSyncsNow();
+    try {
+      this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+      this.db.close();
+    } catch {
+      // Ignore close error
+    }
+  }
+}

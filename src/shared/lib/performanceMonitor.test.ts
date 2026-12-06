@@ -60,7 +60,7 @@ test('fetchJsonWithDedupAndTimeout handles ETag If-None-Match 304 Not Modified r
         status: 200,
         statusText: 'OK',
         headers: new Headers({ etag: 'W/"abc-123"' }),
-        json: async () => ({ version: 1, cachedPayload: 'JustRats' }),
+        json: async () => ({ version: 1, cachedPayload: 'RatsRace' }),
       } as unknown as Response;
     }
 
@@ -79,14 +79,14 @@ test('fetchJsonWithDedupAndTimeout handles ETag If-None-Match 304 Not Modified r
     'http://localhost:3000/api/test-etag',
     { fetcher: etagFetcher }
   );
-  assert.deepEqual(first, { version: 1, cachedPayload: 'JustRats' });
+  assert.deepEqual(first, { version: 1, cachedPayload: 'RatsRace' });
 
   const second = await fetchJsonWithDedupAndTimeout<{ version: number; cachedPayload: string }>(
     'http://localhost:3000/api/test-etag',
     { fetcher: etagFetcher }
   );
   assert.equal(observedIfNoneMatch, 'W/"abc-123"');
-  assert.deepEqual(second, { version: 1, cachedPayload: 'JustRats' });
+  assert.deepEqual(second, { version: 1, cachedPayload: 'RatsRace' });
 });
 
 test('fetchJsonWithDedupAndTimeout aborts requests exceeding timeoutMs', async () => {
@@ -147,7 +147,7 @@ test('FullTextSearchIndex performs fast O(1) prefix and multi-token search inste
   const items = [
     { id: '1', name: 'نهنگ‌های وال‌استریت', handle: '@WallStreetWhales' },
     { id: '2', name: 'سندیکای تریدرهای طلایی', handle: '@GoldenTraders' },
-    { id: '3', name: 'امپراتوری موش‌های کریپتو', handle: '@JustRatsOfficial' },
+    { id: '3', name: 'امپراتوری موش‌های کریپتو', handle: '@RatsRaceOfficial' },
   ];
 
   const fts = new FullTextSearchIndex(items, (i) => [i.name, i.handle]);

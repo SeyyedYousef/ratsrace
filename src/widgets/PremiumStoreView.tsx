@@ -16,6 +16,8 @@ import {
   getAvatarFrameById,
 } from '../shared/config/avatarFramesCatalog';
 import { playSoundAndHaptic } from '../shared/audio/soundAndHaptics';
+import { isRtlLanguage } from '../shared/i18n/dictionaries';
+import { getFullAppPack } from '../shared/i18n/fullAppI18n';
 import { CustomPhotoAvatarStudioModal } from './CustomPhotoAvatarStudioModal';
 import {
   STORE_CARD_PRODUCTS,
@@ -28,6 +30,8 @@ import {
   preloadImageIntoRam,
   warmTierAssetsInRam,
 } from '../shared/lib/persistentAssetCache';
+import { findLuckyBoxesContainingItem } from '../shared/lib/luckyBoxEngine';
+import { DEFAULT_ENV_OWNER, isAuthorizedNumericOwnerId } from '../shared/lib/botOwnerEngine';
 
 interface Props {
   onBackToCity?: () => void;
@@ -56,8 +60,10 @@ export const PremiumStoreView: React.FC<Props> = ({
 }) => {
   const {
     lang,
+    telegramId,
+    isServerVerifiedOwner,
+    botOwnerConfig,
     characterLevel,
-    balanceCheese,
     equippedSkin,
     ownedSkins,
     equippedBackground,
@@ -68,6 +74,7 @@ export const PremiumStoreView: React.FC<Props> = ({
     equipSkin,
     equipBackground,
     equipFrame,
+    buyStoreCardWithStars,
     pvpLossShields,
     referralsCount,
     autoBotExpiresAt,
@@ -76,9 +83,19 @@ export const PremiumStoreView: React.FC<Props> = ({
     hapticsEnabled,
     addToast,
     setCitySubScreen,
+    setPendingLuckyBoxHighlightId,
   } = useGameStore();
 
-  const isFa = lang === 'fa' || lang === 'ar';
+  const envOwnerRaw =
+    (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_OWNER ||
+    botOwnerConfig?.envOwnerHandle ||
+    DEFAULT_ENV_OWNER;
+  const isOwnerFreeAvatarEligible =
+    Boolean(isServerVerifiedOwner) || isAuthorizedNumericOwnerId(telegramId, envOwnerRaw);
+
+  const isFa = lang === 'fa';
+  const isRtl = isRtlLanguage(lang);
+  const fT = getFullAppPack(lang);
 
   const [subView, setSubView] = useState<'hub' | 'avatars' | 'backgrounds' | 'frames' | 'cards'>(
     initialSubView
@@ -202,7 +219,9 @@ export const PremiumStoreView: React.FC<Props> = ({
       return;
     }
 
-    // Characters cannot be purchased directly; route user to Lucky Boxes
+    // Characters cannot be purchased directly; route user directly to the exact Lucky Box containing this avatar!
+    const matchingBox = findLuckyBoxesContainingItem({ skinId: av.id })[0];
+    setPendingLuckyBoxHighlightId(matchingBox ? matchingBox.id : null);
     playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
     setCitySubScreen('lucky_box');
   };
@@ -221,7 +240,9 @@ export const PremiumStoreView: React.FC<Props> = ({
       return;
     }
 
-    // Backgrounds cannot be purchased directly; route user to Lucky Boxes
+    // Backgrounds cannot be purchased directly; route user directly to the exact Lucky Box containing this stage!
+    const matchingBox = findLuckyBoxesContainingItem({ backgroundId: bg.id })[0];
+    setPendingLuckyBoxHighlightId(matchingBox ? matchingBox.id : null);
     playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
     setCitySubScreen('lucky_box');
   };
@@ -242,193 +263,40 @@ export const PremiumStoreView: React.FC<Props> = ({
       return;
     }
 
-    // Frames are obtained exclusively via Lucky Boxes
+    // Frames are obtained via Lucky Boxes — jump straight to the exact crate containing this frame!
+    const matchingBox = findLuckyBoxesContainingItem({ frameId: frame.id })[0];
+    setPendingLuckyBoxHighlightId(matchingBox ? matchingBox.id : null);
     playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
     setCitySubScreen('lucky_box');
   };
 
-  const handleBuyStoreCardProduct = (
+  const handleBuyStoreCardProduct = async (
     product: StoreCardProductSpec,
-    payWithCoins: boolean
+    _payWithCoins: boolean
   ) => {
-    const stateNow = useGameStore.getState();
+    const paid = await buyStoreCardWithStars(product.id, product.starsPrice);
+    if (!paid) return;
 
-    if (payWithCoins && stateNow.balanceCheese < product.coinPrice) {
-      playSoundAndHaptic('error', soundEnabled, hapticsEnabled);
-      addToast(
-        'موجودی سکه کافی نیست',
-        `برای خرید این کارت به ${product.coinPrice.toLocaleString('en-US')} سکه نیاز دارید یا با استارز خرید کنید.`,
-        'error'
-      );
-      return;
-    }
-
-    useGameStore.setState((s) => {
-      const nextBalanceAfterPayment = payWithCoins
-        ? Math.max(0, s.balanceCheese - product.coinPrice)
-        : s.balanceCheese;
-      const nextSpentCheese = payWithCoins
-        ? (s.lifetimeSpentCheese || 0) + product.coinPrice
-        : s.lifetimeSpentCheese || 0;
-      const nextStarsSpent = payWithCoins
-        ? s.starsSpentTotal
-        : s.starsSpentTotal + product.starsPrice;
-      const nextStarsPurchases = payWithCoins
-        ? s.starsPurchasesCount || 0
-        : (s.starsPurchasesCount || 0) + 1;
-
-      switch (product.id) {
-        case 'bot_ai_scalper_12h': {
-          const bonusCoins = Math.max(90_000, s.profitPerHour * 12);
-          return {
-            balanceCheese: nextBalanceAfterPayment + bonusCoins,
-            lifetimeMinedCheese: s.lifetimeMinedCheese + bonusCoins,
-            lifetimeSpentCheese: nextSpentCheese,
-            starsSpentTotal: nextStarsSpent,
-            starsPurchasesCount: nextStarsPurchases,
-            autoBotExpiresAt: Math.max(Date.now(), s.autoBotExpiresAt) + 12 * 3600 * 1000,
-            autoBotMaxHours: Math.max(12, s.autoBotMaxHours || 3),
-          };
-        }
-        case 'bot_quantum_miner_24h': {
-          const bonusCoins = Math.max(220_000, s.profitPerHour * 24);
-          return {
-            balanceCheese: nextBalanceAfterPayment + bonusCoins,
-            lifetimeMinedCheese: s.lifetimeMinedCheese + bonusCoins,
-            lifetimeSpentCheese: nextSpentCheese,
-            starsSpentTotal: nextStarsSpent,
-            starsPurchasesCount: nextStarsPurchases,
-            autoBotExpiresAt: Math.max(Date.now(), s.autoBotExpiresAt) + 24 * 3600 * 1000,
-            autoBotMaxHours: Math.max(24, s.autoBotMaxHours || 3),
-            energyCurrent: s.energyMax,
-          };
-        }
-        case 'bot_imperial_citadel_72h': {
-          const bonusCoins = Math.max(650_000, s.profitPerHour * 48);
-          return {
-            balanceCheese: nextBalanceAfterPayment + bonusCoins,
-            lifetimeMinedCheese: s.lifetimeMinedCheese + bonusCoins,
-            lifetimeSpentCheese: nextSpentCheese,
-            starsSpentTotal: nextStarsSpent,
-            starsPurchasesCount: nextStarsPurchases,
-            autoBotExpiresAt: Math.max(Date.now(), s.autoBotExpiresAt) + 72 * 3600 * 1000,
-            autoBotMaxHours: Math.max(72, s.autoBotMaxHours || 3),
-            turboBoostsRemaining: s.turboBoostsRemaining + 2,
-          };
-        }
-        case 'card_bloomberg_terminal_pph': {
-          const pphAdd = Math.max(8_500, Math.round(s.profitPerHour * 0.2));
-          const updatedCards = { ...(s.cardLevels || {}) };
-          const defaultIds = ['m01_energy', 'm02_profit_per_tap', 'c01_what_is_crypto'];
-          for (const cid of defaultIds) {
-            updatedCards[cid] = Math.min(15, (updatedCards[cid] || 0) + 1);
-          }
-          return {
-            balanceCheese: nextBalanceAfterPayment,
-            lifetimeSpentCheese: nextSpentCheese,
-            starsSpentTotal: nextStarsSpent,
-            starsPurchasesCount: nextStarsPurchases,
-            profitPerHour: s.profitPerHour + pphAdd,
-            cardLevels: updatedCards,
-            upgradesToday: s.upgradesToday + 3,
-          };
-        }
-        case 'card_sovereign_black_vip': {
-          const pphAdd = Math.max(25_000, Math.round(s.profitPerHour * 0.5));
-          const tapAdd = Math.max(15, Math.round((s.tapBonusPower + 10) * 0.35));
-          return {
-            balanceCheese: nextBalanceAfterPayment,
-            lifetimeSpentCheese: nextSpentCheese,
-            starsSpentTotal: nextStarsSpent,
-            starsPurchasesCount: nextStarsPurchases,
-            profitPerHour: s.profitPerHour + pphAdd,
-            tapBonusPower: s.tapBonusPower + tapAdd,
-            energyMax: s.energyMax + 2500,
-            energyCurrent: s.energyMax + 2500,
-          };
-        }
-        case 'card_academy_master_pass': {
-          const updatedCards = { ...(s.cardLevels || {}) };
-          const targetIds = [
-            'm01_energy',
-            'm02_profit_per_tap',
-            'm03_energy_recovery',
-            'm04_bonus_chance',
-            'm05_bonus_size',
-            'c01_what_is_crypto',
-            'c02_blockchain_ledger',
-            'c03_bitcoin_digital_gold',
-            'c04_ethereum_smart_contracts',
-            'c04b_gram_ton_ecosystem',
-          ];
-          for (const cid of targetIds) {
-            updatedCards[cid] = Math.min(15, (updatedCards[cid] || 0) + 1);
-          }
-          return {
-            balanceCheese: nextBalanceAfterPayment,
-            lifetimeSpentCheese: nextSpentCheese,
-            starsSpentTotal: nextStarsSpent,
-            starsPurchasesCount: nextStarsPurchases,
-            profitPerHour: s.profitPerHour + 18_500,
-            cardLevels: updatedCards,
-            upgradesToday: s.upgradesToday + 10,
-          };
-        }
-        case 'teddy_friend_1': {
-          return {
-            balanceCheese: nextBalanceAfterPayment + 100_000,
-            lifetimeMinedCheese: s.lifetimeMinedCheese + 100_000,
-            lifetimeSpentCheese: nextSpentCheese,
-            starsSpentTotal: nextStarsSpent,
-            starsPurchasesCount: nextStarsPurchases,
-            referralsCount: s.referralsCount + 1,
-          };
-        }
-        case 'teddy_friend_5': {
-          return {
-            balanceCheese: nextBalanceAfterPayment + 500_000,
-            lifetimeMinedCheese: s.lifetimeMinedCheese + 500_000,
-            lifetimeSpentCheese: nextSpentCheese,
-            starsSpentTotal: nextStarsSpent,
-            starsPurchasesCount: nextStarsPurchases,
-            referralsCount: s.referralsCount + 5,
-          };
-        }
-        case 'card_pvp_shield_arsenal':
-        default: {
-          return {
-            balanceCheese: nextBalanceAfterPayment,
-            lifetimeSpentCheese: nextSpentCheese,
-            starsSpentTotal: nextStarsSpent,
-            starsPurchasesCount: nextStarsPurchases,
-            pvpLossShields: (s.pvpLossShields || 0) + 5,
-            turboBoostsRemaining: s.turboBoostsRemaining + 5,
-            freeRefillsRemaining: s.freeRefillsRemaining + 5,
-          };
-        }
-      }
-    });
-
-    playSoundAndHaptic('levelup', soundEnabled, hapticsEnabled);
     addToast(
-      `✅ «${product.titleFa}» فعال شد!`,
+      isFa ? `✅ «${product.titleFa}» فعال شد!` : `✅ ${product.titleFa} Activated!`,
       product.perksFa.join(' • '),
       'levelup'
     );
   };
 
-  // Top Store Section Switcher Bar (آواتارها | پس‌زمینه‌ها | فریم‌ها | کارت‌ها)
+  // Top Store Section Switcher Bar (Clean, responsive 4-tab pill bar — zero overlap on any screen!)
   const renderStoreTopTabs = () => (
     <div
-      dir="rtl"
-      className="grid grid-cols-4 gap-1 bg-[#111A2E] p-1.5 mx-3.5 mb-2 rounded-2xl border border-white/10"
+      dir={isRtl ? 'rtl' : 'ltr'}
+      data-testid="store-top-tabs-bar"
+      className="grid grid-cols-4 gap-1 bg-[#111A2E]/95 p-1.5 mx-3 mb-2.5 rounded-2xl border border-white/10 shadow-md"
     >
       {(
         [
-          { id: 'avatars', label: 'آواتارها' },
-          { id: 'backgrounds', label: 'پس‌زمینه‌ها' },
-          { id: 'frames', label: 'فریم‌ها' },
-          { id: 'cards', label: 'کارت‌ها' },
+          { id: 'avatars', icon: '🐭', label: isFa ? 'کاراکترها' : fT.storeAvatarsTitle },
+          { id: 'backgrounds', icon: '🏙️', label: isFa ? 'پس‌زمینه' : fT.storeBackgroundsTitle },
+          { id: 'frames', icon: '🖼️', label: isFa ? 'فریم‌ها' : fT.storeFramesTitle },
+          { id: 'cards', icon: '⚡', label: isFa ? 'کارت‌ها' : fT.storeCardsTitle },
         ] as const
       ).map((item) => {
         const active = subView === item.id;
@@ -441,13 +309,16 @@ export const PremiumStoreView: React.FC<Props> = ({
               playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
               setSubView(item.id);
             }}
-            className={`py-2 rounded-xl text-[12.5px] font-black transition whitespace-nowrap ${
+            className={`min-w-0 px-1.5 py-2 rounded-xl text-[11px] sm:text-[12px] font-black transition flex items-center justify-center gap-1 overflow-hidden ${
               active
-                ? 'bg-gradient-to-r from-[#2584F4] to-[#1D4ED8] text-white shadow-md'
-                : 'text-[#8FA3C4] hover:text-white'
+                ? 'bg-gradient-to-r from-[#2584F4] to-[#1D4ED8] text-white shadow-[0_3px_12px_rgba(37,132,244,0.45)]'
+                : 'text-[#8FA3C4] hover:text-white hover:bg-white/[0.04]'
             }`}
           >
-            {item.label}
+            <span className="text-[12px] leading-none shrink-0" aria-hidden="true">
+              {item.icon}
+            </span>
+            <span className="truncate leading-tight">{item.label}</span>
           </button>
         );
       })}
@@ -493,12 +364,12 @@ export const PremiumStoreView: React.FC<Props> = ({
       >
         <div className="text-center mt-1 mb-4">
           <h1 className="text-[30px] sm:text-[34px] font-black text-white tracking-tight leading-none">
-            Premium Store
+            {fT.storeTitle}
           </h1>
-          <p dir="rtl" className="text-[13.5px] font-bold text-[#8FA3C4] mt-2">
+          <p dir={isRtl ? 'rtl' : 'ltr'} className="text-[13.5px] font-bold text-[#8FA3C4] mt-2">
             {isFa
               ? 'کاراکترهای سه‌بعدی، فریم‌های پروفایل، پس‌زمینه‌ها و کارت‌های ویژه'
-              : 'Fun. Flex. Happiness.'}
+              : `${fT.storeAvatarsTitle} • ${fT.storeFramesTitle} • ${fT.storeBackgroundsTitle} • ${fT.storeCardsTitle}`}
           </p>
         </div>
 
@@ -522,7 +393,7 @@ export const PremiumStoreView: React.FC<Props> = ({
               type="button"
               className="relative z-10 w-full py-2.5 rounded-full bg-gradient-to-b from-[#FBBF24] via-[#F59E0B] to-[#EA580C] text-white font-black text-[15px] shadow-[0_6px_18px_rgba(0,0,0,0.35),inset_0_1.5px_1px_rgba(255,255,255,0.55)] group-hover:brightness-105 transition"
             >
-              {isFa ? 'کارت‌ها' : 'Cards'}
+              {fT.storeCardsTitle}
             </button>
           </div>
 
@@ -560,7 +431,7 @@ export const PremiumStoreView: React.FC<Props> = ({
               type="button"
               className="relative z-10 w-full py-2.5 rounded-full bg-gradient-to-b from-[#FBBF24] via-[#F59E0B] to-[#EA580C] text-white font-black text-[15px] shadow-[0_6px_18px_rgba(0,0,0,0.35),inset_0_1.5px_1px_rgba(255,255,255,0.55)] group-hover:brightness-105 transition"
             >
-              {isFa ? 'آواتارها' : 'Avatars'}
+              {fT.storeAvatarsTitle}
             </button>
           </div>
         </div>
@@ -581,12 +452,12 @@ export const PremiumStoreView: React.FC<Props> = ({
           </div>
           <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent pointer-events-none" />
 
-          <div dir="rtl" className="relative z-10 text-right">
+          <div dir={isRtl ? 'rtl' : 'ltr'} className={`relative z-10 ${isRtl ? 'text-right' : 'text-left'}`}>
             <div className="text-[17px] font-black text-white drop-shadow">
-              {isFa ? 'پس‌زمینه‌های استخراج (۶۰ تالار ۳ بعدی)' : '60 3D Stage Backgrounds'}
+              {isFa ? 'پس‌زمینه‌های استخراج (۶۰ تالار ۳ بعدی)' : `${fT.storeBackgroundsTitle} (60 3D)`}
             </div>
             <div className="text-[11px] font-bold text-amber-300 mt-0.5">
-              {isFa ? 'بیسیک • پریمیوم • حماسی (از طریق جعبه شانس)' : 'Basic • Premium • Epic'}
+              {`${fT.storeTabBasic} • ${fT.storeTabPremium} • ${fT.storeTabEpic}`}
             </div>
           </div>
 
@@ -594,7 +465,7 @@ export const PremiumStoreView: React.FC<Props> = ({
             type="button"
             className="relative z-10 px-5 py-2 rounded-full bg-gradient-to-b from-[#FBBF24] via-[#F59E0B] to-[#EA580C] text-white font-black text-[13.5px] shadow-[0_6px_18px_rgba(0,0,0,0.35),inset_0_1.5px_1px_rgba(255,255,255,0.55)] whitespace-nowrap"
           >
-            {isFa ? 'پس‌زمینه‌ها' : 'Backgrounds'}
+            {fT.storeBackgroundsTitle}
           </button>
         </div>
 
@@ -629,16 +500,18 @@ export const PremiumStoreView: React.FC<Props> = ({
             />
           </div>
 
-          <div dir="rtl" className="flex-1 min-w-0 text-right space-y-1">
+          <div dir={isRtl ? 'rtl' : 'ltr'} className={`flex-1 min-w-0 ${isRtl ? 'text-right' : 'text-left'} space-y-1`}>
             <div className="text-[15px] font-black text-white leading-snug">
-              فریم‌های سلطنتی پروفایل (۳۰ قاب ویژه)
+              {isFa
+                ? `فریم‌های سلطنتی پروفایل (${AVATAR_FRAMES_CATALOG.length} قاب خاص)`
+                : `${fT.storeFramesTitle} (${AVATAR_FRAMES_CATALOG.length} VIP)`}
             </div>
             <div className="text-[11px] font-bold text-amber-300 leading-snug">
-              بیسیک • پریمیوم • حماسی (نمایش در هدر و رتبه‌بندی)
+              {`${fT.storeTabBasic} • ${fT.storeTabPremium} • ${fT.storeTabEpic}`}
             </div>
             <div className="pt-0.5">
               <span className="px-4 py-1 rounded-full bg-gradient-to-b from-[#FBBF24] via-[#F59E0B] to-[#EA580C] text-white font-black text-[12px] shadow inline-block">
-                مشاهده فریم‌ها ✨
+                {fT.storeFramesTitle} ✨
               </span>
             </div>
           </div>
@@ -670,7 +543,7 @@ export const PremiumStoreView: React.FC<Props> = ({
 
             <div className="w-13 h-15 rounded-2xl bg-gradient-to-b from-[#0066FF] to-[#003EBB] border border-sky-300/40 overflow-hidden flex items-center justify-center p-1 relative shadow">
               <img
-                src="/assets/mice/xemp_bodybuilder_flex.png?v=42"
+                src="/assets/mice/xemp_bodybuilder_flex.png?v=75"
                 alt="کاراکتر موشی اختصاصی"
                 className="w-full h-full object-contain"
               />
@@ -689,12 +562,21 @@ export const PremiumStoreView: React.FC<Props> = ({
               ژست شانسی: بیسیک • پریمیوم • حماسی
             </div>
             <div className="pt-1 flex items-center justify-start gap-2">
-              <span className="px-3.5 py-1 rounded-full bg-gradient-to-r from-[#F59E0B] to-[#EA580C] text-white font-black text-[11px] shadow inline-flex items-center gap-1.5">
-                <span>ساخت شانسی</span>
-                <span dir="ltr" className="font-mono-num">
-                  1,000 ⭐
+              {isOwnerFreeAvatarEligible ? (
+                <span className="px-3.5 py-1 rounded-full bg-gradient-to-r from-emerald-500 to-teal-500 text-white font-black text-[11px] shadow inline-flex items-center gap-1.5">
+                  <span>👑 ویژه سازنده ربات: رایگان</span>
+                  <span dir="ltr" className="font-mono-num">
+                    0 ⭐
+                  </span>
                 </span>
-              </span>
+              ) : (
+                <span className="px-3.5 py-1 rounded-full bg-gradient-to-r from-[#F59E0B] to-[#EA580C] text-white font-black text-[11px] shadow inline-flex items-center gap-1.5">
+                  <span>ساخت شانسی</span>
+                  <span dir="ltr" className="font-mono-num">
+                    1,000 ⭐
+                  </span>
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -982,7 +864,7 @@ export const PremiumStoreView: React.FC<Props> = ({
               <image
                 href={
                   selectedAvatar.imageUrl.startsWith('/assets/mice/')
-                    ? `${selectedAvatar.imageUrl.split('?')[0]}?v=42`
+                    ? `${selectedAvatar.imageUrl.split('?')[0]}?v=75`
                     : selectedAvatar.imageUrl
                 }
                 x="18"
@@ -1000,28 +882,34 @@ export const PremiumStoreView: React.FC<Props> = ({
             dir="rtl"
             className="relative flex-1 min-w-0 pl-2 pr-3 sm:pr-4 my-auto py-3 flex flex-col justify-center z-10"
           >
-            <div className="rounded-2xl bg-[#0D1526]/82 backdrop-blur-md border border-white/12 p-3 shadow-xl space-y-2 text-right">
+            <div className={`rounded-2xl bg-[#0D1526]/82 backdrop-blur-md border border-white/12 p-3 shadow-xl space-y-2 ${isRtl ? 'text-right' : 'text-left'}`}>
               <div className="space-y-1">
                 <h2 className="text-[15px] sm:text-[17.5px] font-black text-white leading-snug">
-                  {selectedAvatar.title_fa}
+                  {isFa ? selectedAvatar.title_fa : selectedAvatar.title_en}
                 </h2>
-                <p className="text-[10.5px] font-semibold text-sky-300 leading-snug">
-                  {selectedAvatar.role_fa}
-                </p>
-                <p className="text-[10px] text-slate-300/90 leading-relaxed line-clamp-2">
-                  {selectedAvatar.story_fa}
-                </p>
+                {isFa && (
+                  <>
+                    <p className="text-[10.5px] font-semibold text-sky-300 leading-snug">
+                      {selectedAvatar.role_fa}
+                    </p>
+                    <p className="text-[10px] text-slate-300/90 leading-relaxed line-clamp-2">
+                      {selectedAvatar.story_fa}
+                    </p>
+                  </>
+                )}
               </div>
 
               <div className="pt-0.5 border-t border-white/[0.08] flex flex-col items-start gap-2">
                 <span className="text-[11px] font-extrabold text-amber-300 leading-snug">
-                  {selectedAvatar.bonus_fa}
+                  {isFa
+                    ? selectedAvatar.bonus_fa
+                    : `+${selectedAvatar.pphBonusPct}% PPH / +${selectedAvatar.tapBonusPct}% Tap`}
                 </span>
 
                 {isEquipped ? (
                   <div className="inline-flex items-center gap-1.5 text-emerald-300 text-[12.5px] font-extrabold">
                     <CheckSvgIcon className="w-4 h-4 text-emerald-400" />
-                    <span>آواتار فعال</span>
+                    <span>{fT.equippedBadge}</span>
                   </div>
                 ) : isUnlocked ? (
                   <button
@@ -1030,12 +918,14 @@ export const PremiumStoreView: React.FC<Props> = ({
                     onClick={() => handleEquipOrBuyAvatar(selectedAvatar)}
                     className="w-full py-2 px-3 rounded-xl bg-[#2584F4] hover:bg-[#1B72DA] text-white font-black text-[12px] shadow-md active:scale-95 transition text-center"
                   >
-                    انتخاب آواتار
+                    {fT.equipBtn}
                   </button>
                 ) : selectedAvatar.unlockLevel && characterLevel < selectedAvatar.unlockLevel ? (
                   <div className="w-full space-y-1.5">
                     <div className="text-[10px] font-bold text-slate-300">
-                      باز شدن خودکار در سطح {selectedAvatar.unlockLevel} یا از جعبه شانس
+                      {isFa
+                        ? `باز شدن خودکار در سطح ${selectedAvatar.unlockLevel} یا از جعبه شانس`
+                        : `Lv.${selectedAvatar.unlockLevel} • ${fT.luckyBoxHeader}`}
                     </div>
                     <button
                       type="button"
@@ -1043,22 +933,29 @@ export const PremiumStoreView: React.FC<Props> = ({
                       onClick={() => handleEquipOrBuyAvatar(selectedAvatar)}
                       className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#7C3AED] text-white font-black text-[11.5px] shadow-md active:scale-95 transition flex items-center justify-center gap-1"
                     >
-                      <span>دریافت از جعبه شانس 🎁</span>
+                      <span>{fT.getFromLuckyBoxBtn}</span>
                     </button>
                   </div>
                 ) : (
                   <div className="w-full space-y-1.5">
-                    <div className="text-[10px] font-bold text-sky-300">
-                      فقط از طریق جعبه شانس قابل دریافت است
-                    </div>
-                    <button
-                      type="button"
-                      data-testid="go-to-lucky-box-from-avatars-btn"
-                      onClick={() => handleEquipOrBuyAvatar(selectedAvatar)}
-                      className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-[#FBBF24] via-[#F59E0B] to-[#EA580C] text-white font-black text-[11.5px] shadow-md active:scale-95 transition flex items-center justify-center gap-1"
-                    >
-                      <span>امتحان شانس در جعبه شانس 🎁</span>
-                    </button>
+                    {(() => {
+                      const sourceBox = findLuckyBoxesContainingItem({ skinId: selectedAvatar.id })[0];
+                      return (
+                        <button
+                          type="button"
+                          data-testid="go-to-lucky-box-from-avatars-btn"
+                          onClick={() => handleEquipOrBuyAvatar(selectedAvatar)}
+                          className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-[#FBBF24] via-[#F59E0B] to-[#EA580C] text-white font-black text-[11px] shadow-md active:scale-95 transition flex flex-col items-center justify-center"
+                        >
+                          <span>{fT.getFromLuckyBoxBtn}</span>
+                          {isFa && sourceBox && (
+                            <span className="text-[9.5px] font-bold text-amber-100/95 truncate max-w-full">
+                              🎁 موجود در: {sourceBox.titleFa}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })()}
                   </div>
                 )}
               </div>
@@ -1073,9 +970,9 @@ export const PremiumStoreView: React.FC<Props> = ({
         >
           {(
             [
-              { id: 'basic', label: 'بیسیک' },
-              { id: 'premium', label: 'پریمیوم' },
-              { id: 'epic', label: 'حماسی' },
+              { id: 'basic', label: fT.storeTabBasic },
+              { id: 'premium', label: fT.storeTabPremium },
+              { id: 'epic', label: fT.storeTabEpic },
             ] as const
           ).map((tab) => {
             const active = avatarTab === tab.id;
@@ -1268,28 +1165,32 @@ export const PremiumStoreView: React.FC<Props> = ({
             dir="rtl"
             className="relative ml-[184px] sm:ml-[206px] mr-3 my-auto py-3 flex-1 flex flex-col justify-center z-10"
           >
-            <div className="rounded-2xl bg-[#0D1526]/84 backdrop-blur-md border border-white/15 p-3 shadow-xl space-y-2 text-right">
+            <div className={`rounded-2xl bg-[#0D1526]/84 backdrop-blur-md border border-white/15 p-3 shadow-xl space-y-2 ${isRtl ? 'text-right' : 'text-left'}`}>
               <div className="space-y-1">
                 <h2 className="text-[15px] sm:text-[18px] font-black text-white leading-snug">
-                  {selectedBg.title_fa}
+                  {isFa ? selectedBg.title_fa : selectedBg.title_en}
                 </h2>
-                <p className="text-[10.5px] font-semibold text-sky-300 leading-snug">
-                  {selectedBg.subtitle_fa}
-                </p>
-                <p className="text-[10px] text-slate-200/90 leading-relaxed line-clamp-2">
-                  {selectedBg.story_fa}
-                </p>
+                {isFa && (
+                  <>
+                    <p className="text-[10.5px] font-semibold text-sky-300 leading-snug">
+                      {selectedBg.subtitle_fa}
+                    </p>
+                    <p className="text-[10px] text-slate-200/90 leading-relaxed line-clamp-2">
+                      {selectedBg.story_fa}
+                    </p>
+                  </>
+                )}
               </div>
 
               <div className="pt-1 border-t border-white/[0.08] flex flex-col items-start gap-2">
                 <span className="text-[11px] font-extrabold text-amber-300 leading-snug">
-                  {selectedBg.bonus_fa}
+                  {isFa ? selectedBg.bonus_fa : `+${selectedBg.pphBonusPct}% PPH`}
                 </span>
 
                 {isBgEquipped ? (
                   <div className="inline-flex items-center gap-1.5 text-emerald-300 text-[12.5px] font-extrabold">
                     <CheckSvgIcon className="w-4 h-4 text-emerald-400" />
-                    <span>پس‌زمینه فعال</span>
+                    <span>{fT.equippedBadge}</span>
                   </div>
                 ) : isBgUnlocked ? (
                   <button
@@ -1298,37 +1199,28 @@ export const PremiumStoreView: React.FC<Props> = ({
                     onClick={() => handleEquipOrBuyBackground(selectedBg)}
                     className="w-full py-2 px-3 rounded-xl bg-[#2584F4] hover:bg-[#1B72DA] text-white font-black text-[12px] shadow-md active:scale-95 transition text-center"
                   >
-                    انتخاب پس‌زمینه
+                    {fT.equipBtn}
                   </button>
-                ) : selectedBg.unlockLevel &&
-                  characterLevel < selectedBg.unlockLevel &&
-                  selectedBg.priceStars === 0 ? (
-                  <div className="w-full space-y-1.5">
-                    <div className="text-[10px] font-bold text-slate-300">
-                      باز شدن خودکار در سطح {selectedBg.unlockLevel} یا از جعبه شانس
-                    </div>
-                    <button
-                      type="button"
-                      data-testid="go-to-lucky-box-from-bgs-btn"
-                      onClick={() => handleEquipOrBuyBackground(selectedBg)}
-                      className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#7C3AED] text-white font-black text-[11.5px] shadow-md active:scale-95 transition flex items-center justify-center gap-1"
-                    >
-                      <span>دریافت از جعبه شانس 🎁</span>
-                    </button>
-                  </div>
                 ) : (
                   <div className="w-full space-y-1.5">
-                    <div className="text-[10px] font-bold text-sky-300">
-                      فقط از طریق جعبه شانس قابل دریافت است
-                    </div>
-                    <button
-                      type="button"
-                      data-testid="go-to-lucky-box-from-bgs-btn"
-                      onClick={() => handleEquipOrBuyBackground(selectedBg)}
-                      className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-[#FBBF24] via-[#F59E0B] to-[#EA580C] text-white font-black text-[11.5px] shadow-md active:scale-95 transition flex items-center justify-center gap-1"
-                    >
-                      <span>امتحان شانس در جعبه شانس 🎁</span>
-                    </button>
+                    {(() => {
+                      const sourceBox = findLuckyBoxesContainingItem({ backgroundId: selectedBg.id })[0];
+                      return (
+                        <button
+                          type="button"
+                          data-testid="go-to-lucky-box-from-bgs-btn"
+                          onClick={() => handleEquipOrBuyBackground(selectedBg)}
+                          className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-[#FBBF24] via-[#F59E0B] to-[#EA580C] text-white font-black text-[11px] shadow-md active:scale-95 transition flex flex-col items-center justify-center"
+                        >
+                          <span>{fT.getFromLuckyBoxBtn}</span>
+                          {isFa && sourceBox && (
+                            <span className="text-[9.5px] font-bold text-amber-100/95 truncate max-w-full">
+                              🎁 موجود در: {sourceBox.titleFa}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })()}
                   </div>
                 )}
               </div>
@@ -1343,9 +1235,9 @@ export const PremiumStoreView: React.FC<Props> = ({
         >
           {(
             [
-              { id: 'basic', label: 'بیسیک' },
-              { id: 'premium', label: 'پریمیوم' },
-              { id: 'epic', label: 'حماسی' },
+              { id: 'basic', label: fT.storeTabBasic },
+              { id: 'premium', label: fT.storeTabPremium },
+              { id: 'epic', label: fT.storeTabEpic },
             ] as const
           ).map((tab) => {
             const active = bgTab === tab.id;
@@ -1468,28 +1360,32 @@ export const PremiumStoreView: React.FC<Props> = ({
 
           {/* Right: Cohesive Frame Details Card (Tight Spacing, Lucky Box Only) */}
           <div dir="rtl" className="relative flex-1 min-w-0 z-10">
-            <div className="rounded-2xl bg-[#0D1526]/84 backdrop-blur-md border border-white/15 p-3 shadow-xl space-y-2 text-right">
+            <div className={`rounded-2xl bg-[#0D1526]/84 backdrop-blur-md border border-white/15 p-3 shadow-xl space-y-2 ${isRtl ? 'text-right' : 'text-left'}`}>
               <div className="space-y-1">
                 <h2 className="text-[15px] sm:text-[17.5px] font-black text-white leading-snug">
-                  {selectedFrame.title_fa}
+                  {isFa ? selectedFrame.title_fa : selectedFrame.title_en}
                 </h2>
-                <p className="text-[10.5px] font-semibold text-sky-300 leading-snug">
-                  {selectedFrame.subtitle_fa}
-                </p>
-                <p className="text-[10px] text-slate-300/90 leading-relaxed line-clamp-2">
-                  {selectedFrame.story_fa}
-                </p>
+                {isFa && (
+                  <>
+                    <p className="text-[10.5px] font-semibold text-sky-300 leading-snug">
+                      {selectedFrame.subtitle_fa}
+                    </p>
+                    <p className="text-[10px] text-slate-300/90 leading-relaxed line-clamp-2">
+                      {selectedFrame.story_fa}
+                    </p>
+                  </>
+                )}
               </div>
 
               <div className="pt-1 border-t border-white/[0.08] flex flex-col items-start gap-2">
                 <span className="text-[11px] font-extrabold text-amber-300 leading-snug">
-                  {selectedFrame.bonus_fa}
+                  {isFa ? selectedFrame.bonus_fa : `+${selectedFrame.pphBonusPct}% PPH`}
                 </span>
 
                 {isFrameEquipped ? (
                   <div className="inline-flex items-center gap-1.5 text-emerald-300 text-[12.5px] font-extrabold">
                     <CheckSvgIcon className="w-4 h-4 text-emerald-400" />
-                    <span>فریم فعال پروفایل</span>
+                    <span>{fT.equippedBadge}</span>
                   </div>
                 ) : isFrameUnlocked ? (
                   <button
@@ -1498,21 +1394,28 @@ export const PremiumStoreView: React.FC<Props> = ({
                     onClick={() => handleEquipOrGetFrame(selectedFrame)}
                     className="w-full py-2 px-3 rounded-xl bg-[#2584F4] hover:bg-[#1B72DA] text-white font-black text-[12px] shadow-md active:scale-95 transition text-center"
                   >
-                    انتخاب فریم پروفایل
+                    {fT.equipBtn}
                   </button>
                 ) : (
                   <div className="w-full space-y-1.5">
-                    <div className="text-[10px] font-bold text-sky-300">
-                      فقط از طریق جعبه شانس قابل دریافت است
-                    </div>
-                    <button
-                      type="button"
-                      data-testid="go-to-lucky-box-from-frames-btn"
-                      onClick={() => handleEquipOrGetFrame(selectedFrame)}
-                      className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-[#FBBF24] via-[#F59E0B] to-[#EA580C] text-white font-black text-[11.5px] shadow-md active:scale-95 transition flex items-center justify-center gap-1"
-                    >
-                      <span>امتحان شانس در جعبه شانس 🎁</span>
-                    </button>
+                    {(() => {
+                      const sourceBox = findLuckyBoxesContainingItem({ frameId: selectedFrame.id })[0];
+                      return (
+                        <button
+                          type="button"
+                          data-testid="go-to-lucky-box-from-frames-btn"
+                          onClick={() => handleEquipOrGetFrame(selectedFrame)}
+                          className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-[#FBBF24] via-[#F59E0B] to-[#EA580C] text-white font-black text-[11px] shadow-md active:scale-95 transition flex flex-col items-center justify-center"
+                        >
+                          <span>{fT.getFromLuckyBoxBtn}</span>
+                          {isFa && sourceBox && (
+                            <span className="text-[9.5px] font-bold text-amber-100/95 truncate max-w-full">
+                              🎁 موجود در: {sourceBox.titleFa}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })()}
                   </div>
                 )}
               </div>
@@ -1527,9 +1430,9 @@ export const PremiumStoreView: React.FC<Props> = ({
         >
           {(
             [
-              { id: 'basic', label: 'بیسیک' },
-              { id: 'premium', label: 'پریمیوم' },
-              { id: 'epic', label: 'حماسی' },
+              { id: 'basic', label: fT.storeTabBasic },
+              { id: 'premium', label: fT.storeTabPremium },
+              { id: 'epic', label: fT.storeTabEpic },
             ] as const
           ).map((tab) => {
             const active = frameTab === tab.id;
@@ -1721,7 +1624,7 @@ export const PremiumStoreView: React.FC<Props> = ({
                         onClick={() => handleBuyStoreCardProduct(product, false)}
                         className="w-full h-[36px] rounded-full bg-gradient-to-b from-[#FFBD3C] to-[#F4901A] hover:brightness-105 active:scale-[0.98] transition text-white font-black text-[13px] shadow-[0_3px_0_#B86207,0_4px_12px_rgba(244,144,26,0.3)] flex items-center justify-center gap-1"
                       >
-                        <span>بخر</span>
+                        <span>{fT.buyLabel}</span>
                         <span dir="ltr" className="font-mono-num">
                           {product.starsPrice.toLocaleString('en-US')}
                         </span>
