@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import { SUPPORTED_TELEGRAM_LANGUAGES } from '../i18n/dictionaries';
 import {
   RETENTION_STAGES,
+  buildLocalizedDailyResetPayload,
+  buildLocalizedLevelUpCongratsPayload,
+  buildLocalizedNotificationSettingsPayload,
+  buildLocalizedOwnerBroadcastPayload,
   buildLocalizedReferralJoinedPayload,
   buildLocalizedReferralLevelUpPayload,
   buildLocalizedWelcomeStartPayload,
@@ -33,9 +37,17 @@ test('buildRetentionTelegramMessagePayload renders valid HTML-safe localized mes
     });
     assert.ok(welcome.text.includes('Ali &lt;Whale&gt;'));
     assert.ok(!welcome.text.includes('<Whale>'), 'HTML entities must be escaped');
+    assert.ok(!welcome.text.includes('کد مخفی'), 'Welcome must never mention secret code channel');
+    assert.ok(welcome.text.length <= 1020, `Welcome caption must fit Telegram 1024-char limit for ${langMeta.code}`);
+    const welcomeButtons = (welcome.reply_markup?.inline_keyboard || []).flat();
+    assert.ok(
+      welcomeButtons.every((btn) => !String(btn.url || '').includes('t.me/RatsRace_Channel')),
+      `Welcome must not render secret channel link for ${langMeta.code}`
+    );
 
     const muteInfo = getRetentionCallbackFeedback(langMeta.code, 'mute');
     assert.equal(muteInfo.toggleCallbackData, 'retention_unmute');
+    assert.ok(muteInfo.playButtonLabel.length >= 4);
 
     for (const stage of RETENTION_STAGES) {
       const payload = buildRetentionTelegramMessagePayload({
@@ -170,5 +182,59 @@ test('buildLocalizedReferralJoinedPayload and LevelUpPayload localize cleanly ac
     assert.equal(lvlUp.parse_mode, 'HTML');
     assert.ok(lvlUp.text.includes('4'));
     assert.ok(lvlUp.text.includes('80.0K'), `Expected compact level-up bonus 80.0K for ${langMeta.code}`);
+  }
+});
+
+test('Smart notification payloads (Level-Up, Daily Reset, /notify Settings, Owner Broadcast) localize and HTML-escape across all languages', () => {
+  for (const langMeta of SUPPORTED_TELEGRAM_LANGUAGES) {
+    const levelUp = buildLocalizedLevelUpCongratsPayload({
+      lang: langMeta.code,
+      displayName: 'Yousef <CEO>',
+      newLevel: 6,
+      appUrl: 'https://ratsrace.app',
+    });
+    assert.equal(levelUp.parse_mode, 'HTML');
+    assert.ok(levelUp.text.includes('Yousef &lt;CEO&gt;'));
+    assert.ok(!levelUp.text.includes('<CEO>'));
+    assert.ok(levelUp.text.includes('6'));
+    assert.equal(levelUp.reply_markup.inline_keyboard.length, 2);
+
+    const maxLevel = buildLocalizedLevelUpCongratsPayload({
+      lang: langMeta.code,
+      displayName: 'King',
+      newLevel: 10,
+      appUrl: 'https://ratsrace.app',
+    });
+    assert.ok(maxLevel.text.includes('10') || maxLevel.text.includes('۱۰'));
+
+    const dailyReset = buildLocalizedDailyResetPayload({
+      lang: langMeta.code,
+      displayName: 'Mina & Co',
+      streakDay: 14,
+      appUrl: 'https://ratsrace.app',
+    });
+    assert.equal(dailyReset.parse_mode, 'HTML');
+    assert.ok(dailyReset.text.includes('Mina &amp; Co'));
+    assert.ok(dailyReset.text.includes('14'));
+    assert.equal(dailyReset.reply_markup.inline_keyboard.length, 2);
+
+    const settingsMuted = buildLocalizedNotificationSettingsPayload({
+      lang: langMeta.code,
+      displayName: 'Racer',
+      enabled: false,
+      appUrl: 'https://ratsrace.app',
+    });
+    assert.equal(settingsMuted.reply_markup.inline_keyboard[1][0].callback_data, 'retention_unmute');
+
+    const broadcast = buildLocalizedOwnerBroadcastPayload({
+      lang: langMeta.code,
+      message: 'Special <Event> Live & Active!',
+      bonusCoins: 500_000,
+      appUrl: 'https://ratsrace.app',
+    });
+    assert.equal(broadcast.parse_mode, 'HTML');
+    assert.ok(broadcast.text.includes('Special &lt;Event&gt; Live &amp; Active!'));
+    assert.ok(broadcast.text.includes('500.0K'));
+    assert.equal(broadcast.reply_markup.inline_keyboard.length, 2);
   }
 });

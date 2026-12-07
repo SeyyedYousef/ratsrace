@@ -226,6 +226,60 @@ test('RatsRaceDatabaseEngine handles batched WAL user syncs, unique TON wallet b
     // 10. High-level seeded bots (> Lv.3) are strictly absent from SQLite (#17)
     const lbHigh = engine.getLeaderboard({ mode: 'pph', levelFilter: 8, limit: 50 });
     assert.ok(lbHigh.every((u) => u.isRealSyncedUser !== false));
+
+    // 11. Daily Reset alerts, Broadcast reachability, Level-Up tracking, & Referral Level-Up Bonus
+    const yesterdayMs = Date.parse('2026-12-06T12:00:00.000Z');
+    const todayMorningMs = Date.parse('2026-12-07T06:00:00.000Z');
+    engine.registerBotPrivateChatContact({
+      telegramId: 999_101,
+      username: 'DailyPlayer',
+      displayName: 'Sara',
+      langCode: 'fa',
+      nowMs: yesterdayMs,
+    });
+    assert.equal(engine.getUserCurrentLevel(999_101), 1);
+
+    const dailyCandidates = engine.getDueDailyResetCandidates({
+      todayUtcKey: '2026-12-07',
+      nowMs: todayMorningMs,
+      limit: 50,
+    });
+    assert.ok(dailyCandidates.some((c) => c.telegramId === 999_101));
+
+    engine.markDailyResetNotified(999_101, '2026-12-07', todayMorningMs);
+    const dailyAfterMark = engine.getDueDailyResetCandidates({
+      todayUtcKey: '2026-12-07',
+      nowMs: todayMorningMs + 3600_000,
+      limit: 50,
+    });
+    assert.equal(dailyAfterMark.some((c) => c.telegramId === 999_101), false);
+
+    // Broadcast list respects markBotDmReachable toggle
+    assert.ok(engine.getReachableUsersForBroadcast(500).some((u) => u.telegramId === 999_101));
+    engine.markBotDmReachable(999_101, false);
+    assert.equal(engine.getReachableUsersForBroadcast(500).some((u) => u.telegramId === 999_101), false);
+    engine.markBotDmReachable(999_101, true);
+    assert.ok(engine.getReachableUsersForBroadcast(500).some((u) => u.telegramId === 999_101));
+
+    // Referral level-up bonus queries real SQLite column names (`inviter_telegram_id` / `invitee_telegram_id`)
+    const regRef = engine.registerReferral({
+      inviterTelegramId: 999_101,
+      inviteeTelegramId: 999_202,
+      inviteeName: 'Reza',
+      inviteeHandle: '@reza_racer',
+      isPremium: false,
+      level: 1,
+    });
+    assert.equal(regRef.registered, true);
+    const lvlEvent = engine.syncInviteeLevelUpBonus({
+      inviteeId: 999_202,
+      newLevel: 3,
+      inviteeName: 'Reza',
+    });
+    assert.ok(lvlEvent);
+    assert.equal(lvlEvent.inviterId, 999_101);
+    assert.equal(lvlEvent.newLevel, 3);
+    assert.ok(lvlEvent.bonusCoins >= 100_000);
   } finally {
     engine.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

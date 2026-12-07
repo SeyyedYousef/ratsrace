@@ -323,6 +323,7 @@ export const AdminProjectAuditModal: React.FC<Props> = ({ onClose }) => {
   // ===========================================================================
   const [broadcastText, setBroadcastText] = useState('');
   const [broadcastBonus, setBroadcastBonus] = useState<number>(250_000);
+  const [isSendingBroadcast, setIsSendingBroadcast] = useState(false);
 
   const [morseInput, setMorseInput] = useState(config.dailyMorseWord || 'AUTO');
   const [youtubeCodeInput, setYoutubeCodeInput] = useState(config.dailyYoutubeCode || 'RATALPHA');
@@ -1124,13 +1125,62 @@ export const AdminProjectAuditModal: React.FC<Props> = ({ onClose }) => {
     setQuestEndDate(end.toISOString().slice(0, 10));
   };
 
-  const handleSendBroadcast = () => {
-    if (!broadcastText.trim()) {
+  const handleSendBroadcast = async () => {
+    const cleanText = broadcastText.trim();
+    if (!cleanText) {
       addToast('متن پیام خالی است', 'لطفاً متن پیام همگانی را وارد کنید.', 'warning');
       return;
     }
-    ownerSendBroadcast(broadcastText, broadcastBonus, 0);
-    setBroadcastText('');
+    if (isSendingBroadcast) return;
+    setIsSendingBroadcast(true);
+    try {
+      ownerSendBroadcast(cleanText, broadcastBonus, 0);
+      const resp = await fetch('/api/owner/broadcast', {
+        method: 'POST',
+        headers: buildAdminAuthHeaders(),
+        body: JSON.stringify({
+          message: cleanText,
+          bonusCoins: broadcastBonus,
+        }),
+      });
+      const json = (await resp.json().catch(() => null)) as {
+        ok?: boolean;
+        botTokenConfigured?: boolean;
+        sentCount?: number;
+        failedCount?: number;
+        totalTargets?: number;
+        errorFa?: string;
+      } | null;
+
+      if (resp.ok && json?.ok) {
+        if (json.botTokenConfigured) {
+          addToast(
+            '✅ پیام همگانی در پی‌وی تلگرام ارسال شد',
+            `تحویل موفق: ${json.sentCount ?? 0} از ${json.totalTargets ?? 0} کاربر فعال${
+              (json.failedCount ?? 0) > 0 ? ` (${json.failedCount} ناموفق/بلاک)` : ''
+            }`,
+            'levelup'
+          );
+        } else {
+          addToast(
+            'پیام درون‌بازی ثبت شد',
+            'توکن بات تلگرام روی این محیط تنظیم نشده؛ ارسال به پی‌وی فقط روی سرور تولید فعال است.',
+            'success'
+          );
+        }
+        setBroadcastText('');
+      } else {
+        addToast(
+          'خطا در ارسال تلگرامی',
+          json?.errorFa || 'ارسال پیام به سرور با خطا مواجه شد.',
+          'warning'
+        );
+      }
+    } catch {
+      addToast('خطای شبکه', 'ارتباط با سرور ارسال همگانی برقرار نشد.', 'warning');
+    } finally {
+      setIsSendingBroadcast(false);
+    }
   };
 
   const handleSaveDailyCodes = () => {
@@ -2013,10 +2063,13 @@ export const AdminProjectAuditModal: React.FC<Props> = ({ onClose }) => {
                 <button
                   type="button"
                   data-testid="owner-send-broadcast-btn"
-                  onClick={handleSendBroadcast}
-                  className="w-full h-10 rounded-[11px] bg-[#2492FF] hover:bg-[#1E82E8] active:scale-[0.99] text-white font-black text-[12.5px] transition"
+                  disabled={isSendingBroadcast}
+                  onClick={() => void handleSendBroadcast()}
+                  className="w-full h-10 rounded-[11px] bg-[#2492FF] hover:bg-[#1E82E8] disabled:opacity-60 active:scale-[0.99] text-white font-black text-[12.5px] transition"
                 >
-                  ارسال پیام و هدیه همگانی به کل کاربران بات
+                  {isSendingBroadcast
+                    ? 'در حال ارسال واقعی به پی‌وی کاربران تلگرام...'
+                    : 'ارسال پیام همگانی به پی‌وی تلگرام کاربران بات'}
                 </button>
 
                 {ownerBroadcastHistory && ownerBroadcastHistory.length > 0 && (

@@ -48,6 +48,10 @@ import { HypeSubmissionRecord } from './src/shared/lib/hypeZoneEngine';
 import {
   RETENTION_STAGES,
   RetentionStageId,
+  buildLocalizedDailyResetPayload,
+  buildLocalizedLevelUpCongratsPayload,
+  buildLocalizedNotificationSettingsPayload,
+  buildLocalizedOwnerBroadcastPayload,
   buildLocalizedReferralJoinedPayload,
   buildLocalizedReferralLevelUpPayload,
   buildLocalizedWelcomeStartPayload,
@@ -1580,6 +1584,9 @@ async function startWorkerServer(): Promise<void> {
     const safeBalanceCoins = Math.min(rawBalanceCoins, 500_000_000_000_000);
     const safeProfitPerHour = Math.min(rawProfitPerHour, 5_000_000_000_000);
 
+    // Capture prior level BEFORE queueing sync so we can celebrate genuine level-ups via Bot DM
+    const previousKnownLevel = dbEngine.getUserCurrentLevel(telegramId);
+
     // Queue into SQLite WAL 200ms write-coalescing batch buffer!
     dbEngine.queueUserSync({
       telegramId,
@@ -1624,6 +1631,48 @@ async function startWorkerServer(): Promise<void> {
       dbEngine.saveUserCloudState(telegramId, body.stateSnapshot as Record<string, unknown>);
     }
 
+    // Celebrate player's own Level-Up in Bot PV (localized to their language, respects mute/block)
+    if (
+      previousKnownLevel !== null &&
+      level > previousKnownLevel &&
+      level >= 2 &&
+      telegramId < 7_200_000_000
+    ) {
+      const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+      const playerProfile = dbEngine.getUserNotificationProfile(telegramId);
+      if (
+        botToken &&
+        playerProfile &&
+        playerProfile.notificationsEnabled &&
+        playerProfile.botDmReachable
+      ) {
+        const appUrl = (process.env.PUBLIC_APP_URL || process.env.APP_URL || '').trim();
+        const cfg = dbEngine.getBotOwnerConfig();
+        const congratsPayload = buildLocalizedLevelUpCongratsPayload({
+          lang:
+            typeof body.lang === 'string' && body.lang.trim()
+              ? body.lang.trim()
+              : playerProfile.langCode,
+          displayName,
+          newLevel: level,
+          appUrl,
+          botUsername: cfg.botUsername,
+        });
+        fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: telegramId,
+            ...congratsPayload,
+          }),
+        })
+          .then((r) => {
+            if (r.status === 403) dbEngine.markBotDmReachable(telegramId, false);
+          })
+          .catch(() => {});
+      }
+    }
+
     // Credit inviter if this invitee reached a higher level and send localized DM notification
     const levelUpRefEvent = dbEngine.syncInviteeLevelUpBonus({
       inviteeId: telegramId,
@@ -1657,7 +1706,11 @@ async function startWorkerServer(): Promise<void> {
             chat_id: levelUpRefEvent.inviterId,
             ...lvPayload,
           }),
-        }).catch(() => {});
+        })
+          .then((r) => {
+            if (r.status === 403) dbEngine.markBotDmReachable(levelUpRefEvent.inviterId, false);
+          })
+          .catch(() => {});
       }
     }
 
@@ -1790,6 +1843,97 @@ async function startWorkerServer(): Promise<void> {
         errorFa: 'خطا در ارتباط با API تلگرام.',
       });
     }
+  });
+
+  // 10D. Real Owner Telegram Bot DM Broadcast (Rate-Limited, Localized Header & 1-Tap Mute)
+  app.post('/api/owner/broadcast', async (req, res) => {
+    if (!isRequestAdminAuthorized(req)) {
+      res.status(401).json({
+        ok: false,
+        code: 'ADMIN_AUTH_REQUIRED',
+        errorFa: 'ابتدا وارد پنل صاحب بات شوید.',
+      });
+      return;
+    }
+
+    const body = req.body || {};
+    const rawMessage = typeof body.message === 'string' ? body.message.trim().slice(0, 2000) : '';
+    const bonusCoins = Math.max(0, Math.min(500_000_000, Math.floor(Number(body.bonusCoins) || 0)));
+    if (!rawMessage) {
+      res.status(400).json({ ok: false, errorFa: 'متن پیام همگانی نمی‌تواند خالی باشد.' });
+      return;
+    }
+
+    const targets = dbEngine.getReachableUsersForBroadcast(2000);
+    const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+    if (!botToken) {
+      res.json({
+        ok: true,
+        botTokenConfigured: false,
+        sentCount: 0,
+        failedCount: 0,
+        totalTargets: targets.length,
+      });
+      return;
+    }
+
+    const cfg = dbEngine.getBotOwnerConfig();
+    const publicAppUrl = (process.env.PUBLIC_APP_URL || process.env.APP_URL || '').trim();
+    let sentCount = 0;
+    let failedCount = 0;
+
+    for (const target of targets) {
+      const payload = buildLocalizedOwnerBroadcastPayload({
+        lang: target.langCode,
+        message: rawMessage,
+        bonusCoins,
+        appUrl: publicAppUrl,
+        botUsername: cfg.botUsername,
+      });
+
+      try {
+        let resp = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chat_id: target.telegramId, ...payload }),
+        });
+
+        if (resp.status === 429) {
+          const errJson = (await resp.json().catch(() => null)) as {
+            parameters?: { retry_after?: number };
+          } | null;
+          const retryMs = Math.min(10_000, Math.max(1500, (Number(errJson?.parameters?.retry_after) || 2) * 1000));
+          await new Promise((r) => setTimeout(r, retryMs));
+          resp = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ chat_id: target.telegramId, ...payload }),
+          });
+        }
+
+        if (resp.ok) {
+          sentCount += 1;
+        } else {
+          failedCount += 1;
+          if (resp.status === 403 || resp.status === 400) {
+            dbEngine.markBotDmReachable(target.telegramId, false);
+          }
+        }
+      } catch {
+        failedCount += 1;
+      }
+
+      // Safe ~22 msg/sec pacing under Telegram's 30 msg/sec global broadcast cap
+      await new Promise((r) => setTimeout(r, 45));
+    }
+
+    res.json({
+      ok: true,
+      botTokenConfigured: true,
+      sentCount,
+      failedCount,
+      totalTargets: targets.length,
+    });
   });
 
   // 11. Referrals List, Claim & Registration
@@ -2758,33 +2902,26 @@ async function startWorkerServer(): Promise<void> {
         }).catch(() => {});
 
         if (cbQuery.message?.chat?.id && cbQuery.message?.message_id) {
-          const cfg = dbEngine.getBotOwnerConfig();
           const publicAppUrl = (
             process.env.PUBLIC_APP_URL ||
             process.env.APP_URL ||
             ''
           ).trim();
-          const cleanChannel = (cfg.officialChannelHandle || '@RatsRace_Channel')
-            .replace(/^@/, '')
-            .trim();
           const updatedKeyboard: Array<Array<Record<string, unknown>>> = [];
           if (publicAppUrl && /^https:\/\//i.test(publicAppUrl)) {
             updatedKeyboard.push([
               {
-                text: '🚀 RatsRace',
+                text: feedback.playButtonLabel,
                 web_app: { url: publicAppUrl },
               },
             ]);
           }
-          const row2: Array<Record<string, unknown>> = [];
-          if (cleanChannel) {
-            row2.push({ text: '📢 Channel', url: `https://t.me/${cleanChannel}` });
-          }
-          row2.push({
-            text: feedback.toggleButtonLabel,
-            callback_data: feedback.toggleCallbackData,
-          });
-          updatedKeyboard.push(row2);
+          updatedKeyboard.push([
+            {
+              text: feedback.toggleButtonLabel,
+              callback_data: feedback.toggleCallbackData,
+            },
+          ]);
 
           fetch(`https://api.telegram.org/bot${botToken}/editMessageReplyMarkup`, {
             method: 'POST',
@@ -2803,12 +2940,56 @@ async function startWorkerServer(): Promise<void> {
     }
 
     const text = typeof update.message?.text === 'string' ? update.message.text.trim() : '';
+    const normalizedCommand = text.split(/\s+/)[0]?.split('@')[0]?.toLowerCase() || '';
     const fromUser = update.message?.from;
 
-    // Support /mute and /unmute text commands in Bot PV
-    if ((text === '/mute' || text === '/unmute') && fromUser?.id) {
+    // Support /notify, /notifications, /settings, /help interactive notification status & toggle panel
+    if (
+      (normalizedCommand === '/notify' ||
+        normalizedCommand === '/notifications' ||
+        normalizedCommand === '/settings' ||
+        normalizedCommand === '/help') &&
+      fromUser?.id
+    ) {
       const uid = Math.max(0, Math.floor(Number(fromUser.id) || 0));
-      const enableNow = text === '/unmute';
+      const existingProfile = dbEngine.getUserNotificationProfile(uid);
+      if (!existingProfile) {
+        dbEngine.registerBotPrivateChatContact({
+          telegramId: uid,
+          username: fromUser.username,
+          displayName: sanitizeUserText(fromUser.first_name, 48) || 'Racer',
+          langCode: fromUser.language_code,
+          isPremium: Boolean(fromUser.is_premium),
+        });
+      }
+      const profile = dbEngine.getUserNotificationProfile(uid);
+      const appUrl = (process.env.PUBLIC_APP_URL || process.env.APP_URL || '').trim();
+      const cfg = dbEngine.getBotOwnerConfig();
+      const settingsPayload = buildLocalizedNotificationSettingsPayload({
+        lang: profile?.langCode || fromUser.language_code,
+        displayName: sanitizeUserText(fromUser.first_name, 40) || profile?.displayName || 'Racer',
+        enabled: profile ? profile.notificationsEnabled : true,
+        appUrl,
+        botUsername: cfg.botUsername,
+      });
+      if (botToken && update.message?.chat?.id) {
+        fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: update.message.chat.id,
+            ...settingsPayload,
+          }),
+        }).catch(() => {});
+      }
+      res.json({ ok: true });
+      return;
+    }
+
+    // Support /mute and /unmute text commands in Bot PV
+    if ((normalizedCommand === '/mute' || normalizedCommand === '/unmute') && fromUser?.id) {
+      const uid = Math.max(0, Math.floor(Number(fromUser.id) || 0));
+      const enableNow = normalizedCommand === '/unmute';
       const prefRes = dbEngine.setUserNotificationsPreference(uid, enableNow);
       const feedback = getRetentionCallbackFeedback(
         prefRes.langCode || fromUser.language_code,
@@ -3004,9 +3185,26 @@ async function startWorkerServer(): Promise<void> {
       `[RatsRace Worker ${process.pid}] Running on http://localhost:${PORT} (SQLite WAL Ready)`
     );
 
-    // Run automated 8-stage Bot PV Retention Dispatcher on ONLY 1 designated worker to prevent duplicate sends in cluster mode
+    // Run automated 8-stage Bot PV Retention + Daily Reset Dispatcher on ONLY 1 designated worker
     const isDesignatedRetentionScheduler = !cluster.isWorker || cluster.worker?.id === 1;
     if (isDesignatedRetentionScheduler) {
+      // Register clean Telegram bot slash commands once on boot
+      const bootBotToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+      if (bootBotToken) {
+        fetch(`https://api.telegram.org/bot${bootBotToken}/setMyCommands`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            commands: [
+              { command: 'start', description: 'شروع بازی RatsRace • Launch RatsRace' },
+              { command: 'notify', description: 'تنظیمات اعلان‌های هوشمند • Alert Settings' },
+              { command: 'mute', description: 'بی‌صدا کردن یادآورها • Mute reminders' },
+              { command: 'unmute', description: 'فعال‌سازی مجدد یادآورها • Enable reminders' },
+            ],
+          }),
+        }).catch(() => {});
+      }
+
       let dispatchInProgress = false;
       let rateLimitBackoffUntilMs = 0;
       const sweepIntervalMs = Math.max(
@@ -3024,17 +3222,17 @@ async function startWorkerServer(): Promise<void> {
 
         dispatchInProgress = true;
         try {
-          const candidates = dbEngine.getDueRetentionCandidates({
-            limit: 25,
-            include3HourStage: cfg.include3HourVaultReminder !== false,
-          });
-          if (candidates.length === 0) return;
-
           const publicAppUrl = (
             process.env.PUBLIC_APP_URL ||
             process.env.APP_URL ||
             ''
           ).trim();
+
+          // 1. Progressive 8-Stage Offline Retention Alerts
+          const candidates = dbEngine.getDueRetentionCandidates({
+            limit: 25,
+            include3HourStage: cfg.include3HourVaultReminder !== false,
+          });
 
           for (const { user, stage } of candidates) {
             if (!user.telegramId || user.telegramId >= 7_200_000_000) {
@@ -3080,6 +3278,55 @@ async function startWorkerServer(): Promise<void> {
 
             // Token-bucket pacing: 45ms gap (~22 msgs/sec), safely below Telegram's 30 msgs/sec cap
             await new Promise((r) => setTimeout(r, 45));
+          }
+
+          // 2. Daily Fresh Challenges Reset Alert (sent once/day after 04:00 UTC to active players who haven't opened today)
+          const nowDate = new Date();
+          if (Date.now() >= rateLimitBackoffUntilMs && nowDate.getUTCHours() >= 4) {
+            const todayUtcKey = nowDate.toISOString().slice(0, 10);
+            const resetTargets = dbEngine.getDueDailyResetCandidates({
+              todayUtcKey,
+              nowMs: nowDate.getTime(),
+              limit: 20,
+            });
+
+            for (const target of resetTargets) {
+              const resetPayload = buildLocalizedDailyResetPayload({
+                lang: target.lang,
+                displayName: target.displayName,
+                streakDay: target.streakDay,
+                appUrl: publicAppUrl,
+                botUsername: cfg.botUsername,
+              });
+
+              try {
+                const resp = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    chat_id: target.telegramId,
+                    ...resetPayload,
+                  }),
+                });
+
+                if (resp.ok) {
+                  dbEngine.markDailyResetNotified(target.telegramId, todayUtcKey);
+                } else if (resp.status === 403 || resp.status === 400) {
+                  dbEngine.markBotDmReachable(target.telegramId, false);
+                } else if (resp.status === 429) {
+                  const errJson = (await resp.json().catch(() => null)) as {
+                    parameters?: { retry_after?: number };
+                  } | null;
+                  const retrySec = Math.max(5, Number(errJson?.parameters?.retry_after) || 15);
+                  rateLimitBackoffUntilMs = Date.now() + retrySec * 1000;
+                  break;
+                }
+              } catch {
+                break;
+              }
+
+              await new Promise((r) => setTimeout(r, 45));
+            }
           }
         } finally {
           dispatchInProgress = false;

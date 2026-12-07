@@ -399,6 +399,10 @@ export class RatsRaceDatabaseEngine {
         'state_json',
         "ALTER TABLE users ADD COLUMN state_json TEXT NOT NULL DEFAULT ''",
       ],
+      [
+        'last_daily_reset_notified_day',
+        'ALTER TABLE users ADD COLUMN last_daily_reset_notified_day TEXT DEFAULT NULL',
+      ],
     ];
     for (const [colName, ddl] of migrations) {
       if (!existingCols.has(colName)) {
@@ -2268,11 +2272,127 @@ export class RatsRaceDatabaseEngine {
   }
 
   public markUserBotDmUnreachable(telegramId: number): void {
+    this.markBotDmReachable(telegramId, false);
+  }
+
+  public markBotDmReachable(telegramId: number, reachable: boolean): void {
     const tid = Math.max(0, Math.floor(Number(telegramId) || 0));
     if (!tid) return;
     this.db
-      .prepare('UPDATE users SET bot_dm_reachable = 0 WHERE telegram_id = ?')
-      .run(tid);
+      .prepare('UPDATE users SET bot_dm_reachable = ? WHERE telegram_id = ?')
+      .run(reachable ? 1 : 0, tid);
+  }
+
+  public getUserCurrentLevel(telegramId: number): number | null {
+    const tid = Math.max(0, Math.floor(Number(telegramId) || 0));
+    if (!tid) return null;
+    const pending = this.pendingUserSyncs.get(tid);
+    if (pending) return Math.max(1, Math.min(10, Number(pending.level) || 1));
+    const row = this.db
+      .prepare('SELECT level FROM users WHERE telegram_id = ?')
+      .get(tid) as { level?: number } | undefined;
+    if (!row) return null;
+    return Math.max(1, Math.min(10, Number(row.level) || 1));
+  }
+
+  /**
+   * Finds real active-within-7-days users who haven't opened the app since today's 00:00 UTC reset
+   * and haven't yet received today's fresh-challenges alert (respecting an 8h anti-spam cooldown).
+   */
+  public getDueDailyResetCandidates(params: {
+    todayUtcKey?: string;
+    nowMs?: number;
+    limit?: number;
+  } = {}): Array<{ telegramId: number; displayName: string; lang: string; streakDay: number }> {
+    this.flushPendingSyncsNow();
+    const nowMs = params.nowMs ?? Date.now();
+    const todayUtcKey = params.todayUtcKey || new Date(nowMs).toISOString().slice(0, 10);
+    const todayUtcStartMs = Date.parse(`${todayUtcKey}T00:00:00.000Z`);
+    if (!Number.isFinite(todayUtcStartMs)) return [];
+
+    const sevenDaysAgoMs = todayUtcStartMs - 7 * 86_400_000;
+    const recentNotifCutoffMs = nowMs - 8 * 3600_000;
+    const batchLimit = Math.max(1, Math.min(100, params.limit ?? 20));
+
+    const rows = this.db
+      .prepare(
+        `SELECT telegram_id, display_name, username, lang_code, streak_day
+         FROM users
+         WHERE is_seeded_bot = 0
+           AND telegram_id > 0
+           AND telegram_id < 7200000000
+           AND notifications_enabled = 1
+           AND bot_dm_reachable = 1
+           AND status != 'banned'
+           AND updated_at_ms < ?
+           AND updated_at_ms >= ?
+           AND (last_daily_reset_notified_day IS NULL OR last_daily_reset_notified_day != ?)
+           AND (last_notified_at_ms IS NULL OR last_notified_at_ms <= ?)
+         ORDER BY updated_at_ms DESC
+         LIMIT ?`
+      )
+      .all(todayUtcStartMs, sevenDaysAgoMs, todayUtcKey, recentNotifCutoffMs, batchLimit) as Array<
+      Record<string, unknown>
+    >;
+
+    return rows.map((r) => ({
+      telegramId: Number(r.telegram_id),
+      displayName: String(r.display_name || r.username || 'Racer'),
+      lang: normalizeLanguageCode(String(r.lang_code || 'fa'), 'fa'),
+      streakDay: Math.max(1, Number(r.streak_day) || 1),
+    }));
+  }
+
+  public markDailyResetNotified(
+    telegramId: number,
+    todayUtcKey: string,
+    sentAtMs = Date.now()
+  ): void {
+    const tid = Math.max(0, Math.floor(Number(telegramId) || 0));
+    if (!tid) return;
+    this.db
+      .prepare(
+        `UPDATE users
+         SET last_daily_reset_notified_day = ?,
+             last_notified_at_ms = ?
+         WHERE telegram_id = ?`
+      )
+      .run(todayUtcKey, sentAtMs, tid);
+
+    const prevRow = this.stmts.getKv.get('daily_reset_notified_total') as
+      | { value_json?: string }
+      | undefined;
+    const prevTotal = Number(prevRow?.value_json || '0') || 0;
+    this.stmts.setKv.run('daily_reset_notified_total', String(prevTotal + 1), sentAtMs);
+  }
+
+  public getReachableUsersForBroadcast(limit = 5000): Array<{
+    telegramId: number;
+    displayName: string;
+    langCode: string;
+  }> {
+    this.flushPendingSyncsNow();
+    const safeLimit = Math.max(1, Math.min(10_000, Math.floor(limit) || 5000));
+    const rows = this.db
+      .prepare(
+        `SELECT telegram_id, display_name, username, lang_code
+         FROM users
+         WHERE is_seeded_bot = 0
+           AND telegram_id > 0
+           AND telegram_id < 7200000000
+           AND notifications_enabled = 1
+           AND bot_dm_reachable = 1
+           AND status != 'banned'
+         ORDER BY updated_at_ms DESC
+         LIMIT ?`
+      )
+      .all(safeLimit) as Array<Record<string, unknown>>;
+
+    return rows.map((r) => ({
+      telegramId: Number(r.telegram_id),
+      displayName: String(r.display_name || r.username || 'Racer'),
+      langCode: normalizeLanguageCode(String(r.lang_code || 'fa'), 'fa'),
+    }));
   }
 
   /**
@@ -2482,11 +2602,13 @@ export class RatsRaceDatabaseEngine {
     if (!inviteeId || newLevel <= 1) return null;
 
     const refRow = this.db
-      .prepare('SELECT id, inviter_id, level, is_premium FROM referrals WHERE invitee_id = ? LIMIT 1')
+      .prepare(
+        'SELECT id, inviter_telegram_id, level, is_premium FROM referrals WHERE invitee_telegram_id = ? AND is_teddy_friend = 0 LIMIT 1'
+      )
       .get(inviteeId) as
-      | { id: string; inviter_id: number; level: number; is_premium: number }
+      | { id: string; inviter_telegram_id: number; level: number; is_premium: number }
       | undefined;
-    if (!refRow || !refRow.inviter_id || newLevel <= (Number(refRow.level) || 1)) {
+    if (!refRow || !refRow.inviter_telegram_id || newLevel <= (Number(refRow.level) || 1)) {
       return null;
     }
 
@@ -2506,7 +2628,7 @@ export class RatsRaceDatabaseEngine {
       .run(newLevel, params.inviteeName.trim(), bonusCoins, bonusCoins, refRow.id);
 
     return {
-      inviterId: Number(refRow.inviter_id),
+      inviterId: Number(refRow.inviter_telegram_id),
       bonusCoins,
       newLevel,
       inviteeName: params.inviteeName.trim() || 'Friend',
