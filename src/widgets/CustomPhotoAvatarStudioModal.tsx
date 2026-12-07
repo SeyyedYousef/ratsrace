@@ -501,9 +501,9 @@ export const CustomPhotoAvatarStudioModal: React.FC<Props> = ({
                 </div>
                 <div className="rounded-xl overflow-hidden border border-white/15 bg-[#0055EE]">
                   <img
-                    src="/assets/aistudio/image_bd19f433.png"
+                    src="/assets/mice/epic_24k_gold_titan.png"
                     alt="نمونه تبدیل چهره"
-                    className="w-full h-36 object-cover object-top"
+                    className="w-full h-36 object-contain bg-gradient-to-b from-[#0E244E] to-[#081226]"
                   />
                 </div>
               </div>

@@ -450,7 +450,7 @@ export const CommunitiesView: React.FC<{ onBackToCity?: () => void }> = ({ onBac
     <div
       dir={isRtl ? 'rtl' : 'ltr'}
       data-testid="communities-view"
-      className="min-h-[calc(100dvh-68px)] bg-[#202B43] text-white pt-[68px] pb-24 px-3.5 select-none"
+      className="min-h-[calc(100dvh-68px)] bg-[#202B43] text-white pt-[76px] pb-24 px-3.5 select-none"
     >
       <div className="max-w-md mx-auto space-y-3">
         {/* ===================================================================

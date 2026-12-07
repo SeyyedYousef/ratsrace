@@ -104,26 +104,38 @@ export const GoldCoinIcon: React.FC<{
           d="M8.5 12.5C10.5 8.2 14.8 6 19.5 6.5C15.5 9.5 11.5 13.5 9.2 18.5C8.1 16.5 7.9 14.2 8.5 12.5Z"
           fill={`url(#shine_${uid})`}
         />
-        <path
-          d="M18 9.8L20.4 14.9L25.8 15.6L21.8 19.3L22.9 24.7L18 22.0L13.1 24.7L14.2 19.3L10.2 15.6L15.6 14.9L18 9.8Z"
-          fill="#78350F"
-          fillOpacity="0.75"
-        />
-        <path
-          d="M18 8.5L20.4 13.6L25.8 14.3L21.8 18.0L22.9 23.4L18 20.7L13.1 23.4L14.2 18.0L10.2 14.3L15.6 13.6L18 8.5Z"
-          fill={`url(#star_${uid})`}
-          stroke="#FFFBEB"
-          strokeWidth="0.7"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M18 8.5V16.8M18 16.8L25.8 14.3M18 16.8L22.9 23.4M18 16.8L13.1 23.4M18 16.8L10.2 14.3"
-          stroke="#D97706"
-          strokeOpacity="0.45"
-          strokeWidth="0.7"
-          strokeLinecap="round"
-        />
-        <circle cx="12" cy="10.2" r="1.2" fill="#FFFFFF" fillOpacity="0.9" />
+        {/* Minted Embossed Shadow — Unified RatsRace Sovereign Mouse-Crown Emblem */}
+        <g transform="translate(8.4, 8.7) scale(0.3)" fill="#78350F" fillOpacity="0.8">
+          <path d="M23.5 18.5 L25.2 9.5 L30.2 14.5 L32 7 L33.8 14.5 L38.8 9.5 L40.5 18.5 Z" />
+          <circle cx="15.5" cy="23.5" r="10.2" />
+          <circle cx="48.5" cy="23.5" r="10.2" />
+          <path d="M17.5 28.5 C17.5 21.8 23.6 19.2 32 19.2 C40.4 19.2 46.5 21.8 46.5 28.5 C46.5 39.2 38.4 51.5 32 56.2 C25.6 51.5 17.5 39.2 17.5 28.5 Z" />
+        </g>
+        {/* Minted Raised Gold Relief — Unified RatsRace Sovereign Mouse-Crown Emblem */}
+        <g transform="translate(8.4, 7.6) scale(0.3)">
+          <path
+            d="M23.5 18.5 L25.2 9.5 L30.2 14.5 L32 7 L33.8 14.5 L38.8 9.5 L40.5 18.5 Z"
+            fill={`url(#star_${uid})`}
+            stroke="#FFFBEB"
+            strokeWidth="1.4"
+            strokeLinejoin="round"
+          />
+          <circle cx="15.5" cy="23.5" r="10.2" fill={`url(#star_${uid})`} stroke="#FFFBEB" strokeWidth="1.4" />
+          <circle cx="48.5" cy="23.5" r="10.2" fill={`url(#star_${uid})`} stroke="#FFFBEB" strokeWidth="1.4" />
+          <circle cx="16.2" cy="24.2" r="4.8" fill="#B45309" fillOpacity="0.55" />
+          <circle cx="47.8" cy="24.2" r="4.8" fill="#B45309" fillOpacity="0.55" />
+          <path
+            d="M17.5 28.5 C17.5 21.8 23.6 19.2 32 19.2 C40.4 19.2 46.5 21.8 46.5 28.5 C46.5 39.2 38.4 51.5 32 56.2 C25.6 51.5 17.5 39.2 17.5 28.5 Z"
+            fill={`url(#star_${uid})`}
+            stroke="#FFFBEB"
+            strokeWidth="1.4"
+            strokeLinejoin="round"
+          />
+          <path d="M22.5 32.5 L28.5 35 L23.5 36.6 Z" fill="#92400E" fillOpacity="0.72" />
+          <path d="M41.5 32.5 L35.5 35 L40.5 36.6 Z" fill="#92400E" fillOpacity="0.72" />
+          <path d="M32 45.2 L35.2 49.4 L32 52.8 L28.8 49.4 Z" fill="#92400E" fillOpacity="0.78" />
+        </g>
+        <circle cx="11.5" cy="9.8" r="1.15" fill="#FFFFFF" fillOpacity="0.9" />
       </svg>
 
       {withUpArrow && (
@@ -151,6 +163,7 @@ export const HeaderStatsWidget: React.FC<Props> = ({
   const {
     lang,
     activeTab,
+    citySubScreen,
     balanceCheese,
     characterLevel,
     previewLevelOverride,
@@ -204,14 +217,18 @@ export const HeaderStatsWidget: React.FC<Props> = ({
     activeTab === 'city' ||
     activeTab === 'leaderboard' ||
     activeTab === 'affiliate';
+  const isFrostedOverlayHeader =
+    activeTab === 'city' && citySubScreen !== 'hub';
 
   return (
     <header
       dir="rtl"
       className={`${
         isFullBleedStage
-          ? 'absolute top-0 left-0 right-0 bg-transparent border-none shadow-none'
-          : 'sticky top-0 bg-transparent backdrop-blur-sm border-none shadow-none'
+          ? isFrostedOverlayHeader
+            ? 'absolute top-0 left-0 right-0 bg-[#121B2E]/88 backdrop-blur-md border-b border-white/[0.05] shadow-[0_4px_18px_rgba(0,0,0,0.28)]'
+            : 'absolute top-0 left-0 right-0 bg-transparent border-none shadow-none'
+          : 'sticky top-0 bg-[#151F34]/88 backdrop-blur-md border-b border-white/[0.05] shadow-[0_4px_18px_rgba(0,0,0,0.22)]'
       } z-40 px-4 pt-[13px] pb-[8px] select-none`}
     >
       <div className="flex items-center justify-between">

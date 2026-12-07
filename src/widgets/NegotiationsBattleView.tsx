@@ -879,342 +879,257 @@ export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = ({
       ref={viewContainerRef}
       dir="rtl"
       data-testid="negotiations-battle-view"
-      className="relative w-full h-[calc(100dvh-68px)] overflow-y-auto overflow-x-hidden select-none bg-[#1C273C] text-white pb-20"
+      className="relative w-full h-[calc(100dvh-68px)] overflow-y-auto overflow-x-hidden select-none bg-[#121B2E] text-white pt-[74px] pb-24"
     >
       {/* =====================================================================
-          X EMPIRE SPLIT VS HERO BANNER
+          TOP NAVIGATION BAR (ALWAYS CLEAR BELOW FLOATING HEADER — ZERO OVERLAP)
          ===================================================================== */}
-      {isBannerExpanded ? (
-        <div className="relative w-full h-56 overflow-hidden">
-          <img
-            src="/assets/city/battles_vs_game_mice.jpg"
-            alt="Negotiations VS Arena"
-            className="absolute inset-0 w-full h-full object-cover object-center"
-          />
-          <div className="absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-[#151F34]/75 to-transparent pointer-events-none" />
-          <div className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-[#1C273C] via-[#1C273C]/80 to-transparent pointer-events-none" />
+      <div className="px-4 pt-1 pb-2.5 flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+            if (step === 'select_strategy') {
+              setStep('select_contract');
+            } else if (step === 'searching') {
+              handleCancelSearch();
+            } else {
+              onBackToCity();
+            }
+          }}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.08] text-[11.5px] font-bold text-slate-200 active:scale-95 transition"
+        >
+          <span>→</span>
+          <span>{step === 'select_contract' ? (isFa ? 'شهر' : 'City') : isFa ? 'بازگشت' : 'Back'}</span>
+        </button>
 
-          <div className="absolute inset-x-0 top-14 z-10 px-3.5 flex items-center justify-between">
-            <button
-              type="button"
-              onClick={() => {
-                playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
-                onBackToCity();
-              }}
-              className="px-3 py-1 rounded-full bg-black/45 backdrop-blur-md border border-white/15 text-[11px] font-bold text-white/90 hover:bg-black/65 active:scale-95 transition"
-            >
-              {isFa ? '→ بازگشت به شهر' : '← City'}
-            </button>
-            <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 backdrop-blur-md border border-emerald-400/35 text-[10px] font-extrabold text-emerald-200">
-              {isFa
-                ? `🎯 حریف هم‌لیگ (Lv.${Math.max(1, characterLevel - 1)}–${Math.min(10, characterLevel + 1)})`
-                : `🎯 League Lv.${Math.max(1, characterLevel - 1)}–${Math.min(10, characterLevel + 1)}`}
-            </span>
-          </div>
+        <span className="px-3 py-1 rounded-full bg-white/[0.04] border border-white/[0.07] text-[11px] font-bold text-slate-300">
+          {isFa
+            ? `لیگ سطح ${Math.max(1, characterLevel - 1)} تا ${Math.min(10, characterLevel + 1)}`
+            : `League Lv.${Math.max(1, characterLevel - 1)}–${Math.min(10, characterLevel + 1)}`}
+        </span>
 
-          <div className="absolute inset-x-0 bottom-2 z-10 flex flex-col items-center">
-            <h1 className="text-xl font-black tracking-tight text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]">
-              {isFa ? '⚔️ میدان نبرد و مذاکرات' : '⚔️ PvP Negotiations Arena'}
-            </h1>
-            <button
-              type="button"
-              data-testid="negotiations-leaderboard-btn"
-              onClick={() => {
-                playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
-                setShowLeaderboardModal(true);
-              }}
-              className="mt-1.5 flex items-center gap-1.5 px-4 py-1 rounded-full bg-gradient-to-r from-[#A16207] to-[#CA8A04] hover:brightness-110 active:scale-95 border border-amber-300/45 shadow text-[11px] font-extrabold text-amber-50 transition"
-            >
-              <span>🏆</span>
-              <span>جدول‌های برترین‌ها</span>
-              <span className="text-[10px]">‹</span>
-            </button>
+        <button
+          type="button"
+          data-testid="negotiations-leaderboard-btn"
+          onClick={() => {
+            playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+            setShowLeaderboardModal(true);
+          }}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-400/12 hover:bg-amber-400/20 border border-amber-400/30 text-[11.5px] font-extrabold text-amber-300 active:scale-95 transition"
+        >
+          <span>🏆</span>
+          <span>{isFa ? 'برترین‌ها' : 'Top'}</span>
+        </button>
+      </div>
+
+      {/* =====================================================================
+          UNOBSTRUCTED FRAMED VS HERO BANNER (100% VISIBLE FACES — ZERO OVERLAP!)
+         ===================================================================== */}
+      {isBannerExpanded && (
+        <div className="px-4 pb-3">
+          <div className="relative w-full aspect-[16/8.6] rounded-2xl overflow-hidden border border-white/[0.10] shadow-[0_12px_32px_rgba(0,0,0,0.45)] bg-[#0B1220]">
+            <img
+              src="/assets/city/battles_vs_game_mice.jpg"
+              alt="Negotiations VS Arena"
+              className="w-full h-full object-cover object-top"
+            />
+            <div className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-[#0B1220]/90 via-[#0B1220]/40 to-transparent pointer-events-none" />
+            <div className="absolute inset-x-3 bottom-2.5 flex items-end justify-between gap-2">
+              <h1 className="text-[16px] sm:text-[17px] font-black tracking-tight text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]">
+                {isFa ? 'میدان نبرد و مذاکرات' : 'PvP Negotiations Arena'}
+              </h1>
+              <span className="px-2.5 py-0.5 rounded-full bg-black/55 backdrop-blur-md border border-white/15 text-[10px] font-bold text-emerald-300">
+                {isFa ? 'سود برد +۹۰٪' : '+90% Win Payout'}
+              </span>
+            </div>
           </div>
-        </div>
-      ) : (
-        <div className="relative pt-14 pb-1.5 flex flex-col items-center overflow-hidden bg-[#1C273C]">
-          <img
-            src="/assets/city/battles_vs_game_mice.jpg"
-            alt=""
-            className="absolute inset-x-0 -top-24 w-full h-44 object-cover object-bottom opacity-35 pointer-events-none"
-          />
-          <div className="absolute inset-0 bg-gradient-to-b from-[#151F34]/80 via-[#1C273C]/70 to-[#1C273C] pointer-events-none" />
-          <button
-            type="button"
-            data-testid="negotiations-leaderboard-btn"
-            onClick={() => {
-              playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
-              setShowLeaderboardModal(true);
-            }}
-            className="relative z-10 flex items-center gap-1.5 px-4 py-1 rounded-full bg-[#8E6524] hover:bg-[#A37429] active:scale-95 border border-[#D49B3D]/40 shadow text-[11px] font-bold text-amber-50 transition"
-          >
-            <span>🏆</span>
-            <span>جدول‌های برترین‌ها</span>
-            <span className="text-[10px]">‹</span>
-          </button>
         </div>
       )}
 
-      {/* LIVE ARENA PLAYER STATS STRIP */}
-      <div
-        data-testid="negotiations-arena-stats-strip"
-        className="px-4 pt-2 grid grid-cols-3 gap-2"
-      >
-        <div className="rounded-xl bg-[#152036] border border-white/10 px-2.5 py-2 text-center">
-          <div className="text-[10px] font-bold text-slate-400">🏆 بردهای شما</div>
-          <div dir="ltr" className="text-sm font-black text-amber-300 font-mono-num mt-0.5">
-            {negotiationWins.toLocaleString('en-US')}
-          </div>
-        </div>
-        <div className="rounded-xl bg-[#152036] border border-white/10 px-2.5 py-2 text-center">
-          <div className="text-[10px] font-bold text-slate-400">⚡ قدرت مهارت</div>
-          <div dir="ltr" className="text-sm font-black text-sky-300 font-mono-num mt-0.5">
-            {playerSkills.totalCardLevels}
-          </div>
-        </div>
+      {/* COMPACT MINIMAL STATS STRIP + SLIM 3-STEP INDICATOR */}
+      <div className="px-4 pb-3 space-y-2.5">
         <div
-          className={`rounded-xl px-2.5 py-2 text-center border ${
-            pvpLossShields > 0
-              ? 'bg-emerald-500/15 border-emerald-400/40'
-              : 'bg-[#152036] border-white/10'
-          }`}
+          data-testid="negotiations-arena-stats-strip"
+          className="rounded-xl bg-[#182338] border border-white/[0.07] px-3 py-2 flex items-center justify-between text-[11px]"
         >
-          <div className="text-[10px] font-bold text-slate-300">🛡️ سپر محافظ</div>
-          <div
-            dir="ltr"
-            className={`text-sm font-black font-mono-num mt-0.5 ${
-              pvpLossShields > 0 ? 'text-emerald-300' : 'text-slate-400'
-            }`}
-          >
-            {pvpLossShields}
+          <div className="flex items-center gap-1.5">
+            <span className="text-slate-400 font-semibold">بردها</span>
+            <span dir="ltr" className="font-black text-amber-300 font-mono-num">
+              {negotiationWins.toLocaleString('en-US')}
+            </span>
           </div>
-        </div>
-      </div>
-
-      {/* =====================================================================
-          3-STEP PROGRESS BAR WITH DIAMONDS (Exact X Empire Progress Header)
-         ===================================================================== */}
-      <div className="px-4 pt-2 pb-1">
-        <div className="grid grid-cols-3 items-center mb-1.5 min-h-[24px] text-xs font-bold">
-          <div className="justify-self-start">
-            {step === 'select_contract' ? (
-              <span className="text-slate-300 text-[11px]">مرحله ۱</span>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  if (step !== 'searching' && step !== 'countdown') {
-                    setStep('select_contract');
-                  }
-                }}
-                className="px-2.5 py-0.5 rounded bg-[#CBD5E1] text-slate-900 font-extrabold text-[11px]"
-              >
-                {selectedTier.titleFa}
-              </button>
-            )}
+          <span className="w-[1px] h-3.5 bg-white/10" />
+          <div className="flex items-center gap-1.5">
+            <span className="text-slate-400 font-semibold">قدرت مهارت</span>
+            <span dir="ltr" className="font-black text-sky-300 font-mono-num">
+              {playerSkills.totalCardLevels}
+            </span>
           </div>
-
-          <div className="justify-self-center">
-            {step === 'select_strategy' && (
-              <span className="text-slate-300 text-[11px]">گام دوم</span>
-            )}
-            {(step === 'searching' || step === 'countdown' || step === 'result') && (
-              <span
-                className={`px-2.5 py-0.5 rounded border text-[11px] font-extrabold ${STRATEGY_META[selectedStrategy].badgeBg}`}
-              >
-                {getStrategyLabel(selectedStrategy)}
-              </span>
-            )}
-          </div>
-
-          <div className="justify-self-end">
-            {step === 'searching' && (
-              <span className="text-slate-400 text-[11px]">در حال جستجو</span>
-            )}
-            {step === 'countdown' && (
-              <span className="text-amber-400 text-[11px] font-extrabold">شروع نبرد</span>
-            )}
-            {step === 'result' && (
-              <span className="text-slate-400 text-[11px]">نتیجه</span>
-            )}
-          </div>
-        </div>
-
-        <div className="relative flex items-center justify-between py-1">
-          <div className="absolute inset-x-1.5 h-[1.5px] bg-slate-500/60" />
-
-          <div
-            className="relative z-10 w-3 h-3 rotate-45 rounded-[1px] transition-colors bg-[#F59E0B]"
-          />
-
-          <div
-            className={`relative z-10 w-3 h-3 rotate-45 rounded-[1px] transition-colors ${
-              step !== 'select_contract' ? 'bg-[#F59E0B]' : 'bg-slate-300'
-            }`}
-          />
-
-          <div
-            className={`relative z-10 w-3 h-3 rotate-45 rounded-[1px] transition-colors ${
-              step === 'searching' || step === 'countdown' || step === 'result'
-                ? 'bg-[#F59E0B]'
-                : 'bg-slate-300'
-            }`}
-          />
-        </div>
-      </div>
-
-      {/* =====================================================================
-          STEP 1: SELECT CONTRACT SIZE (برنز، نقره‌ای، طلا، پلاتین، الماس)
-         ===================================================================== */}
-      {step === 'select_contract' && (() => {
-        const quickBattleTier =
-          [...NEGOTIATION_CONTRACT_TIERS]
-            .reverse()
-            .find((t) => balanceCheese >= t.minContract && characterLevel >= t.requiredLevel) ||
-          NEGOTIATION_CONTRACT_TIERS[0];
-
-        return (
-          <div
-            className="px-4 pt-1 pb-6 space-y-2.5"
-            data-testid="negotiations-step-contract"
-          >
-            {/* 1-Tap Quick Battle Banner */}
-            <button
-              type="button"
-              data-testid="negotiations-quick-battle-btn"
-              onClick={() => handleSelectContractTier(quickBattleTier)}
-              className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-[#F59E0B] via-[#EA580C] to-[#D97706] hover:brightness-110 active:scale-[0.98] transition shadow-[0_10px_24px_rgba(234,88,12,0.38)] border border-amber-300/45 flex items-center justify-between gap-2"
+          <span className="w-[1px] h-3.5 bg-white/10" />
+          <div className="flex items-center gap-1.5">
+            <span className="text-slate-400 font-semibold">سپر</span>
+            <span
+              dir="ltr"
+              className={`font-black font-mono-num ${
+                pvpLossShields > 0 ? 'text-emerald-300' : 'text-slate-400'
+              }`}
             >
-              <div className="flex items-center gap-2.5 min-w-0 text-right">
-                <span className="w-9 h-9 rounded-xl bg-black/25 flex items-center justify-center text-lg shrink-0">
-                  ⚡
-                </span>
-                <div className="min-w-0">
-                  <div className="text-[13.5px] font-black text-white leading-tight">
-                    شروع سریع نبرد ({quickBattleTier.titleFa})
-                  </div>
-                  <div className="text-[10.5px] font-bold text-amber-100/95 truncate mt-0.5">
-                    جایزه برد تا +۹۰٪ سود خالص • حریف هم‌لیگ
-                  </div>
-                </div>
-              </div>
-              <span className="px-2.5 py-1 rounded-xl bg-black/25 text-white text-[11px] font-black shrink-0">
-                بزن بریم ⚔️
-              </span>
-            </button>
+              {pvpLossShields}
+            </span>
+          </div>
+        </div>
 
-            <p className="text-center text-[11.5px] font-bold text-slate-300 pt-1">
-              {isFa
-                ? 'یا میز قرارداد دلخواهت را انتخاب کن (برنده ۹۰٪ سود خالص می‌گیرد):'
-                : fT.pvpArenaTitle}
-            </p>
+        {/* Minimal 3-Segment Progress Pills */}
+        <div className="grid grid-cols-3 gap-1.5 text-center text-[10.5px] font-bold">
+          <button
+            type="button"
+            disabled={step === 'searching' || step === 'countdown'}
+            onClick={() => {
+              if (step !== 'searching' && step !== 'countdown') {
+                setStep('select_contract');
+              }
+            }}
+            className={`py-1 rounded-lg border transition ${
+              step === 'select_contract'
+                ? 'bg-amber-400/15 border-amber-400/40 text-amber-300 font-black'
+                : 'bg-white/[0.04] border-white/[0.07] text-slate-300'
+            }`}
+          >
+            {step === 'select_contract' ? '۱. میز قرارداد' : `✓ ${selectedTier.titleFa}`}
+          </button>
 
-            <div className="space-y-2.5">
-              {NEGOTIATION_CONTRACT_TIERS.map((tier) => {
-                const style = getContractCardStyle(tier.id);
-                const isLockedDisplay =
-                  characterLevel < tier.requiredLevel &&
-                  balanceCheese < tier.minContract &&
-                  tier.id !== 'bronze';
-                const maxProfitPreview = Math.floor(tier.maxContract * 0.9);
+          <div
+            className={`py-1 rounded-lg border transition ${
+              step === 'select_strategy'
+                ? 'bg-amber-400/15 border-amber-400/40 text-amber-300 font-black'
+                : step === 'searching' || step === 'countdown' || step === 'result'
+                  ? 'bg-white/[0.05] border-white/[0.08] text-white'
+                  : 'bg-white/[0.02] border-white/[0.05] text-slate-500'
+            }`}
+          >
+            {step === 'searching' || step === 'countdown' || step === 'result'
+              ? `✓ ${getStrategyLabel(selectedStrategy)}`
+              : '۲. انتخاب حرکت'}
+          </div>
 
-                return (
-                  <button
-                    key={tier.id}
-                    type="button"
-                    data-testid={`contract-tier-${tier.id}`}
-                    onClick={() => handleSelectContractTier(tier)}
-                    className={`w-full flex items-center justify-between px-4 py-3 rounded-2xl border ${style.bg} ${style.border} shadow-md active:scale-[0.99] transition`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <ContractSheetIllustration tierId={tier.id} />
-                      <div className={`min-w-0 ${isRtl ? 'text-right' : 'text-left'}`}>
-                        <div className={`text-[15.5px] font-black leading-tight ${style.textTitle}`}>
-                          {isFa ? tier.titleFa : tier.titleEn}
-                        </div>
-                        <div
-                          className={`flex items-center gap-1 text-xs font-extrabold tabular-nums mt-1 ${style.textTitle}`}
-                        >
-                          <GoldCoinIcon className="w-3.5 h-3.5 shrink-0" />
-                          <span dir="ltr">{tier.rangeLabel}</span>
-                        </div>
-                        <div className="text-[10px] font-bold text-emerald-200/95 mt-0.5">
-                          سود برد تا +{formatCompact(maxProfitPreview)} سکه
-                        </div>
+          <div
+            className={`py-1 rounded-lg border transition ${
+              step === 'searching' || step === 'countdown' || step === 'result'
+                ? 'bg-amber-400/15 border-amber-400/40 text-amber-300 font-black'
+                : 'bg-white/[0.02] border-white/[0.05] text-slate-500'
+            }`}
+          >
+            {step === 'searching'
+              ? '۳. یافتن حریف'
+              : step === 'countdown'
+                ? '۳. شروع نبرد'
+                : step === 'result'
+                  ? '۳. نتیجه'
+                  : '۳. دوئل'}
+          </div>
+        </div>
+      </div>
+
+      {/* =====================================================================
+          STEP 1: CLEAN CONTRACT SELECTION (ZERO "شروع سریع" CLUTTER!)
+         ===================================================================== */}
+      {step === 'select_contract' && (
+        <div
+          className="px-4 pb-6 space-y-2.5"
+          data-testid="negotiations-step-contract"
+        >
+          <div className="space-y-2">
+            {NEGOTIATION_CONTRACT_TIERS.map((tier) => {
+              const style = getContractCardStyle(tier.id);
+              const isLockedDisplay =
+                characterLevel < tier.requiredLevel &&
+                balanceCheese < tier.minContract &&
+                tier.id !== 'bronze';
+
+              return (
+                <button
+                  key={tier.id}
+                  type="button"
+                  data-testid={`contract-tier-${tier.id}`}
+                  onClick={() => handleSelectContractTier(tier)}
+                  className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-2xl border ${style.bg} ${style.border} active:scale-[0.985] transition`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <ContractSheetIllustration tierId={tier.id} />
+                    <div className={`min-w-0 ${isRtl ? 'text-right' : 'text-left'}`}>
+                      <div className={`text-[15px] font-black leading-tight ${style.textTitle}`}>
+                        {isFa ? tier.titleFa : tier.titleEn}
+                      </div>
+                      <div
+                        className={`flex items-center gap-1.5 text-[12px] font-extrabold tabular-nums mt-1 ${style.textTitle}`}
+                      >
+                        <GoldCoinIcon className="w-3.5 h-3.5 shrink-0" />
+                        <span dir="ltr">{tier.rangeLabel}</span>
                       </div>
                     </div>
+                  </div>
 
-                    <div className="flex flex-col items-center justify-center shrink-0">
-                      {isLockedDisplay ? (
-                        <div className="flex flex-col items-center text-center opacity-80 px-2 py-1 rounded-xl bg-black/25">
-                          <svg
-                            viewBox="0 0 24 24"
-                            className="w-5 h-5 mb-0.5 fill-current text-white/80"
-                          >
-                            <path d="M17 9h-1V7a4 4 0 00-8 0v2H7a2 2 0 00-2 2v8a2 2 0 002 2h10a2 2 0 002-2v-8a2 2 0 00-2-2zm-6 6.73V17a1 1 0 002 0v-1.27a2 2 0 10-2 0zM10 9V7a2 2 0 114 0v2h-4z" />
-                          </svg>
-                          <span className="text-[9.5px] font-bold text-white/85">
-                            سطح {tier.requiredLevel}
-                          </span>
-                        </div>
-                      ) : (
-                        <span className="px-3 py-1.5 rounded-xl bg-black/25 border border-white/20 text-[11px] font-black text-white">
-                          ورود ⚔️
-                        </span>
-                      )}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="pt-2 flex justify-center">
-              <button
-                type="button"
-                data-testid="negotiations-show-tutorial-btn"
-                onClick={() => {
-                  playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
-                  setShowTutorialModal(true);
-                }}
-                className="flex items-center gap-1.5 px-5 py-2 rounded-full bg-[#2C3A52] hover:bg-[#364763] text-xs font-bold text-slate-200 transition"
-              >
-                <span>راهنمای سریع قوانین نبرد</span>
-                <span className="text-slate-400">ⓘ</span>
-              </button>
-            </div>
+                  <div className="shrink-0">
+                    {isLockedDisplay ? (
+                      <div className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-black/30 text-[10.5px] font-bold text-white/85">
+                        <span>🔒</span>
+                        <span>سطح {tier.requiredLevel}</span>
+                      </div>
+                    ) : (
+                      <span className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-black/25 border border-white/20 text-white text-sm font-black">
+                        ‹
+                      </span>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
           </div>
-        );
-      })()}
+
+          <div className="pt-2 flex justify-center">
+            <button
+              type="button"
+              data-testid="negotiations-show-tutorial-btn"
+              onClick={() => {
+                playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+                setShowTutorialModal(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-[11.5px] font-bold text-slate-300 transition"
+            >
+              <span>قوانین نبرد</span>
+              <span className="text-slate-400">ⓘ</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* =====================================================================
-          STEP 2: SELECT STRATEGY — سنگ، کاغذ، قیچی (Rock, Paper, Scissors)
+          STEP 2: MINIMAL STRATEGY PICKER — سنگ، کاغذ، قیچی
          ===================================================================== */}
       {step === 'select_strategy' && (
         <div
-          className="px-4 pt-2 pb-6"
+          className="px-4 pt-1 pb-6 space-y-5"
           data-testid="negotiations-step-strategy"
         >
-          {/* Clear visual RPS rule pill */}
-          <div className="mb-3 rounded-xl bg-[#152036] border border-white/10 px-3 py-2 text-center space-y-1">
-            <h2 className="text-[13px] font-black text-white">
-              حرکت نبردت را انتخاب کن (لمس = شروع جستجوی حریف)
+          <div className="text-center space-y-1">
+            <h2 className="text-[15.5px] font-black text-white">
+              {isFa ? 'حرکتت را انتخاب کن' : 'Choose Your Move'}
             </h2>
-            <div className="flex items-center justify-center gap-2 text-[10.5px] font-extrabold text-slate-300 flex-wrap">
-              <span className="text-orange-300">🪨 سنگ &gt; قیچی</span>
-              <span className="text-slate-500">•</span>
-              <span className="text-emerald-300">✂️ قیچی &gt; کاغذ</span>
-              <span className="text-slate-500">•</span>
-              <span className="text-sky-300">📄 کاغذ &gt; سنگ</span>
-            </div>
+            <p className="text-[11px] font-semibold text-slate-400">
+              سنگ &gt; قیچی &nbsp;·&nbsp; قیچی &gt; کاغذ &nbsp;·&nbsp; کاغذ &gt; سنگ
+            </p>
             {pvpLossShields > 0 && (
-              <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-[10px] font-black text-emerald-300">
-                <span>🛡️ سپر محافظ فعال ({pvpLossShields}): در صورت باخت سکه کسر نمی‌شود</span>
+              <div className="pt-1">
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/35 text-[10px] font-bold text-emerald-300">
+                  🛡️ سپر محافظ فعال ({pvpLossShields})
+                </span>
               </div>
             )}
           </div>
 
-          {/* 3 Vertical Strategy Cards: سنگ (Right/Orange), کاغذ (Center/Blue), قیچی (Left/Green) */}
-          <div className="grid grid-cols-3 gap-2.5 mt-9">
+          {/* 3 Bespoke Strategy Cards */}
+          <div className="grid grid-cols-3 gap-2.5 pt-5">
             {(['rock', 'paper', 'scissors'] as RpsStrategy[]).map((stratKey) => {
               const meta = STRATEGY_META[stratKey];
               return (
@@ -1223,361 +1138,262 @@ export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = ({
                   type="button"
                   data-testid={`strategy-card-${stratKey}`}
                   onClick={() => handleSelectStrategyAndSearch(stratKey)}
-                  className={`group relative flex flex-col items-center pt-3 pb-2.5 px-2 rounded-2xl border bg-gradient-to-b ${meta.cardGradient} ${meta.borderGlow} active:scale-95 transition-transform`}
+                  className={`group relative flex flex-col items-center pt-3 pb-3 px-2 rounded-2xl border bg-gradient-to-b ${meta.cardGradient} ${meta.borderGlow} active:scale-95 transition-transform`}
                 >
-                  <div className="-mt-9 mb-1.5 transition-transform duration-200 group-hover:scale-110 group-hover:-translate-y-0.5">
+                  <div className="-mt-9 mb-2 transition-transform duration-200 group-hover:scale-110 group-hover:-translate-y-0.5">
                     <RpsStrategyEmblem strategy={stratKey} size="lg" />
                   </div>
 
-                  <div className={`text-sm font-black mb-2.5 ${meta.titleColor}`}>
+                  <div className={`text-[14px] font-black mb-2.5 ${meta.titleColor}`}>
                     {getStrategyLabel(stratKey)}
                   </div>
 
-                  <div className="w-full space-y-1.5">
-                    <div className="flex items-center justify-between px-2 py-1 rounded-[7px] bg-white/15 border border-white/10">
-                      <span className="text-[10px] font-bold text-emerald-200">می‌برد از</span>
-                      <RpsStrategyEmblem strategy={meta.beats} size="sm" />
-                    </div>
-
-                    <div className="flex items-center justify-between px-2 py-1 rounded-[7px] bg-black/25 border border-black/20">
-                      <span className="text-[10px] font-bold text-rose-200/80">می‌بازد به</span>
-                      <RpsStrategyEmblem strategy={meta.losesTo} size="sm" />
-                    </div>
+                  <div className="w-full flex items-center justify-between px-2 py-1 rounded-lg bg-black/25 border border-white/10">
+                    <span className="text-[9.5px] font-bold text-white/80">می‌برد از</span>
+                    <RpsStrategyEmblem strategy={meta.beats} size="sm" />
                   </div>
                 </button>
               );
             })}
           </div>
 
-          <p className="text-center text-[11.5px] font-medium text-slate-300 leading-relaxed px-3 mt-4">
-            💡 اگر هر دو بازیکن یک حرکت را انتخاب کنند، <strong className="text-amber-300">مجموع سطح کارت‌های مهارت</strong> برنده را مشخص می‌کند!
+          <p className="text-center text-[11px] font-medium text-slate-400 leading-relaxed px-4">
+            در صورت تساوی حرکت، مجموع <span className="text-amber-300 font-bold">سطح کارت‌های مهارت</span> برنده را مشخص می‌کند.
           </p>
-
-          <div className="mt-4 flex items-center justify-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => {
-                playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
-                setStep('select_contract');
-              }}
-              className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/15 text-xs font-bold text-slate-200 transition"
-            >
-              تغییر میز قرارداد
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
-                setShowTutorialModal(true);
-              }}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#2C3A52] hover:bg-[#364763] text-xs font-bold text-slate-200 transition"
-            >
-              <span>نمایش آموزش</span>
-              <span className="text-slate-400">ⓘ</span>
-            </button>
-          </div>
         </div>
       )}
 
       {/* =====================================================================
-          STEP 3A: LIVE ONLINE MATCHMAKING SCANNER (UP TO 5-10 SECONDS)
+          STEP 3A: ULTRA-MINIMAL MATCHMAKING SCANNER
          ===================================================================== */}
       {step === 'searching' && (
         <div
-          className="px-4 pt-2 pb-8 flex flex-col items-center text-center"
+          className="px-4 pt-3 pb-8 flex flex-col items-center text-center space-y-5"
           data-testid="negotiations-step-searching"
         >
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/15 border border-amber-400/35 text-[10px] font-extrabold text-amber-300 mb-1.5">
-            <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
-            <span>
-              {hasLiveCandidateDuringSearch
-                ? 'رادار زنده: سیگنال بازیکن آنلاین هم‌سطح دریافت شد'
-                : `رادار جهانی شبکه زیرزمینی • اسکن لیگ سطح ${characterLevel}`}
-            </span>
+          {/* Minimal Live Status Pill */}
+          <div className="space-y-1.5">
+            <div
+              className={`inline-flex items-center gap-2 px-3.5 py-1 rounded-full border text-[11px] font-extrabold transition-colors ${
+                searchLockedOpponent
+                  ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
+                  : 'bg-white/[0.05] border-white/10 text-amber-300'
+              }`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  searchLockedOpponent ? 'bg-emerald-400' : 'bg-amber-400 animate-ping'
+                }`}
+              />
+              <span>
+                {searchLockedOpponent
+                  ? 'حریف هم‌لیگ پیدا شد!'
+                  : hasLiveCandidateDuringSearch
+                    ? 'اتصال به بازیکن آنلاین...'
+                    : 'در حال یافتن حریف هم‌لیگ...'}
+              </span>
+            </div>
           </div>
 
-          <h2 className="text-sm font-black text-white">
-            {searchLockedOpponent
-              ? '🎯 حریف هم‌سطح پیدا و قفل شد!'
-              : 'در جستجوی یک رقیب دیگر...'}
-          </h2>
-          <p className="mt-1 text-[11px] font-medium text-slate-300">
-            {searchLockedOpponent
-              ? `اتصال به میز مذاکره با ${searchLockedOpponent.nameFa} برقرار شد`
-              : 'در حال اسکن زنده معامله‌گران هم‌سطح در میز مذاکره جهانی...'}
-          </p>
-
-          {/* Dual-Fighter VS Matchmaking Stage */}
-          <div className="mt-3.5 w-full grid grid-cols-3 items-center gap-2 bg-gradient-to-b from-[#162238] to-[#111A2B] border border-white/10 rounded-2xl p-3.5 shadow-2xl">
-            {/* Right in RTL: Player Fighter Podium */}
-            <div className="flex flex-col items-center">
-              <div className="relative w-20 h-20 rounded-2xl bg-gradient-to-b from-sky-500/30 via-sky-900/40 to-slate-950 border-2 border-sky-400 shadow-[0_0_20px_rgba(56,189,248,0.28)] overflow-hidden flex items-center justify-center">
-                <img
-                  src={playerAvatarSrc}
-                  alt={username || 'Player'}
-                  className="w-18 h-18 object-contain drop-shadow"
-                />
-              </div>
-              <div className="mt-2 text-xs font-black text-white truncate max-w-[100px]">
-                {username || 'موش تریدر'}
-              </div>
-              <div className="mt-0.5 text-[10px] font-bold text-sky-300">
-                سطح {characterLevel}
-              </div>
-              <div className="mt-1.5 flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-white/10 text-[10px] font-extrabold text-amber-200">
-                <RpsStrategyEmblem strategy={selectedStrategy} size="sm" />
-                <span>{STRATEGY_META[selectedStrategy].titleFa}</span>
-              </div>
-            </div>
-
-            {/* Center: Animated SVG Radar Ring & Digital Timer */}
-            <div className="flex flex-col items-center justify-center">
-              <div className="relative w-24 h-24 flex items-center justify-center">
-                <svg className="w-24 h-24 -rotate-90" viewBox="0 0 100 100">
-                  <circle
-                    cx="50"
-                    cy="50"
-                    r="42"
-                    fill="#0F172A"
-                    stroke="#334155"
-                    strokeWidth="6"
+          {/* Clean Minimal Face-to-Face Matchmaking Card */}
+          <div className="w-full rounded-3xl bg-[#172236] border border-white/[0.08] p-5 shadow-[0_16px_40px_rgba(0,0,0,0.45)] space-y-5">
+            <div className="grid grid-cols-3 items-center gap-2">
+              {/* Right (RTL): Player */}
+              <div className="flex flex-col items-center">
+                <div className="w-[74px] h-[74px] rounded-2xl bg-[#0F172A] border-2 border-sky-400/75 shadow-[0_0_18px_rgba(56,189,248,0.2)] overflow-hidden flex items-center justify-center p-1">
+                  <img
+                    src={playerAvatarSrc}
+                    alt={username || 'Player'}
+                    className="w-full h-full object-contain"
                   />
-                  <circle
-                    cx="50"
-                    cy="50"
-                    r="42"
-                    fill="none"
-                    stroke={searchLockedOpponent ? '#10B981' : '#F59E0B'}
-                    strokeWidth="6"
-                    strokeLinecap="round"
-                    strokeDasharray={264}
-                    strokeDashoffset={264 - (264 * searchProgressPct) / 100}
-                    className="transition-all duration-150"
-                  />
-                </svg>
-                <div className="absolute inset-0 flex flex-col items-center justify-center">
-                  {searchLockedOpponent ? (
-                    <span className="text-xl font-black text-emerald-400 leading-none">
-                      VS
-                    </span>
-                  ) : (
-                    <>
-                      <span className="text-lg font-black text-amber-400 tabular-nums leading-none">
-                        00:{searchElapsedSec < 10 ? `0${searchElapsedSec}` : searchElapsedSec}
-                      </span>
-                      <span className="mt-1 text-[9px] font-bold text-slate-400 tabular-nums">
-                        {searchProgressPct}%
-                      </span>
-                    </>
-                  )}
+                </div>
+                <div className="mt-2 text-[12px] font-black text-white truncate max-w-[96px]">
+                  {username || 'شما'}
+                </div>
+                <div className="text-[10px] font-bold text-sky-300 mt-0.5">
+                  Lv.{characterLevel} · {STRATEGY_META[selectedStrategy].titleFa}
                 </div>
               </div>
-              <span
-                data-testid="negotiations-search-timer"
-                className={`mt-1.5 text-[10px] font-bold tabular-nums ${
-                  searchLockedOpponent ? 'text-emerald-400' : 'text-amber-300/90'
-                }`}
-              >
-                {searchLockedOpponent ? 'حریف قفل شد!' : 'جستجوی حریف...'}
-              </span>
+
+              {/* Center: Clean Circular Pulse + Timer */}
+              <div className="flex flex-col items-center justify-center">
+                <div className="relative w-16 h-16 flex items-center justify-center">
+                  <svg className="w-16 h-16 -rotate-90" viewBox="0 0 64 64">
+                    <circle cx="32" cy="32" r="27" fill="#0D1525" stroke="rgba(255,255,255,0.08)" strokeWidth="4" />
+                    <circle
+                      cx="32"
+                      cy="32"
+                      r="27"
+                      fill="none"
+                      stroke={searchLockedOpponent ? '#10B981' : '#F59E0B'}
+                      strokeWidth="4"
+                      strokeLinecap="round"
+                      strokeDasharray={170}
+                      strokeDashoffset={170 - (170 * searchProgressPct) / 100}
+                      className="transition-all duration-150"
+                    />
+                  </svg>
+                  <span
+                    data-testid="negotiations-search-timer"
+                    dir="ltr"
+                    className={`absolute text-[13px] font-black font-mono-num ${
+                      searchLockedOpponent ? 'text-emerald-400' : 'text-amber-300'
+                    }`}
+                  >
+                    {searchLockedOpponent ? 'VS' : `0${searchElapsedSec}s`.slice(-3)}
+                  </span>
+                </div>
+              </div>
+
+              {/* Left (RTL): Scanning Rival */}
+              <div className="flex flex-col items-center">
+                <div
+                  className={`relative w-[74px] h-[74px] rounded-2xl bg-[#0F172A] overflow-hidden flex items-center justify-center p-1 transition-all duration-200 border-2 ${
+                    searchLockedOpponent
+                      ? 'border-emerald-400 shadow-[0_0_22px_rgba(16,185,129,0.38)] scale-105'
+                      : 'border-amber-400/50'
+                  }`}
+                >
+                  <img
+                    key={activeScannedProfile.id}
+                    src={activeScannedProfile.avatarSrc}
+                    alt={activeScannedProfile.nameFa}
+                    referrerPolicy="no-referrer"
+                    className={`w-full h-full object-contain transition-opacity duration-150 ${
+                      searchLockedOpponent ? 'opacity-100' : 'opacity-85'
+                    }`}
+                  />
+                </div>
+                <div className="mt-2 text-[12px] font-black text-white truncate max-w-[96px]">
+                  {searchLockedOpponent ? activeScannedProfile.nameFa : activeScannedProfile.nameFa}
+                </div>
+                <div className="text-[10px] font-bold text-amber-300/90 mt-0.5">
+                  Lv.{activeScannedProfile.level}
+                  {typeof activeScannedWins === 'number' ? ` · ${activeScannedWins} برد` : ''}
+                </div>
+              </div>
             </div>
 
-            {/* Left in RTL: High-Speed Online Player Scanner */}
-            <div className="flex flex-col items-center">
-              <div
-                className={`relative w-20 h-20 rounded-2xl bg-gradient-to-b overflow-hidden flex items-center justify-center transition-all duration-200 ${
-                  searchLockedOpponent
-                    ? 'from-emerald-500/35 via-slate-800 to-slate-950 border-2 border-emerald-400 shadow-[0_0_24px_rgba(16,185,129,0.45)] scale-105'
-                    : 'from-amber-500/25 via-slate-800 to-slate-950 border-2 border-amber-400/70 shadow-[0_0_20px_rgba(245,158,11,0.22)]'
-                }`}
-              >
-                <img
-                  key={activeScannedProfile.id}
-                  src={activeScannedProfile.avatarSrc}
-                  alt={activeScannedProfile.nameFa}
-                  referrerPolicy="no-referrer"
-                  className="w-18 h-18 object-contain transition-transform duration-150 scale-95"
+            {/* Clean Hairline Progress & Contract Summary */}
+            <div className="space-y-2.5 pt-1">
+              <div className="h-1.5 w-full rounded-full bg-white/[0.06] overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-150 ${
+                    searchLockedOpponent ? 'bg-emerald-400' : 'bg-gradient-to-r from-amber-400 to-orange-400'
+                  }`}
+                  style={{ width: `${searchProgressPct}%` }}
                 />
-                <div className="absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-amber-400/15 to-transparent pointer-events-none" />
               </div>
 
-              <div className="mt-2 text-xs font-black text-slate-100 truncate max-w-[105px]">
-                {activeScannedProfile.nameFa}
-              </div>
-              <div
-                dir="ltr"
-                className="text-[9px] font-semibold text-slate-400 truncate max-w-[105px]"
-              >
-                @{activeScannedProfile.handle}
-              </div>
-              <div className="mt-0.5 text-[10px] font-bold text-amber-300">
-                سطح {activeScannedProfile.level}
-                {typeof activeScannedWins === 'number' ? ` • ${activeScannedWins} برد` : ''}
-              </div>
-              <div
-                className={`mt-1 flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[10px] font-bold ${
-                  searchLockedOpponent
-                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
-                    : 'bg-white/5 text-slate-400'
-                }`}
-              >
-                <span>{searchLockedOpponent ? 'آماده نبرد ✓' : 'در حال اسکن...'}</span>
+              <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <span>قرارداد {selectedTier.titleFa}</span>
+                <div className="flex items-center gap-1 font-bold text-slate-200 font-mono-num">
+                  <GoldCoinIcon className="w-3.5 h-3.5" />
+                  <span dir="ltr">{selectedTier.rangeLabel}</span>
+                </div>
               </div>
             </div>
           </div>
 
-          {/* Live Skill & Contract Match Bar */}
-          <div className="mt-3.5 w-full px-4 py-3 rounded-xl bg-[#141E30] border border-white/10 space-y-2 text-xs">
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400 font-medium">بازه قرارداد مذاکره:</span>
-              <div className="flex items-center gap-1.5 font-black text-white tabular-nums">
-                <GoldCoinIcon className="w-4 h-4" />
-                <span dir="ltr">{selectedTier.rangeLabel}</span>
-              </div>
-            </div>
-            <div className="flex items-center justify-between border-t border-white/5 pt-2">
-              <span className="text-slate-400 font-medium">قدرت مهارت کارت‌های شما:</span>
-              <span className="font-black text-sky-300 tabular-nums">
-                سطح مجموع {playerSkills.totalCardLevels} • {playerSkills.experience} XP
-              </span>
-            </div>
-          </div>
-
-          {/* Blue Cancel Button (لغو کردن ✕) */}
           <button
             type="button"
             data-testid="negotiations-cancel-search-btn"
             onClick={handleCancelSearch}
-            className="mt-6 flex items-center gap-1.5 px-7 py-2.5 rounded-full bg-[#2589F5] hover:bg-[#1D74D6] active:scale-95 text-xs font-bold text-white shadow-lg transition"
+            className="px-7 py-2.5 rounded-full bg-white/[0.07] hover:bg-white/[0.12] border border-white/10 text-[12px] font-bold text-slate-200 active:scale-95 transition"
           >
-            <span>لغو کردن</span>
-            <span>✕</span>
+            انصراف
           </button>
         </div>
       )}
 
       {/* =====================================================================
-          STEP 3B: 3 -> 2 -> 1 ROCK-PAPER-SCISSORS CLASH ARENA
-          Both players have already locked in their strategy; 3..2..1 reveals them!
+          STEP 3B: MINIMAL 3 -> 2 -> 1 CLASH COUNTDOWN
          ===================================================================== */}
       {step === 'countdown' && battleState && (
         <div
-          className="px-4 pt-1 pb-6 flex flex-col items-center text-center space-y-3"
+          className="px-4 pt-2 pb-6 flex flex-col items-center text-center space-y-4"
           data-testid="negotiations-step-countdown"
         >
-          {/* Clean Match Info Header + Contract Prize Pool */}
-          <div className="w-full py-2 border-y border-white/10">
-            <div
+          {/* Compact Contract Pot Pill */}
+          <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-[#172236] border border-white/[0.09]">
+            <span
               data-testid="negotiations-match-source-badge"
-              className="text-[11px] font-bold text-emerald-400"
-            >
-              {battleState.opponent.matchSource === 'live_queue'
-                ? '⚡ حریف آنلاین هم‌سطح متصل شد — آماده شروع مذاکره!'
-                : '🎯 حریف هم‌سطح از شبکه جهانی پیدا شد — آماده شروع مذاکره!'}
-            </div>
-            <div className="mt-1 flex items-center justify-center gap-1.5 text-lg font-black text-white tabular-nums">
-              <span className="text-xs font-medium text-slate-300 ml-1">مبلغ قرارداد:</span>
-              <GoldCoinIcon className="w-4 h-4" />
-              <span dir="ltr">{battleState.contractAmount.toLocaleString('en-US')}</span>
-            </div>
+              className="w-2 h-2 rounded-full bg-emerald-400"
+            />
+            <span className="text-[11px] font-bold text-slate-300">مبلغ قرارداد</span>
+            <GoldCoinIcon className="w-4 h-4" />
+            <span dir="ltr" className="text-[14px] font-black text-white font-mono-num">
+              {battleState.contractAmount.toLocaleString('en-US')}
+            </span>
           </div>
 
-          {/* Face-to-Face Fighters + Giant 3..2..1 Center Dial */}
-          <div className="w-full grid grid-cols-3 items-center gap-2 pt-1">
-            {/* Right in RTL: Player */}
+          {/* Face-to-Face Fighters + Clean Countdown Ring */}
+          <div className="w-full grid grid-cols-3 items-center gap-2">
             <div className="flex flex-col items-center">
-              <div className="w-20 h-20 rounded-2xl bg-gradient-to-b from-sky-500/30 to-slate-900 border-2 border-sky-400 shadow-[0_0_20px_rgba(56,189,248,0.3)] overflow-hidden flex items-center justify-center">
-                <img
-                  src={playerAvatarSrc}
-                  alt={username || 'Player'}
-                  className="w-18 h-18 object-contain"
-                />
+              <div className="w-[74px] h-[74px] rounded-2xl bg-[#0F172A] border-2 border-sky-400/80 overflow-hidden flex items-center justify-center p-1">
+                <img src={playerAvatarSrc} alt={username || 'Player'} className="w-full h-full object-contain" />
               </div>
-              <div className="mt-1.5 text-xs font-black text-white truncate max-w-[110px]">
-                {username || 'موش تریدر'}
+              <div className="mt-1.5 text-[12px] font-black text-white truncate max-w-[96px]">
+                {username || 'شما'}
               </div>
-              <div className="text-[11px] font-bold text-sky-300">
-                سطح {characterLevel} • {negotiationWins} برد
-              </div>
+              <div className="text-[10px] font-bold text-sky-300">Lv.{characterLevel}</div>
             </div>
 
-            {/* Center: Giant 3 -> 2 -> 1 Countdown Dial */}
             <div className="flex flex-col items-center justify-center">
-              <div className="relative w-24 h-24 flex items-center justify-center">
-                <svg className="absolute inset-0 w-24 h-24 -rotate-90" viewBox="0 0 100 100">
+              <div className="relative w-20 h-20 flex items-center justify-center">
+                <svg className="absolute inset-0 w-20 h-20 -rotate-90" viewBox="0 0 80 80">
+                  <circle cx="40" cy="40" r="34" fill="#0D1525" stroke="rgba(255,255,255,0.08)" strokeWidth="4.5" />
                   <circle
-                    cx="50"
-                    cy="50"
-                    r="44"
-                    fill="#0F172A"
-                    stroke="#334155"
-                    strokeWidth="5"
-                  />
-                  <circle
-                    cx="50"
-                    cy="50"
-                    r="44"
+                    cx="40"
+                    cy="40"
+                    r="34"
                     fill="none"
                     stroke="#FBBF24"
-                    strokeWidth="6"
+                    strokeWidth="5"
                     strokeLinecap="round"
-                    strokeDasharray={276}
-                    strokeDashoffset={isClashingCards ? 0 : 276 - (276 * (4 - countdownNum)) / 3}
+                    strokeDasharray={214}
+                    strokeDashoffset={isClashingCards ? 0 : 214 - (214 * (4 - countdownNum)) / 3}
                     className="transition-all duration-300"
                   />
                 </svg>
-
-                <div className="relative z-10 w-18 h-18 rounded-full bg-gradient-to-b from-[#F59E0B] via-[#D97706] to-[#78350F] border-2 border-[#FEF08A] shadow-[0_0_25px_rgba(245,158,11,0.65)] flex items-center justify-center transition-transform duration-200 scale-105">
-                  <span
-                    data-testid="negotiations-countdown-number"
-                    className="text-3xl font-black text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.65)] tabular-nums"
-                  >
-                    {isClashingCards ? '⚡' : countdownNum}
-                  </span>
-                </div>
+                <span
+                  data-testid="negotiations-countdown-number"
+                  className="relative z-10 text-3xl font-black text-amber-300 tabular-nums"
+                >
+                  {isClashingCards ? '⚡' : countdownNum}
+                </span>
               </div>
-
-              <span className="mt-1.5 text-xs font-black text-amber-300">
+              <span className="mt-1.5 text-[11px] font-black text-slate-300">
                 {isClashingCards
                   ? 'رو شدن دست‌ها!'
                   : countdownNum === 3
-                  ? 'سنگ...'
-                  : countdownNum === 2
-                  ? 'کاغذ...'
-                  : 'قیچی!'}
+                    ? 'سنگ...'
+                    : countdownNum === 2
+                      ? 'کاغذ...'
+                      : 'قیچی!'}
               </span>
             </div>
 
-            {/* Left in RTL: Matched Opponent */}
             <div className="flex flex-col items-center">
-              <div className="w-20 h-20 rounded-2xl bg-gradient-to-b from-amber-500/30 to-slate-900 border-2 border-amber-400 shadow-[0_0_20px_rgba(245,158,11,0.3)] overflow-hidden flex items-center justify-center">
+              <div className="w-[74px] h-[74px] rounded-2xl bg-[#0F172A] border-2 border-amber-400/80 overflow-hidden flex items-center justify-center p-1">
                 <img
                   src={battleState.opponent.avatarSrc}
                   alt={battleState.opponent.nameFa}
                   referrerPolicy="no-referrer"
-                  className="w-18 h-18 object-contain"
+                  className="w-full h-full object-contain"
                 />
               </div>
-              <div className="mt-1.5 text-xs font-black text-white truncate max-w-[110px]">
+              <div className="mt-1.5 text-[12px] font-black text-white truncate max-w-[96px]">
                 {battleState.opponent.nameFa}
               </div>
-              <div dir="ltr" className="text-[10px] text-slate-400 truncate max-w-[110px]">
-                @{battleState.opponent.handle}
-              </div>
-              <div className="text-[11px] font-bold text-amber-300">
-                سطح {battleState.opponent.level}
-                {typeof battleState.opponent.wins === 'number'
-                  ? ` • ${battleState.opponent.wins} برد`
-                  : ''}
-              </div>
+              <div className="text-[10px] font-bold text-amber-300">Lv.{battleState.opponent.level}</div>
             </div>
           </div>
 
-          {/* Duel Cards on the Table: Both Choices Already Locked In! */}
-          <div className="w-full grid grid-cols-2 gap-3.5 pt-2">
-            {/* Right Card: Player's Locked Strategy */}
+          {/* Duel Cards */}
+          <div className="w-full grid grid-cols-2 gap-3 pt-1">
             <div
-              className={`py-4 px-3 rounded-xl border bg-gradient-to-b ${STRATEGY_META[selectedStrategy].cardGradient} ${STRATEGY_META[selectedStrategy].borderGlow} flex flex-col items-center transition-transform duration-200 ${
+              className={`py-4 px-3 rounded-2xl border bg-gradient-to-b ${STRATEGY_META[selectedStrategy].cardGradient} ${STRATEGY_META[selectedStrategy].borderGlow} flex flex-col items-center transition-transform duration-200 ${
                 isClashingCards ? 'scale-105' : ''
               }`}
             >
@@ -1585,15 +1401,14 @@ export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = ({
               <div className={`mt-1.5 text-xs font-black ${STRATEGY_META[selectedStrategy].titleColor}`}>
                 {STRATEGY_META[selectedStrategy].titleFa}
               </div>
-              <span className="mt-0.5 text-[10px] text-white/75">انتخاب شما</span>
+              <span className="mt-0.5 text-[10px] text-white/70">انتخاب شما</span>
             </div>
 
-            {/* Left Card: Opponent's Already-Locked Strategy (Sealed until 3..2..1 ends!) */}
             <div
-              className={`py-4 px-3 rounded-xl border flex flex-col items-center justify-center transition-all duration-200 ${
+              className={`py-4 px-3 rounded-2xl border flex flex-col items-center justify-center transition-all duration-200 ${
                 isClashingCards
                   ? `scale-105 bg-gradient-to-b ${STRATEGY_META[battleState.opponent.strategy].cardGradient} ${STRATEGY_META[battleState.opponent.strategy].borderGlow}`
-                  : 'bg-gradient-to-b from-[#25344D] via-[#1B263B] to-[#111927] border-amber-400/45 shadow-lg'
+                  : 'bg-[#172236] border-white/[0.10]'
               }`}
             >
               {isClashingCards ? (
@@ -1606,20 +1421,15 @@ export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = ({
                   >
                     {STRATEGY_META[battleState.opponent.strategy].titleFa}
                   </div>
-                  <span className="mt-0.5 text-[10px] text-white/75">انتخاب حریف</span>
+                  <span className="mt-0.5 text-[10px] text-white/70">انتخاب حریف</span>
                 </>
               ) : (
                 <>
-                  {/* 3D Golden Sealed Strategy Crest (Opponent has already chosen!) */}
-                  <div className="w-14 h-14 rounded-full bg-gradient-to-b from-amber-500/20 to-slate-900 border-2 border-amber-400/60 shadow-[0_0_16px_rgba(245,158,11,0.25)] flex items-center justify-center">
-                    <svg viewBox="0 0 24 24" className="w-7 h-7 fill-current text-amber-300">
-                      <path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 6a2 2 0 012 2v1h1a1 1 0 011 1v4a1 1 0 01-1 1H9a1 1 0 01-1-1v-4a1 1 0 011-1h1V9a2 2 0 012-2zm0 1.5a.5.5 0 00-.5.5v1h1V9a.5.5 0 00-.5-.5z" />
-                    </svg>
+                  <div className="w-12 h-12 rounded-full bg-amber-400/10 border border-amber-400/35 flex items-center justify-center">
+                    <span className="text-lg">🔒</span>
                   </div>
-                  <div className="mt-1.5 text-xs font-black text-amber-300">
-                    انتخاب ثبت شده
-                  </div>
-                  <span className="mt-0.5 text-[10px] text-slate-400">رو شدن پس از شمارش</span>
+                  <div className="mt-2 text-[11.5px] font-bold text-amber-300">ثبت شده</div>
+                  <span className="mt-0.5 text-[10px] text-slate-400">مخفی تا پایان شمارش</span>
                 </>
               )}
             </div>

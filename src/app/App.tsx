@@ -388,11 +388,19 @@ export const App: React.FC = () => {
       }
     };
 
-    // Support deep link ?open_tab=friends from Bot PV referral notifications
+    // Support deep link ?open_tab=friends|quests|improve|city|airdrop|mining from Bot PV notifications
     try {
       const urlParams = new URLSearchParams(window.location.search);
-      if (urlParams.get('open_tab') === 'friends') {
-        useGameStore.getState().setTab('friends');
+      const requestedTab = urlParams.get('open_tab');
+      if (
+        requestedTab === 'friends' ||
+        requestedTab === 'quests' ||
+        requestedTab === 'improve' ||
+        requestedTab === 'city' ||
+        requestedTab === 'airdrop' ||
+        requestedTab === 'mining'
+      ) {
+        useGameStore.getState().setTab(requestedTab);
       }
     } catch {
       // ignore
@@ -779,7 +787,7 @@ export const App: React.FC = () => {
                 {toast.message}
               </div>
             </div>
-            <span className="text-xs font-black opacity-70 px-1">X</span>
+            <span className="text-xs font-black opacity-75 px-1">✕</span>
           </div>
         ))}
       </div>

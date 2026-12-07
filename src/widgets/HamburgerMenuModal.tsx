@@ -15,6 +15,7 @@ import {
 import { getFullAppPack } from '../shared/i18n/fullAppI18n';
 import { playSoundAndHaptic } from '../shared/audio/soundAndHaptics';
 import { getRetentionMenuSettingLabel } from '../shared/lib/retentionNotificationsEngine';
+import { RatsRaceLogo } from '../shared/ui/RatsRaceLogo';
 
 // Hardcoded legacy videos removed — educational videos are exclusively managed by the Bot Owner from the Owner Panel.
 export const EDUCATIONAL_VIDEOS_CATALOG: EducationalVideoItem[] = [];
@@ -250,6 +251,20 @@ export const HamburgerMenuModal: React.FC<Props> = ({
         onClick={(e) => e.stopPropagation()}
         className="absolute top-[66px] left-0 w-[268px] sm:w-[280px] max-h-[calc(100vh-84px)] overflow-y-auto rounded-r-[18px] bg-[#212A3E] shadow-[12px_16px_45px_rgba(0,0,0,0.8)] border-y border-r border-white/10"
       >
+        {/* Unified RatsRace Official Brand Header */}
+        <div
+          dir="ltr"
+          className="px-4 py-2.5 bg-[#172034] border-b border-white/[0.08] flex items-center justify-between"
+        >
+          <div className="flex items-center gap-2">
+            <RatsRaceLogo variant="emblem" className="w-7 h-7" />
+            <span className="text-[13px] font-black tracking-[0.14em] uppercase bg-gradient-to-r from-[#FFFBEB] via-[#FDE047] to-[#F59E0B] bg-clip-text text-transparent">
+              RATS RACE
+            </span>
+          </div>
+          <span className="text-[10px] font-bold text-slate-400">v2.0</span>
+        </div>
+
         {/* ===================================================================
             GROUP 1: ویبره | زبان | امتیاز | آموزش | راهنمای استراتژی
             =================================================================== */}

@@ -222,7 +222,7 @@ export const RAT_SPEECH_BUBBLES_FA: string[] = [
 ];
 
 export const RAT_SPEECH_BUBBLES_EN: string[] = [
-  '🧀 Answer the quiz once to unlock a card, then 1-click upgrade it just like X Empire!',
+  '🧀 Answer the quiz once to unlock a card, then 1-click upgrade it to grow your RatsRace empire!',
   '🥇 Stablecoins can be pegged to USD (USDT) or physical Gold (PAXG, XAUT)!',
   '🔐 Never share your 12-word Seed Phrase with anyone!',
   '📉 Trading leverage without a Stop-Loss is handing money to whales!',

@@ -5,6 +5,7 @@ import { isRtlLanguage } from '../shared/i18n/dictionaries';
 import { getFullAppPack } from '../shared/i18n/fullAppI18n';
 import { playSoundAndHaptic } from '../shared/audio/soundAndHaptics';
 import { GoldCoinIcon } from './HeaderStatsWidget';
+import { RatsRaceLogo } from '../shared/ui/RatsRaceLogo';
 
 interface Props {
   onClose: () => void;
@@ -13,77 +14,8 @@ interface Props {
 
 const TOTAL_SLIDES = 5;
 
-/**
- * Custom Bespoke Luxury Vector Emblem for the Tutorial & Onboarding Screen:
- * Combines a 3D Golden Imperial Crown, Trading Candlesticks, and a Royal Crest Shield.
- */
 const ImperialTraderLogo: React.FC = () => (
-  <div className="relative w-20 h-20 flex items-center justify-center">
-    <div
-      className="absolute inset-0 rounded-full pointer-events-none"
-      style={{
-        background:
-          'radial-gradient(circle, rgba(251,191,36,0.42) 0%, rgba(56,189,248,0.18) 55%, transparent 78%)',
-        filter: 'blur(10px)',
-      }}
-    />
-    <svg
-      viewBox="0 0 120 120"
-      className="relative z-10 w-20 h-20 drop-shadow-[0_10px_24px_rgba(0,0,0,0.75)]"
-      fill="none"
-    >
-      <defs>
-        <linearGradient id="shieldOuterGrad" x1="20" y1="12" x2="100" y2="110" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#FFE58F" />
-          <stop offset="45%" stopColor="#F59E0B" />
-          <stop offset="100%" stopColor="#92400E" />
-        </linearGradient>
-        <linearGradient id="shieldInnerGrad" x1="60" y1="18" x2="60" y2="104" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#1E293B" />
-          <stop offset="55%" stopColor="#0F172A" />
-          <stop offset="100%" stopColor="#060B16" />
-        </linearGradient>
-        <linearGradient id="crownGoldGrad" x1="32" y1="22" x2="88" y2="52" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#FFFBEB" />
-          <stop offset="40%" stopColor="#FBBF24" />
-          <stop offset="100%" stopColor="#D97706" />
-        </linearGradient>
-      </defs>
-
-      <path
-        d="M60 8L98 22V58C98 84 81 103 60 112C39 103 22 84 22 58V22L60 8Z"
-        fill="url(#shieldOuterGrad)"
-      />
-      <path
-        d="M60 13L93 25.5V57.5C93 80.5 78 97.5 60 106C42 97.5 27 80.5 27 57.5V25.5L60 13Z"
-        fill="url(#shieldInnerGrad)"
-        stroke="#FDE68A"
-        strokeOpacity="0.35"
-        strokeWidth="1.2"
-      />
-
-      <line x1="40" y1="54" x2="40" y2="84" stroke="#F43F5E" strokeWidth="2.4" strokeLinecap="round" />
-      <rect x="36.5" y="61" width="7" height="15" rx="2" fill="#F43F5E" />
-
-      <line x1="60" y1="51" x2="60" y2="87" stroke="#FBBF24" strokeWidth="2.4" strokeLinecap="round" />
-      <rect x="56.5" y="57" width="7" height="22" rx="2" fill="#FBBF24" />
-
-      <line x1="80" y1="47" x2="80" y2="81" stroke="#10B981" strokeWidth="2.4" strokeLinecap="round" />
-      <rect x="76.5" y="53" width="7" height="19" rx="2" fill="#10B981" />
-
-      <path
-        d="M36 45L41 28L52 37L60 23L68 37L79 28L84 45H36Z"
-        fill="url(#crownGoldGrad)"
-        stroke="#FEF3C7"
-        strokeWidth="1.2"
-        strokeLinejoin="round"
-      />
-      <rect x="36" y="45" width="48" height="4.5" rx="2" fill="#F59E0B" />
-      <circle cx="41" cy="26" r="2.3" fill="#FEF08A" />
-      <circle cx="60" cy="20.5" r="2.8" fill="#FFFFFF" />
-      <circle cx="79" cy="26" r="2.3" fill="#FEF08A" />
-    </svg>
-  </div>
+  <RatsRaceLogo variant="badge" className="w-[78px] h-[78px]" data-testid="tutorial-ratsrace-logo" />
 );
 
 export const TutorialOnboardingModal: React.FC<Props> = ({

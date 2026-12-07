@@ -21,6 +21,7 @@ import {
   preloadAllAppChunks,
   preloadImageIntoRam,
 } from '../shared/lib/persistentAssetCache';
+import { RatsRaceLogo } from '../shared/ui/RatsRaceLogo';
 
 interface SplashScreenOverlayProps {
   onComplete: () => void;
@@ -500,60 +501,12 @@ export const SplashScreenOverlay: React.FC<SplashScreenOverlayProps> = ({ onComp
                   <circle cx="28" cy="27" r="3.2" fill="#FFFFFF" />
                 </svg>
               ) : (
-                /* ACT 2 & 3: Original 3D Metallic RatsRace Royal Crown & Vault Shield Emblem (Zero Competitor X Geometry!) */
-                <svg
-                  viewBox="0 0 56 52"
-                  className="w-11 h-11 overflow-visible drop-shadow-[0_4px_12px_rgba(250,204,21,0.45)]"
+                /* ACT 2 & 3: Official Unified RatsRace Sovereign Mouse-Crown Emblem (Matches Coins, Onboarding & App) */
+                <RatsRaceLogo
+                  variant="emblem"
+                  className="w-12 h-12"
                   data-testid="splash-ratsrace-crown-emblem"
-                >
-                  <defs>
-                    <linearGradient id="splashCrownGold" x1="0" y1="0" x2="1" y2="1">
-                      <stop offset="0%" stopColor="#FFFBEB" />
-                      <stop offset="35%" stopColor="#FDE047" />
-                      <stop offset="75%" stopColor="#F59E0B" />
-                      <stop offset="100%" stopColor="#B45309" />
-                    </linearGradient>
-                    <linearGradient id="splashShieldNavy" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#1E3A8A" />
-                      <stop offset="100%" stopColor="#0B1324" />
-                    </linearGradient>
-                    <linearGradient id="splashGemCyan" x1="0" y1="0" x2="1" y2="1">
-                      <stop offset="0%" stopColor="#E0F2FE" />
-                      <stop offset="55%" stopColor="#38BDF8" />
-                      <stop offset="100%" stopColor="#0284C7" />
-                    </linearGradient>
-                  </defs>
-                  {/* Royal Shield Crest Backing */}
-                  <path
-                    d="M28 15 L47 21 V33 C47 42.5 38.8 48.2 28 51 C17.2 48.2 9 42.5 9 33 V21 L28 15 Z"
-                    fill="url(#splashShieldNavy)"
-                    stroke="url(#splashCrownGold)"
-                    strokeWidth="2.4"
-                    strokeLinejoin="round"
-                  />
-                  {/* Bespoke 3-Peak Royal Sovereign Crown Resting on Top */}
-                  <path
-                    d="M12 20 L15 7 L23 15 L28 4 L33 15 L41 7 L44 20 Z"
-                    fill="url(#splashCrownGold)"
-                    stroke="#FEF9C3"
-                    strokeWidth="1.2"
-                    strokeLinejoin="round"
-                  />
-                  {/* Crown Jewels */}
-                  <circle cx="28" cy="4" r="2.6" fill="#FEF08A" />
-                  <circle cx="15" cy="7.5" r="2" fill="#38BDF8" />
-                  <circle cx="41" cy="7.5" r="2" fill="#38BDF8" />
-                  {/* Inner Golden Mouse-Ear Crest Silhouette & Center Diamond */}
-                  <circle cx="20.5" cy="29" r="4.2" fill="url(#splashCrownGold)" opacity="0.9" />
-                  <circle cx="35.5" cy="29" r="4.2" fill="url(#splashCrownGold)" opacity="0.9" />
-                  <polygon
-                    points="28,25 35,34 28,43 21,34"
-                    fill="url(#splashGemCyan)"
-                    stroke="#FEF08A"
-                    strokeWidth="1.3"
-                    strokeLinejoin="round"
-                  />
-                </svg>
+                />
               )}
             </div>
           </div>

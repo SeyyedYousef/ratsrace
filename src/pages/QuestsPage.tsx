@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useGameStore } from '../entities/user/model/useGameStore';
 import { LEVEL_SPECS } from '../shared/config/gameData';
 import { GoldCoinIcon } from '../widgets/HeaderStatsWidget';
+import { RatsRaceLogo } from '../shared/ui/RatsRaceLogo';
 import {
   getQuestScheduleStatus,
   INITIAL_SPONSOR_QUESTS,
@@ -13,7 +14,6 @@ import {
   buildMorseQuestionFa,
   getDailyMorseCipher,
   MAX_DAILY_CHALLENGE_ATTEMPTS,
-  MORSE_SESSION_DURATION_SECONDS,
 } from '../shared/lib/morseCipherEngine';
 import {
   MAX_VISUAL_CHART_DAILY_ATTEMPTS,
@@ -22,12 +22,10 @@ import {
   computeCandleEmaSeries,
   evaluateVisualChartPrediction,
   formatNormalizedChartPrice,
-  getDayOfYear1To365,
 } from '../shared/lib/visualChartChallengeEngine';
 import {
   UserActivitySnapshot,
   calculateDynamicScaledReward,
-  computePersonalizedQuestRewardProfile,
 } from '../shared/lib/economyEngine';
 import {
   getSecondsUntilNextUtcMidnight,
@@ -91,140 +89,6 @@ interface CompletedQuestItem {
     | 'rebus';
 }
 
-interface DailyRiddleQuestion {
-  id: string;
-  questionFa: string;
-  options: string[];
-  correctIndex: number;
-  explanationFa: string;
-}
-
-interface ChartPuzzleScenario {
-  id: string;
-  pair: string;
-  timeframe: string;
-  patternTitleFa: string;
-  questionFa: string;
-  correctDirection: 'up' | 'down';
-  explanationFa: string;
-  candles: Array<{
-    open: number;
-    high: number;
-    low: number;
-    close: number;
-  }>;
-  revealCandles: Array<{
-    open: number;
-    high: number;
-    low: number;
-    close: number;
-  }>;
-  supportLevel?: number;
-  resistanceLevel?: number;
-}
-
-const DAILY_RIDDLE_QUESTIONS: DailyRiddleQuestion[] = [
-  {
-    id: 'r1',
-    questionFa:
-      'من سپری هستم که در روزهای سرخ بازار مانع از صفر شدن (لیکویید شدن) حسابت می‌شوم؛ معامله‌گران حرفه‌ای قبل از ورود به هر پوزیشن مرا روی چارت تنظیم می‌کنند تا شب‌ها راحت بخوابند. من چه ابزاری هستم؟',
-    options: [
-      'حد ضرر (Stop-Loss)',
-      'اهرم ۱۰۰ برابر (Leverage 100x)',
-      'هیجان خرید در سقف (FOMO)',
-      'کارمزد شبکه (Gas Fee)',
-    ],
-    correctIndex: 0,
-    explanationFa:
-      'آفرین! حد ضرر (Stop-Loss) مهم‌ترین ابزار مدیریت ریسک است که در صورت حرکت برخلاف پیش‌بینی، معامله را با ضرر کوچک می‌بندد.',
-  },
-  {
-    id: 'r2',
-    questionFa:
-      '۱۲ یا ۲۴ کلمه انگلیسی محرمانه هستم که کلید اصلی گاوصندوق دارایی‌های تو در بلاکچین محسوب می‌شوم؛ اگر مرا به کسی بدهی، تمام سرمایه‌ات را بدون نیاز به رمز عبور می‌برد. من چیستم؟',
-    options: [
-      'آدرس عمومی کیف پول (Public Address)',
-      'عبارت بازیابی (Seed Phrase / کلید خصوصی)',
-      'شناسه تراکنش (TXID)',
-      'سفارش محدود (Limit Order)',
-    ],
-    correctIndex: 1,
-    explanationFa:
-      'دقیقاً! عبارت بازیابی (Seed Phrase) مالکیت کامل کیف پول شماست و هرگز نباید در اختیار هیچ سایت یا شخصی قرار بگیرد.',
-  },
-  {
-    id: 'r3',
-    questionFa:
-      'وقتی نهنگ‌ها قیمت را به صورت لحظه‌ای به زیر یک سطح حمایتی مهم می‌برند تا استاپ‌لاس معامله‌گران خرد را فعال کرده و نقدینگی آن‌ها را بخرند و سپس قیمت به شدت صعود می‌کند، به این حرکت چه می‌گویند؟',
-    options: [
-      'استاپ هانت / جمع‌آوری نقدینگی (Liquidity Sweep)',
-      'ایردراپ توکن (Token Airdrop)',
-      'استیکینگ (Staking)',
-      'هاوینگ بیت‌کوین (Halving)',
-    ],
-    correctIndex: 0,
-    explanationFa:
-      'عالی بود! در سبک اسمارت مانی به این حرکت شکار نقدینگی (Stop Hunt / Liquidity Sweep) یا فنر ویکوف (Spring) می‌گویند.',
-  },
-];
-
-const CHART_PUZZLE_SCENARIOS: ChartPuzzleScenario[] = [
-  {
-    id: 'chart_bullish_double_bottom',
-    pair: 'BTC / USDT',
-    timeframe: 'تایم‌فریم ۴ ساعته (4H)',
-    patternTitleFa: 'برخورد مجدد به حمایت کلیدی + تشکیل الگوی کف دوقلو و پین‌بار صعودی',
-    questionFa:
-      'با توجه به نمودار ارز دیجیتال بالا و واکنش کندل‌ها به خط حمایت، آیا قیمت پیشرفت (صعود) می‌کند یا سقوط (ریزش) می‌کند؟',
-    correctDirection: 'up',
-    explanationFa:
-      'تحلیل دقیق! قیمت دو بار به سطح حمایت برخورد کرده و با شدوی بلند پایینی (Pin Bar) نقدینگی فروشندگان را جذب کرده است؛ بنابراین بازار آماده جهش صعودی است.',
-    supportLevel: 28,
-    resistanceLevel: 78,
-    candles: [
-      { open: 68, high: 72, low: 54, close: 56 },
-      { open: 56, high: 59, low: 40, close: 42 },
-      { open: 42, high: 45, low: 27, close: 31 }, // Bottom 1 on Support (28)
-      { open: 31, high: 49, low: 30, close: 46 },
-      { open: 46, high: 58, low: 44, close: 54 },
-      { open: 54, high: 56, low: 38, close: 40 },
-      { open: 40, high: 42, low: 26, close: 35 }, // Bottom 2 Pin-bar rejection on Support (28)
-      { open: 35, high: 52, low: 34, close: 50 }, // Bullish engulfing confirmation
-    ],
-    revealCandles: [
-      { open: 50, high: 68, low: 48, close: 65 },
-      { open: 65, high: 84, low: 63, close: 81 },
-      { open: 81, high: 93, low: 78, close: 90 },
-    ],
-  },
-  {
-    id: 'chart_bearish_rejection',
-    pair: 'ETH / USDT',
-    timeframe: 'تایم‌فریم ۱ ساعته (1H)',
-    patternTitleFa: 'رد شدن شدید قیمت از مقاومت سنگین (S/R) + کندل پوشای نزولی (Bearish Engulfing)',
-    questionFa:
-      'با توجه به شدوی بلند بالایی روی خط مقاومت و کندل قرمز پرقدرت، حرکت بعدی این نمودار پیشرفت است یا سقوط؟',
-    correctDirection: 'down',
-    explanationFa:
-      'آفرین! خریداران نتوانستند مقاومت را بشکنند و نهنگ‌ها با یک کندل پوشای نزولی (Bearish Engulfing) کنترل بازار را به دست گرفتند که منجر به ریزش قیمت شد.',
-    supportLevel: 24,
-    resistanceLevel: 82,
-    candles: [
-      { open: 36, high: 50, low: 34, close: 48 },
-      { open: 48, high: 64, low: 46, close: 61 },
-      { open: 61, high: 78, low: 59, close: 75 },
-      { open: 75, high: 88, low: 71, close: 73 }, // Shooting star rejection at Resistance (82)
-      { open: 73, high: 84, low: 58, close: 60 }, // Bearish engulfing breakdown
-      { open: 60, high: 64, low: 48, close: 50 },
-    ],
-    revealCandles: [
-      { open: 50, high: 52, low: 34, close: 36 },
-      { open: 36, high: 39, low: 22, close: 25 },
-      { open: 25, high: 28, low: 14, close: 17 },
-    ],
-  },
-];
-
 const INITIAL_TODO_QUESTS: TodoQuestItem[] = [];
 
 const LEGACY_DEMO_QUEST_IDS = new Set([
@@ -234,72 +98,6 @@ const LEGACY_DEMO_QUEST_IDS = new Set([
   'todo_bybit',
   'todo_youtube_alpha',
 ]);
-
-/**
- * Completed quests strictly matching RatsRace features & cards (No Blum, No Founder Twitter/TG, No "Sport")
- */
-const INITIAL_COMPLETED_QUESTS: CompletedQuestItem[] = [
-  {
-    id: 'c_friends_10',
-    titleFa: 'دعوت از ۱۰ دوست',
-    rewardMultiplier: 5.0,
-    iconType: 'friends10',
-  },
-  {
-    id: 'c_friends_5',
-    titleFa: '۵ تا از رفقاتو دعوت کن',
-    rewardMultiplier: 3.0,
-    iconType: 'friends5',
-  },
-  {
-    id: 'c_ton_tx',
-    titleFa: 'انجام تراکنش TON',
-    rewardMultiplier: 2.0,
-    iconType: 'ton_tx',
-  },
-  {
-    id: 'c_tg_channel',
-    titleFa: 'به کانال تلگرام ما بپیوندید',
-    rewardMultiplier: 1.0,
-    iconType: 'tg_channel',
-  },
-  {
-    id: 'c_pvp_10',
-    titleFa: 'برنده شدن در ۱۰ مذاکره',
-    rewardMultiplier: 0.5,
-    iconType: 'pvp10',
-  },
-  {
-    id: 'c_ton_wallet',
-    titleFa: 'اتصال کیف پول TON',
-    rewardMultiplier: 0.5,
-    iconType: 'ton_wallet',
-  },
-  {
-    id: 'c_funds_3',
-    titleFa: 'در ۳ صندوق بورس سرمایه‌گذاری کنید',
-    rewardMultiplier: 0.3,
-    iconType: 'funds3',
-  },
-  {
-    id: 'c_card_seed',
-    titleFa: 'ارتقاء کارت «عبارت بازیابی (Seed Phrase)»',
-    rewardMultiplier: 0.05,
-    iconType: 'card_seed',
-  },
-  {
-    id: 'c_card_stoploss',
-    titleFa: 'ارتقاء کارت «انضباط حد ضرر (Hard Stop)»',
-    rewardMultiplier: 0.05,
-    iconType: 'card_stoploss',
-  },
-  {
-    id: 'c_tap_upgrade',
-    titleFa: 'ارتقاء سطح سود به ازای هر کلیک',
-    rewardMultiplier: 0.02,
-    iconType: 'tap_upgrade',
-  },
-];
 
 /**
  * X Empire Dynamic Reward Formula:
@@ -600,7 +398,6 @@ export const QuestsPage: React.FC<Props> = ({
 
   const isRtl = isRtlLanguage(lang);
   const fp = getFullAppPack(lang);
-  const [showAbilityBreakdown, setShowAbilityBreakdown] = useState(false);
 
   const getLocalizedCompletedTitle = (item: CompletedQuestItem): string => {
     switch (item.id) {
@@ -639,17 +436,10 @@ export const QuestsPage: React.FC<Props> = ({
   const [todoQuests, setTodoQuests] = useState<TodoQuestItem[]>(INITIAL_TODO_QUESTS);
   const [extraCompletedQuests, setExtraCompletedQuests] = useState<CompletedQuestItem[]>([]);
 
-  // Real, engaging Progressive Milestone Quests (with live progress bars & real Claim buttons!)
-  const totalCardLevelsSum = useMemo(
-    () => Object.values(cardLevels || {}).reduce((acc, v) => acc + Math.max(0, Number(v) || 0), 0),
-    [cardLevels]
-  );
-
-  interface MilestoneQuestSpec {
+  interface EssentialQuestSpec {
     id: string;
     titleFa: string;
     titleEn: string;
-    subtitleFa: string;
     current: number;
     target: number;
     rewardMultiplier: number;
@@ -658,136 +448,38 @@ export const QuestsPage: React.FC<Props> = ({
     onGoAction: () => void;
   }
 
-  const milestoneQuests = useMemo<MilestoneQuestSpec[]>(
+  // ONLY genuinely essential core account/ecosystem tasks (zero fluffy filler quests!)
+  const milestoneQuests = useMemo<EssentialQuestSpec[]>(
     () => [
       {
-        id: 'ms_taps_250',
-        titleFa: 'شکارچی پنیر (۲۵۰ ضربه استخراج)',
-        titleEn: 'Cheese Hunter (250 Mining Taps)',
-        subtitleFa: 'در صفحه اصلی استخراج روی موش خود ۲۵۰ بار ضربه بزنید',
-        current: Math.min(250, totalTapsLifetime || 0),
-        target: 250,
-        rewardMultiplier: 0.45,
-        bonusKeys: 0,
-        iconType: 'tap_upgrade',
-        onGoAction: () => setTab('mining'),
-      },
-      {
-        id: 'ms_cards_5',
-        titleFa: 'معمار امپراتوری (۵ لول ارتقای کارت)',
-        titleEn: 'Empire Architect (5 Card Upgrades)',
-        subtitleFa: 'کارت‌های آکادمی را در بخش ارتقا حداقل ۵ سطح بالا ببرید',
-        current: Math.min(5, totalCardLevelsSum),
-        target: 5,
-        rewardMultiplier: 0.65,
-        bonusKeys: 0,
-        iconType: 'card_seed',
-        onGoAction: () => setTab('improve'),
-      },
-      {
-        id: 'ms_cards_20',
-        titleFa: 'استاد آکادمی (۲۰ لول ارتقای کارت)',
-        titleEn: 'Academy Master (20 Card Upgrades)',
-        subtitleFa: 'مجموع لول کارت‌های آکادمی را به ۲۰ برسانید',
-        current: Math.min(20, totalCardLevelsSum),
-        target: 20,
-        rewardMultiplier: 1.25,
-        bonusKeys: 1,
-        iconType: 'card_stoploss',
-        onGoAction: () => setTab('improve'),
-      },
-      {
-        id: 'ms_pvp_1',
-        titleFa: 'اولین پیروزی در نبرد مذاکره',
-        titleEn: 'First Negotiations PvP Victory',
-        subtitleFa: 'در بخش شهر ← نبردهای مذاکره ۱ حریف را شکست دهید',
-        current: Math.min(1, negotiationWins || 0),
+        id: 'ms_wallet',
+        titleFa: 'اتصال کیف پول شبکه TON',
+        titleEn: 'Connect TON Wallet',
+        current: walletAddress ? 1 : 0,
         target: 1,
-        rewardMultiplier: 0.75,
-        bonusKeys: 0,
-        iconType: 'pvp10',
-        onGoAction: () => {
-          setCitySubScreen('pvp');
-          setTab('city');
-        },
-      },
-      {
-        id: 'ms_pvp_5',
-        titleFa: 'گرگ میز مذاکره (۵ برد PvP)',
-        titleEn: 'Wall Street Wolf (5 PvP Wins)',
-        subtitleFa: '۵ بار در نبردهای مذاکره پیروز شوید',
-        current: Math.min(5, negotiationWins || 0),
-        target: 5,
-        rewardMultiplier: 1.6,
+        rewardMultiplier: 1.0,
         bonusKeys: 1,
-        iconType: 'pvp10',
-        onGoAction: () => {
-          setCitySubScreen('pvp');
-          setTab('city');
-        },
-      },
-      {
-        id: 'ms_stock_combo',
-        titleFa: 'سرمایه‌گذار بورس (۳ صندوق در روز)',
-        titleEn: 'Stock Investor (3 Daily Funds)',
-        subtitleFa: 'در بخش شهر ← بورس در ۳ صندوق سرمایه‌گذاری کنید',
-        current: Math.min(3, (investedFundsToday || []).length),
-        target: 3,
-        rewardMultiplier: 0.85,
-        bonusKeys: 0,
-        iconType: 'funds3',
-        onGoAction: () => {
-          setCitySubScreen('investments');
-          setTab('city');
-        },
-      },
-      {
-        id: 'ms_lucky_3',
-        titleFa: 'شکارچی گنج (باز کردن ۳ جعبه شانس)',
-        titleEn: 'Treasure Hunter (Open 3 Lucky Boxes)',
-        subtitleFa: '۳ جعبه شانس رایگان یا ویژه در بخش شهر باز کنید',
-        current: Math.min(3, luckyBoxesOpenedTotal || 0),
-        target: 3,
-        rewardMultiplier: 0.9,
-        bonusKeys: 1,
-        iconType: 'rebus',
-        onGoAction: () => {
-          setCitySubScreen('lucky_box');
-          setTab('city');
-        },
-      },
-      {
-        id: 'ms_friends_1',
-        titleFa: 'تشکیل کلونی (دعوت ۱ دوست)',
-        titleEn: 'Start Your Colony (Invite 1 Friend)',
-        subtitleFa: 'اولین دوست خود را با لینک اختصاصی وارد RatsRace کنید',
-        current: Math.min(1, referralsCount || 0),
-        target: 1,
-        rewardMultiplier: 1.1,
-        bonusKeys: 1,
-        iconType: 'friends5',
-        onGoAction: () => setTab('friends'),
+        iconType: 'ton_wallet',
+        onGoAction: () => setTab('airdrop'),
       },
       {
         id: 'ms_friends_3',
-        titleFa: 'فرمانده سندیکا (دعوت ۳ دوست)',
-        titleEn: 'Syndicate Commander (Invite 3 Friends)',
-        subtitleFa: '۳ دوست فعال به کلونی خود اضافه کنید',
+        titleFa: 'دعوت از ۳ دوست به RatsRace',
+        titleEn: 'Invite 3 Friends',
         current: Math.min(3, referralsCount || 0),
         target: 3,
         rewardMultiplier: 2.0,
-        bonusKeys: 2,
+        bonusKeys: 1,
         iconType: 'friends10',
         onGoAction: () => setTab('friends'),
       },
       {
         id: 'ms_community',
         titleFa: 'عضویت در یک جامعه تلگرامی',
-        titleEn: 'Join a Telegram Community',
-        subtitleFa: 'از بخش شهر ← جوامع به یک کلونی بپیوندید',
+        titleEn: 'Join a Community',
         current: joinedCommunityId ? 1 : 0,
         target: 1,
-        rewardMultiplier: 0.7,
+        rewardMultiplier: 0.75,
         bonusKeys: 0,
         iconType: 'tg_channel',
         onGoAction: () => {
@@ -796,44 +488,21 @@ export const QuestsPage: React.FC<Props> = ({
         },
       },
       {
-        id: 'ms_wallet',
-        titleFa: 'اتصال کیف پول شبکه TON',
-        titleEn: 'Connect Your TON Wallet',
-        subtitleFa: 'کیف پول TON خود را در بخش ایردراپ متصل کنید',
-        current: walletAddress ? 1 : 0,
+        id: 'ms_pvp_1',
+        titleFa: 'اولین پیروزی در نبرد مذاکره',
+        titleEn: 'Win Your First PvP Duel',
+        current: Math.min(1, negotiationWins || 0),
         target: 1,
-        rewardMultiplier: 0.95,
-        bonusKeys: 1,
-        iconType: 'ton_wallet',
-        onGoAction: () => setTab('airdrop'),
-      },
-      {
-        id: 'ms_streak_3',
-        titleFa: 'وفاداری زیرزمینی (استریک ۳ روزه)',
-        titleEn: 'Underground Loyalty (3-Day Streak)',
-        subtitleFa: '۳ روز متوالی پاداش روزانه خود را دریافت کنید',
-        current: Math.min(3, streakDay || 0),
-        target: 3,
-        rewardMultiplier: 1.15,
-        bonusKeys: 1,
-        iconType: 'riddle',
-        onGoAction: () => onOpenDailyStreak?.(),
+        rewardMultiplier: 0.85,
+        bonusKeys: 0,
+        iconType: 'pvp10',
+        onGoAction: () => {
+          setCitySubScreen('pvp');
+          setTab('city');
+        },
       },
     ],
-    [
-      totalTapsLifetime,
-      totalCardLevelsSum,
-      negotiationWins,
-      investedFundsToday,
-      luckyBoxesOpenedTotal,
-      referralsCount,
-      joinedCommunityId,
-      walletAddress,
-      streakDay,
-      setTab,
-      setCitySubScreen,
-      onOpenDailyStreak,
-    ]
+    [walletAddress, referralsCount, joinedCommunityId, negotiationWins, setTab, setCitySubScreen]
   );
 
   // ONLY quests the user genuinely completed & claimed appear in Completed Quests (ZERO phantom tasks!)
@@ -1046,16 +715,6 @@ export const QuestsPage: React.FC<Props> = ({
     ]
   );
 
-  const personalAbilityProfile = useMemo(
-    () =>
-      computePersonalizedQuestRewardProfile({
-        characterLevel,
-        profitPerHour,
-        activitySnapshot,
-      }),
-    [characterLevel, profitPerHour, activitySnapshot]
-  );
-
   const effectiveMorseOverride =
     botOwnerConfig?.dailyMorseWord &&
     botOwnerConfig.dailyMorseWord !== 'AUTO' &&
@@ -1240,6 +899,7 @@ export const QuestsPage: React.FC<Props> = ({
     setChartRevealed(true);
 
     if (chosenDir !== currentChart.correctDirection) {
+      playSoundAndHaptic('error', soundEnabled, hapticsEnabled);
       if (TEMPORARY_UNLIMITED_CHART_TEST_MODE) {
         addToast(fp.chartLostToast, '', 'warning');
         return;
@@ -1249,6 +909,7 @@ export const QuestsPage: React.FC<Props> = ({
       return;
     }
 
+    playSoundAndHaptic('levelup', soundEnabled, hapticsEnabled);
     const rewardAmount = calculateDynamicQuestReward(
       0.35,
       profitPerHour,
@@ -1373,183 +1034,95 @@ export const QuestsPage: React.FC<Props> = ({
     <div
       dir={isRtl ? 'rtl' : 'ltr'}
       data-testid="quests-page"
-      className="px-3.5 pt-4 pb-10 space-y-4 select-none"
+      className="px-4 pt-3 pb-12 space-y-5 select-none"
     >
       {/* =====================================================================
-          1. HERO TITLE
+          1. CLEAN MINIMAL HERO HEADER (ZERO MULTIPLIER CLUTTER)
           ===================================================================== */}
-      <div className="text-center space-y-1.5 pt-0.5 pb-0.5">
-        <h1 className="text-[25px] sm:text-[27px] font-black text-white tracking-tight drop-shadow-sm">
+      <div className="text-center pt-1">
+        <h1 className="text-[24px] sm:text-[26px] font-black text-white tracking-tight">
           {fp.questsHeroTitle}
         </h1>
-        <p className="text-[11.5px] font-bold text-[#8E9EB8]">
-          {lang === 'fa'
-            ? 'پاداش هر بازیکن منحصربه‌فرد است و بر اساس توانایی‌های شخصی تو محاسبه می‌شود'
-            : fp.questsHeroSubtitle(characterLevel)}
-        </p>
-
-        {/* PERSONALIZED ABILITY-BASED REWARD MULTIPLIER CARD (#22) */}
-        <div
-          data-testid="personalized-ability-multiplier-card"
-          className="mt-1.5 rounded-2xl bg-gradient-to-l from-[#1E2E4D] via-[#1B2844] to-[#16223A] border border-amber-400/25 px-3.5 py-2.5 text-start shadow-md"
-        >
-          <button
-            type="button"
-            onClick={() => {
-              playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
-              setShowAbilityBreakdown((p) => !p);
-            }}
-            className="w-full flex items-center justify-between gap-2"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="w-7 h-7 rounded-xl bg-amber-400/15 border border-amber-400/35 flex items-center justify-center text-sm shrink-0">
-                ⚡
-              </span>
-              <div className="min-w-0">
-                <div className="text-[12px] font-black text-white truncate">
-                  {lang === 'fa'
-                    ? `ضریب پاداش اختصاصی تو: ${personalAbilityProfile.abilityRankTitleFa}`
-                    : `Your Personal Tier: ${personalAbilityProfile.abilityRankTitleEn}`}
-                </div>
-                <div className="text-[10px] font-bold text-[#9BAAC4] truncate">
-                  {lang === 'fa'
-                    ? 'برای دیدن نحوه افزایش سکه ماموریت‌ها لمس کن'
-                    : 'Tap to see how your abilities boost all quest coins'}
-                </div>
-              </div>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <span
-                dir="ltr"
-                className="px-2.5 py-1 rounded-xl bg-amber-400/20 border border-amber-400/45 text-amber-300 font-black text-[12px] font-mono-num"
-              >
-                ×{personalAbilityProfile.totalEffectiveMultiplier.toFixed(2)}
-              </span>
-              <span className="text-slate-400 text-xs">{showAbilityBreakdown ? '▲' : '▼'}</span>
-            </div>
-          </button>
-
-          {showAbilityBreakdown && (
-            <div className="mt-3 pt-2.5 border-t border-white/10 space-y-2">
-              <div className="grid grid-cols-2 gap-1.5">
-                {personalAbilityProfile.pillars.map((pillar) => (
-                  <div
-                    key={pillar.id}
-                    className="rounded-xl bg-[#10192B]/90 border border-white/[0.06] px-2.5 py-2 space-y-1"
-                  >
-                    <div className="flex items-center justify-between text-[10.5px]">
-                      <span className="font-bold text-slate-200 truncate">
-                        {lang === 'fa' ? pillar.labelFa : pillar.labelEn}
-                      </span>
-                      <span dir="ltr" className="font-black font-mono-num text-emerald-400 shrink-0">
-                        +{pillar.bonusPct}%
-                      </span>
-                    </div>
-                    <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-gradient-to-r from-amber-400 to-emerald-400 transition-all"
-                        style={{ width: `${Math.max(6, pillar.progressPct)}%` }}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-              <p className="text-[10.5px] font-bold text-amber-200/95 bg-amber-500/10 border border-amber-400/20 rounded-xl px-2.5 py-1.5 leading-relaxed">
-                💡 {personalAbilityProfile.nextUpgradeTipFa}
-              </p>
-            </div>
-          )}
-        </div>
       </div>
 
       {/* =====================================================================
-          2. DAILY REWARD BANNER CARD (VIBRANT GOLDEN WHEN READY, EMERALD WHEN CLAIMED)
+          2. EXECUTIVE DAILY REWARD CARD (UNIFIED RATSRACE CREST)
           ===================================================================== */}
       <button
         type="button"
         data-testid="daily-reward-banner"
-        onClick={() => onOpenDailyStreak?.()}
-        className={`w-full relative rounded-[18px] px-4 py-3.5 min-h-[98px] flex items-center justify-between active:scale-[0.99] transition overflow-visible border ${
+        onClick={() => {
+          playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+          onOpenDailyStreak?.();
+        }}
+        className={`w-full relative rounded-[20px] px-4 py-3.5 flex items-center justify-between gap-3 active:scale-[0.985] transition border overflow-hidden ${
           isDailyRewardClaimedToday
-            ? 'bg-gradient-to-l from-[#1D314A] via-[#1B2B42] to-[#162338] border-emerald-400/35 shadow-[0_6px_18px_rgba(0,0,0,0.35)]'
-            : 'bg-gradient-to-l from-[#F59E0B] via-[#EA8C08] to-[#C25E00] border-amber-200/60 shadow-[0_10px_28px_rgba(245,158,11,0.45)]'
+            ? 'bg-[#151E31] border-white/[0.08]'
+            : 'bg-gradient-to-l from-[#2E2211] via-[#221C18] to-[#151E31] border-amber-400/45 shadow-[0_10px_28px_rgba(245,158,11,0.18)]'
         }`}
       >
-        <div className={`flex items-center gap-3.5 flex-1 ${isRtl ? 'justify-end pl-3' : 'justify-start pr-3'}`}>
-          <div className={`${isRtl ? 'text-right' : 'text-left'} space-y-1`}>
-            <div className="flex items-center gap-2">
-              <span className="text-[17px] font-black text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.35)]">
+        {!isDailyRewardClaimedToday && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-10 -right-10 w-36 h-36 rounded-full bg-amber-400/20 blur-2xl"
+          />
+        )}
+
+        <div className="relative z-10 flex items-center gap-3.5 min-w-0 flex-1">
+          {/* Unified RatsRace Coin Medallion */}
+          <div
+            className={`w-12 h-12 rounded-2xl shrink-0 flex items-center justify-center border ${
+              isDailyRewardClaimedToday
+                ? 'bg-emerald-500/10 border-emerald-400/25'
+                : 'bg-amber-400/15 border-amber-300/40 shadow-[0_0_20px_rgba(251,191,36,0.25)]'
+            }`}
+          >
+            <RatsRaceLogo variant="emblem" className="w-8 h-8" />
+          </div>
+
+          <div className={`min-w-0 flex-1 ${isRtl ? 'text-right' : 'text-left'} space-y-1`}>
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[15px] font-black text-white leading-none">
                 {fp.dailyRewardTitle}
               </span>
               {!isDailyRewardClaimedToday ? (
-                <span className="px-2 py-0.5 rounded-full bg-white text-[#9A3412] text-[10px] font-black animate-pulse shadow">
-                  {lang === 'fa' ? 'آماده دریافت ✨' : 'CLAIM NOW ✨'}
+                <span className="px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black">
+                  {lang === 'fa' ? 'آماده دریافت' : 'READY'}
                 </span>
               ) : (
-                <span className="px-2 py-0.5 rounded-full bg-emerald-500/25 border border-emerald-400/40 text-emerald-300 text-[10px] font-black">
+                <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 text-[10px] font-black">
                   {lang === 'fa' ? 'دریافت شد ✓' : 'Claimed ✓'}
                 </span>
               )}
             </div>
-            <div className="text-[12px] font-bold text-white/95">
-              {isDailyRewardClaimedToday
-                ? `${fp.dailyRewardCooldown} (${formatTimer(secondsLeft)})`
-                : lang === 'fa'
-                ? `روز ${streakDay} استریک — برای دریافت سکه روزانه کلیک کن!`
-                : fp.dailyRewardReady}
+            <div className="text-[11.5px] font-semibold text-[#94A3B8] truncate">
+              {isDailyRewardClaimedToday ? (
+                <span>
+                  {fp.dailyRewardCooldown}{' '}
+                  <span dir="ltr" className="font-mono-num text-slate-300 font-bold">
+                    {formatTimer(secondsLeft)}
+                  </span>
+                </span>
+              ) : lang === 'fa' ? (
+                `روز ${streakDay} استریک • برای دریافت سکه روزانه لمس کن`
+              ) : (
+                fp.dailyRewardReady
+              )}
             </div>
-          </div>
-
-          {/* Bespoke Golden RatsRace Treasure Sack SVG (ZERO competitor X icon!) */}
-          <div className="w-[74px] h-[82px] -my-3 shrink-0 flex items-center justify-center drop-shadow-[0_8px_14px_rgba(0,0,0,0.35)]">
-            <svg viewBox="0 0 90 100" className="w-full h-full" fill="none">
-              <defs>
-                <radialGradient id="sackBodyGold" cx="35%" cy="30%" r="70%">
-                  <stop offset="0%" stopColor={isDailyRewardClaimedToday ? '#CBD5E1' : '#FFFBEB'} />
-                  <stop offset="55%" stopColor={isDailyRewardClaimedToday ? '#94A3B8' : '#FDE047'} />
-                  <stop offset="100%" stopColor={isDailyRewardClaimedToday ? '#475569' : '#D97706'} />
-                </radialGradient>
-              </defs>
-              <path
-                d="M32 14C32 10 38 8 45 8C52 8 58 10 58 14L53 24H37L32 14Z"
-                fill="url(#sackBodyGold)"
-              />
-              <rect
-                x="35"
-                y="22"
-                width="20"
-                height="4.5"
-                rx="2.2"
-                fill={isDailyRewardClaimedToday ? '#64748B' : '#92400E'}
-              />
-              <path
-                d="M36 25C20 33 13 52 15 71C16.5 85 27 92 45 92C63 92 73.5 85 75 71C77 52 70 33 54 25H36Z"
-                fill="url(#sackBodyGold)"
-              />
-              <circle
-                cx="45"
-                cy="61"
-                r="16"
-                fill={isDailyRewardClaimedToday ? '#1E293B' : '#92400E'}
-                fillOpacity="0.45"
-              />
-              {/* Royal Crown Emblem inside the Coin Sack */}
-              <path
-                d="M35 66 L37 55 L41.5 60 L45 53 L48.5 60 L53 55 L55 66 Z"
-                fill="#FFFFFF"
-                stroke="#FEF08A"
-                strokeWidth="1.2"
-                strokeLinejoin="round"
-              />
-            </svg>
           </div>
         </div>
 
-        <svg viewBox="0 0 20 20" className="w-5 h-5 text-white shrink-0" fill="none">
+        <svg
+          viewBox="0 0 20 20"
+          className={`relative z-10 w-4 h-4 shrink-0 ${
+            isDailyRewardClaimedToday ? 'text-slate-500' : 'text-amber-300'
+          } ${isRtl ? '' : 'rotate-180'}`}
+          fill="none"
+        >
           <path
             d="M12.5 5L7.5 10L12.5 15"
             stroke="currentColor"
-            strokeWidth="2.2"
+            strokeWidth="2.1"
             strokeLinecap="round"
             strokeLinejoin="round"
           />
@@ -1557,52 +1130,50 @@ export const QuestsPage: React.FC<Props> = ({
       </button>
 
       {/* =====================================================================
-          2.5 THREE MINIMAL SIDE-BY-SIDE SQUARE CHALLENGES (سه چهارگوش مینیمال کنار هم)
-              Directly below پاداش روزانه:
-              1) کد مورس  2) معمای روز  3) معمای تصویری
-              Locked when completed (تکمیل شده) or when 3 chances are exhausted (شانس تمام شد)!
+          3. THREE MINIMAL DAILY CHALLENGE TILES (مورس • معمای روز • معمای تصویری)
           ===================================================================== */}
       <div
         data-testid="daily-three-challenges-grid"
         className="grid grid-cols-3 gap-2.5"
       >
-        {/* SQUARE 1: کد مورس */}
+        {/* TILE 1: کد مورس */}
         <button
           type="button"
           data-testid="daily-morse-quest-card"
           disabled={isMorseClaimedToday || isMorseExhaustedToday}
           onClick={() => {
             if (isMorseClaimedToday || isMorseExhaustedToday) return;
+            playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
             setShowMorseChallengeModal(true);
           }}
-          className={`aspect-square rounded-[16px] border p-2.5 flex flex-col items-center justify-between text-center shadow-[0_6px_18px_rgba(0,0,0,0.3)] transition ${
+          className={`rounded-[18px] border px-2.5 py-3.5 flex flex-col items-center justify-between gap-2.5 text-center transition ${
             isMorseClaimedToday
-              ? 'bg-[#172334]/80 border-emerald-500/30 cursor-not-allowed opacity-85'
+              ? 'bg-[#131C2D] border-emerald-500/25 cursor-not-allowed opacity-80'
               : isMorseExhaustedToday
-                ? 'bg-[#172030]/75 border-red-500/30 cursor-not-allowed opacity-75'
-                : 'bg-[#1C2638] hover:bg-[#233047] border-white/[0.08] active:scale-95'
+                ? 'bg-[#131C2D] border-rose-500/25 cursor-not-allowed opacity-70'
+                : 'bg-[#161F32] hover:bg-[#1C2840] border-white/[0.08] active:scale-[0.97]'
           }`}
         >
-          <div className="w-9 h-9 rounded-[11px] bg-white/[0.05] border border-white/[0.08] flex items-center justify-center shrink-0">
+          <div className="w-10 h-10 rounded-xl bg-white/[0.05] border border-white/[0.07] flex items-center justify-center shrink-0">
             <div className="flex items-center gap-1" dir="ltr">
               <span className="w-2 h-2 rounded-full bg-amber-400" />
-              <span className="w-3.5 h-2 rounded-full bg-red-400" />
+              <span className="w-3.5 h-2 rounded-full bg-rose-400" />
             </div>
           </div>
 
-          <span className="text-[12.5px] font-black text-white leading-tight">
+          <span className="text-[12px] font-black text-white leading-tight">
             {fp.morseCardTitle}
           </span>
 
           <span
             dir={isMorseClaimedToday || isMorseExhaustedToday ? (isRtl ? 'rtl' : 'ltr') : 'ltr'}
             data-testid="daily-morse-card-timer"
-            className={`text-[10.5px] font-extrabold font-mono-num tracking-tight ${
+            className={`text-[10px] font-bold font-mono-num tracking-tight ${
               isMorseClaimedToday
                 ? 'text-emerald-400'
                 : isMorseExhaustedToday
-                  ? 'text-red-400'
-                  : 'text-[#8E9EB8]'
+                  ? 'text-rose-400'
+                  : 'text-[#8394B0]'
             }`}
           >
             {isMorseClaimedToday
@@ -1613,44 +1184,43 @@ export const QuestsPage: React.FC<Props> = ({
           </span>
         </button>
 
-        {/* SQUARE 2: Daily Riddle */}
+        {/* TILE 2: معمای روز */}
         <button
           type="button"
           data-testid="daily-riddle-quest-card"
           disabled={riddleSolvedToday || isRiddleExhaustedToday}
           onClick={() => {
             if (riddleSolvedToday || isRiddleExhaustedToday) return;
+            playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
             setSelectedRiddleOption(null);
             setRiddleResultState('idle');
             setShowRiddleModal(true);
           }}
-          className={`aspect-square rounded-[16px] border p-2.5 flex flex-col items-center justify-between text-center shadow-[0_6px_18px_rgba(0,0,0,0.3)] transition ${
+          className={`rounded-[18px] border px-2.5 py-3.5 flex flex-col items-center justify-between gap-2.5 text-center transition ${
             riddleSolvedToday
-              ? 'bg-[#172334]/80 border-emerald-500/30 cursor-not-allowed opacity-85'
+              ? 'bg-[#131C2D] border-emerald-500/25 cursor-not-allowed opacity-80'
               : isRiddleExhaustedToday
-                ? 'bg-[#172030]/75 border-red-500/30 cursor-not-allowed opacity-75'
-                : 'bg-[#1C2638] hover:bg-[#233047] border-white/[0.08] active:scale-95'
+                ? 'bg-[#131C2D] border-rose-500/25 cursor-not-allowed opacity-70'
+                : 'bg-[#161F32] hover:bg-[#1C2840] border-white/[0.08] active:scale-[0.97]'
           }`}
         >
-          <div className="w-9 h-9 rounded-[11px] bg-white/[0.05] border border-white/[0.08] flex items-center justify-center shrink-0">
-            <span className="text-[17px] font-black text-amber-400 leading-none">
-              ?
-            </span>
+          <div className="w-10 h-10 rounded-xl bg-white/[0.05] border border-white/[0.07] flex items-center justify-center shrink-0">
+            <span className="text-[18px] font-black text-amber-400 leading-none">?</span>
           </div>
 
-          <span className="text-[12.5px] font-black text-white leading-tight">
+          <span className="text-[12px] font-black text-white leading-tight">
             {fp.riddleCardTitle}
           </span>
 
           <span
             dir={riddleSolvedToday || isRiddleExhaustedToday ? (isRtl ? 'rtl' : 'ltr') : 'ltr'}
             data-testid="daily-riddle-card-timer"
-            className={`text-[10.5px] font-extrabold font-mono-num tracking-tight ${
+            className={`text-[10px] font-bold font-mono-num tracking-tight ${
               riddleSolvedToday
                 ? 'text-emerald-400'
                 : isRiddleExhaustedToday
-                  ? 'text-red-400'
-                  : 'text-[#8E9EB8]'
+                  ? 'text-rose-400'
+                  : 'text-[#8394B0]'
             }`}
           >
             {riddleSolvedToday
@@ -1661,48 +1231,49 @@ export const QuestsPage: React.FC<Props> = ({
           </span>
         </button>
 
-        {/* SQUARE 3: Visual Chart */}
+        {/* TILE 3: معمای تصویری */}
         <button
           type="button"
           data-testid="daily-rebus-quest-card"
           disabled={isRebusLockedToday || isRebusExhaustedToday}
           onClick={() => {
             if (isRebusLockedToday || isRebusExhaustedToday) return;
+            playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
             setSelectedDirection(null);
             setChartRevealed(false);
             setChartModalStage('lesson');
             setShowChartModal(true);
           }}
-          className={`aspect-square rounded-[16px] border p-2.5 flex flex-col items-center justify-between text-center shadow-[0_6px_18px_rgba(0,0,0,0.3)] transition ${
+          className={`rounded-[18px] border px-2.5 py-3.5 flex flex-col items-center justify-between gap-2.5 text-center transition ${
             isRebusLockedToday
-              ? 'bg-[#172334]/80 border-emerald-500/30 cursor-not-allowed opacity-85'
+              ? 'bg-[#131C2D] border-emerald-500/25 cursor-not-allowed opacity-80'
               : isRebusExhaustedToday
-                ? 'bg-[#172030]/75 border-red-500/30 cursor-not-allowed opacity-75'
-                : 'bg-[#1C2638] hover:bg-[#233047] border-white/[0.08] active:scale-95'
+                ? 'bg-[#131C2D] border-rose-500/25 cursor-not-allowed opacity-70'
+                : 'bg-[#161F32] hover:bg-[#1C2840] border-white/[0.08] active:scale-[0.97]'
           }`}
         >
-          <div className="w-9 h-9 rounded-[11px] bg-white/[0.05] border border-white/[0.08] flex items-center justify-center shrink-0">
+          <div className="w-10 h-10 rounded-xl bg-white/[0.05] border border-white/[0.07] flex items-center justify-center shrink-0">
             <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none">
-              <line x1="7" y1="6" x2="7" y2="19" stroke="#FF2E54" strokeWidth="1.8" strokeLinecap="round" />
-              <rect x="5" y="9" width="4" height="6.5" rx="1" fill="#FF2E54" />
-              <line x1="15.5" y1="4" x2="15.5" y2="18" stroke="#00E676" strokeWidth="1.8" strokeLinecap="round" />
-              <rect x="13.5" y="6.5" width="4" height="8" rx="1" fill="#00E676" />
+              <line x1="7.5" y1="6" x2="7.5" y2="19" stroke="#F6465D" strokeWidth="1.8" strokeLinecap="round" />
+              <rect x="5.5" y="9" width="4" height="6.5" rx="1" fill="#F6465D" />
+              <line x1="16" y1="4.5" x2="16" y2="18" stroke="#0ECB81" strokeWidth="1.8" strokeLinecap="round" />
+              <rect x="14" y="6.5" width="4" height="8" rx="1" fill="#0ECB81" />
             </svg>
           </div>
 
-          <span className="text-[12.5px] font-black text-white leading-tight">
+          <span className="text-[12px] font-black text-white leading-tight">
             {fp.visualChartCardTitle}
           </span>
 
           <span
             dir={isRebusLockedToday || isRebusExhaustedToday ? (isRtl ? 'rtl' : 'ltr') : 'ltr'}
             data-testid="daily-rebus-card-timer"
-            className={`text-[10.5px] font-extrabold font-mono-num tracking-tight ${
+            className={`text-[10px] font-bold font-mono-num tracking-tight ${
               isRebusLockedToday
                 ? 'text-emerald-400'
                 : isRebusExhaustedToday
-                  ? 'text-red-400'
-                  : 'text-[#8E9EB8]'
+                  ? 'text-rose-400'
+                  : 'text-[#8394B0]'
             }`}
           >
             {isRebusLockedToday
@@ -1715,316 +1286,279 @@ export const QuestsPage: React.FC<Props> = ({
       </div>
 
       {/* =====================================================================
-          3. DAILY QUESTS SECTION
+          4. GRAND DAILY 4/4 COMPLETION REWARD CARD
           ===================================================================== */}
-      <div className="space-y-2.5 pt-1">
-        <div className={`${isRtl ? 'text-right' : 'text-left'} text-[15px] font-black text-white px-0.5`}>
-          {fp.dailySectionTitle}
-        </div>
+      {(() => {
+        const dailyTasksList = [
+          { id: 'daily_coin', label: lang === 'fa' ? 'روزانه' : 'Daily', done: isDailyRewardClaimedToday },
+          { id: 'morse', label: lang === 'fa' ? 'مورس' : 'Morse', done: isMorseClaimedToday },
+          { id: 'riddle', label: lang === 'fa' ? 'معما' : 'Riddle', done: riddleSolvedToday },
+          { id: 'chart', label: lang === 'fa' ? 'چارت' : 'Chart', done: isRebusLockedToday },
+        ];
+        const completedDaily4Count = dailyTasksList.filter((d) => d.done).length;
+        const allFourDailyDone = completedDaily4Count === 4;
 
-        {/* Main Grand Daily 4-Task Completion Reward Card (#5) */}
-        {(() => {
-          const dailyTasksList = [
-            { id: 'daily_coin', label: lang === 'fa' ? 'سکه روزانه' : 'Daily Coin', done: isDailyRewardClaimedToday },
-            { id: 'morse', label: lang === 'fa' ? 'کد مورس' : 'Morse', done: isMorseClaimedToday },
-            { id: 'riddle', label: lang === 'fa' ? 'معمای روز' : 'Riddle', done: riddleSolvedToday },
-            { id: 'chart', label: lang === 'fa' ? 'معمای تصویری' : 'Chart', done: isRebusLockedToday },
-          ];
-          const completedDaily4Count = dailyTasksList.filter((d) => d.done).length;
-          const allFourDailyDone = completedDaily4Count === 4;
-
-          return (
-            <div
-              data-testid="daily-all-quests-card"
-              className={`rounded-[18px] p-3.5 space-y-3 shadow-[0_8px_24px_rgba(0,0,0,0.3)] border transition ${
-                allFourDailyDone && !isGrandDailyBonusClaimedToday
-                  ? 'bg-gradient-to-br from-[#3B2B14] via-[#2B2644] to-[#1D2A45] border-amber-400/60 shadow-[0_0_24px_rgba(251,191,36,0.28)]'
-                  : 'bg-[#283550] border-white/[0.08]'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <div className="w-[52px] h-[52px] rounded-[13px] bg-gradient-to-br from-[#F4C44E] to-[#C89122] border border-amber-200/40 shrink-0 flex items-center justify-center shadow-md">
-                    <span className="text-2xl">🎁</span>
-                  </div>
-
-                  <div className={`min-w-0 flex-1 ${isRtl ? 'text-right' : 'text-left'} space-y-0.5`}>
-                    <div className="text-[13.5px] font-black text-white leading-snug">
-                      {lang === 'fa' ? 'جایزه بزرگ تکمیل هر ۴ چالش روزانه' : fp.completeAllDailyTitle}
-                    </div>
-
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <GoldCoinIcon className="w-4 h-4 shrink-0" />
-                      <span
-                        dir="ltr"
-                        className="text-[13px] font-extrabold text-amber-300 font-mono-num"
-                      >
-                        +{grandDailyReward.toLocaleString('en-US')}
-                      </span>
-                      <span className="text-[11.5px] font-bold text-[#CBD5E1]">
-                        {lang === 'fa' ? '+ ۱ جعبه روزانه + ۱ کلید 🔑' : fp.andDailyLuckyBox}
-                      </span>
-                    </div>
-
-                    <div className="text-[11px] font-semibold text-[#8E9EB8]">
-                      {fp.nextQuestsRemaining}{' '}
-                      <span dir="ltr" className="font-mono-num font-bold text-[#A5B4CC]">
-                        {formatTimer(secondsLeft)}
-                      </span>
-                    </div>
-                  </div>
+        return (
+          <div
+            data-testid="daily-all-quests-card"
+            className={`rounded-[18px] p-3.5 space-y-3 border transition ${
+              allFourDailyDone && !isGrandDailyBonusClaimedToday
+                ? 'bg-gradient-to-br from-[#2B2214] via-[#1C2136] to-[#151E31] border-amber-400/50 shadow-[0_8px_24px_rgba(251,191,36,0.16)]'
+                : 'bg-[#161F32] border-white/[0.07]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0 flex-1">
+                <div className="w-11 h-11 rounded-xl bg-amber-400/12 border border-amber-400/25 shrink-0 flex items-center justify-center">
+                  <span className="text-xl">🎁</span>
                 </div>
 
-                <div
-                  dir="ltr"
-                  className={`px-2.5 py-1 rounded-lg border text-[11.5px] font-black font-mono-num shrink-0 ${
-                    allFourDailyDone
-                      ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-300'
-                      : 'bg-[#1A2438] border-white/10 text-amber-300'
-                  }`}
-                >
-                  {completedDaily4Count}/4
-                </div>
-              </div>
-
-              {/* 4-Task Live Checklist Pills */}
-              <div className="grid grid-cols-4 gap-1.5">
-                {dailyTasksList.map((dt) => (
-                  <div
-                    key={dt.id}
-                    className={`rounded-xl px-1.5 py-1.5 text-center text-[10px] font-extrabold border truncate ${
-                      dt.done
-                        ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-300'
-                        : 'bg-[#172136]/80 border-white/[0.06] text-slate-400'
-                    }`}
-                  >
-                    {dt.done ? '✓ ' : '○ '}
-                    {dt.label}
+                <div className={`min-w-0 flex-1 ${isRtl ? 'text-right' : 'text-left'} space-y-0.5`}>
+                  <div className="text-[13px] font-black text-white leading-snug truncate">
+                    {lang === 'fa' ? 'جایزه تکمیل هر ۴ چالش امروز' : fp.completeAllDailyTitle}
                   </div>
-                ))}
-              </div>
-
-              {/* Actionable Claim Button when all 4 are done! */}
-              {allFourDailyDone && !isGrandDailyBonusClaimedToday ? (
-                <button
-                  type="button"
-                  data-testid="claim-grand-daily-bonus-btn"
-                  onClick={() => {
-                    const res = claimGrandDailyBonus();
-                    if (res) {
-                      addToast(
-                        lang === 'fa'
-                          ? '🎉 جایزه بزرگ روزانه دریافت شد!'
-                          : '🎉 Grand Daily Reward Claimed!',
-                        lang === 'fa'
-                          ? `+${res.coins.toLocaleString('en-US')} سکه + ۱ جعبه روزانه + ۱ کلید طلایی`
-                          : `+${res.coins.toLocaleString('en-US')} Coins + 1 Daily Crate + 1 Key`,
-                        'levelup'
-                      );
-                    }
-                  }}
-                  className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#FBBF24] via-[#F59E0B] to-[#EA580C] hover:brightness-110 active:scale-[0.98] text-slate-950 font-black text-[13px] shadow-[0_6px_20px_rgba(245,158,11,0.5)] transition"
-                >
-                  {lang === 'fa'
-                    ? `🎁 دریافت +${grandDailyReward.toLocaleString('en-US')} سکه و جعبه شانس`
-                    : `🎁 Claim +${grandDailyReward.toLocaleString('en-US')} Coins & Crate`}
-                </button>
-              ) : isGrandDailyBonusClaimedToday ? (
-                <div
-                  data-testid="grand-daily-bonus-claimed-badge"
-                  className="w-full py-2 rounded-xl bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 font-black text-[12px] text-center"
-                >
-                  {lang === 'fa'
-                    ? '✓ جایزه بزرگ امروز با موفقیت دریافت شد!'
-                    : '✓ Today’s Grand Daily Bonus Claimed!'}
-                </div>
-              ) : null}
-            </div>
-          );
-        })()}
-      </div>
-
-      {/* =====================================================================
-          4. SPONSOR & PROGRESSIVE MILESTONE QUESTS (REAL PROGRESS + CLAIM)
-          ===================================================================== */}
-      <div className="space-y-2 pt-1">
-        <div className={`${isRtl ? 'text-right' : 'text-left'} text-[14.5px] font-black text-white px-0.5`}>
-          {lang === 'fa' ? 'ماموریت‌های فعال و پیشرفته' : 'Active & Milestone Quests'}
-        </div>
-
-        {/* Sponsor / Custom Quests */}
-        {displayedTodoQuests.map((todo) => {
-          const coinReward = resolveQuestCoinsReward(todo);
-          return (
-            <button
-              key={todo.id}
-              type="button"
-              data-testid={`todo-quest-${todo.id}`}
-              onClick={() => handleOpenTodoQuest(todo)}
-              className="w-full bg-[#1C2638]/90 hover:bg-[#233047] active:scale-[0.99] transition border border-white/[0.06] rounded-[14px] px-3 py-2.5 flex items-center justify-between gap-2.5"
-            >
-              <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                <QuestArtworkTile type={todo.badgeType} />
-                <div className="text-right min-w-0 flex-1 space-y-0.5">
-                  <div className="text-[13px] font-bold text-white truncate">
-                    {todo.titleFa}
-                  </div>
-
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-1.5 flex-wrap">
                     <GoldCoinIcon className="w-3.5 h-3.5 shrink-0" />
-                    <span
-                      dir="ltr"
-                      className="text-[11.5px] font-bold text-amber-300 font-mono-num"
-                    >
-                      +{coinReward.toLocaleString('en-US')}
+                    <span dir="ltr" className="text-[12px] font-extrabold text-amber-300 font-mono-num">
+                      +{grandDailyReward.toLocaleString('en-US')}
+                    </span>
+                    <span className="text-[11px] font-semibold text-[#94A3B8]">
+                      {lang === 'fa' ? '+ جعبه شانس و کلید' : fp.andDailyLuckyBox}
                     </span>
                   </div>
                 </div>
               </div>
 
-              <svg viewBox="0 0 20 20" className="w-4 h-4 text-[#6E7F9B] shrink-0" fill="none">
-                <path
-                  d="M12.5 5L7.5 10L12.5 15"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </button>
-          );
-        })}
-
-        {/* Progressive Engaging Milestone Quests */}
-        {activeMilestoneQuests.map((ms) => {
-          const isReady = ms.current >= ms.target;
-          const pct = Math.min(100, Math.round((ms.current / Math.max(1, ms.target)) * 100));
-          const rewardCoins = calculateDynamicQuestReward(
-            ms.rewardMultiplier,
-            profitPerHour,
-            characterLevel,
-            activitySnapshot
-          );
-
-          return (
-            <div
-              key={ms.id}
-              data-testid={`milestone-quest-${ms.id}`}
-              className={`w-full rounded-[15px] px-3 py-2.5 border transition space-y-2 ${
-                isReady
-                  ? 'bg-gradient-to-l from-[#18332B] via-[#1B2C3B] to-[#1A263A] border-emerald-400/45 shadow-[0_6px_18px_rgba(16,185,129,0.2)]'
-                  : 'bg-[#1C2638]/90 border-white/[0.06]'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                  <QuestArtworkTile type={ms.iconType} />
-                  <div className={`${isRtl ? 'text-right' : 'text-left'} min-w-0 flex-1 space-y-0.5`}>
-                    <div className="text-[12.5px] font-black text-white truncate">
-                      {lang === 'fa' ? ms.titleFa : ms.titleEn}
-                    </div>
-                    <div className="text-[10.5px] font-medium text-[#8E9EB8] truncate">
-                      {ms.subtitleFa}
-                    </div>
-                    <div className="flex items-center gap-2 pt-0.5">
-                      <div className="flex items-center gap-1">
-                        <GoldCoinIcon className="w-3.5 h-3.5 shrink-0" />
-                        <span dir="ltr" className="text-[11.5px] font-extrabold text-amber-300 font-mono-num">
-                          +{rewardCoins.toLocaleString('en-US')}
-                        </span>
-                      </div>
-                      {ms.bonusKeys > 0 && (
-                        <span className="text-[10px] font-black text-sky-300">
-                          +{ms.bonusKeys} 🔑
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                {isReady ? (
-                  <button
-                    type="button"
-                    data-testid={`claim-milestone-${ms.id}`}
-                    onClick={() => {
-                      const ok = claimTaskReward(ms.id, rewardCoins, ms.bonusKeys);
-                      if (ok) {
-                        addToast(
-                          lang === 'fa' ? '🎉 پاداش ماموریت دریافت شد!' : '🎉 Quest Claimed!',
-                          `+${rewardCoins.toLocaleString('en-US')} 🧀${ms.bonusKeys > 0 ? ` + ${ms.bonusKeys} 🔑` : ''}`,
-                          'levelup'
-                        );
-                      }
-                    }}
-                    className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-500 text-slate-950 font-black text-[11.5px] shadow-md active:scale-95 transition shrink-0"
-                  >
-                    {lang === 'fa' ? 'دریافت ✓' : 'Claim ✓'}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
-                      ms.onGoAction();
-                    }}
-                    className="px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/[0.14] text-sky-300 font-extrabold text-[11px] shrink-0 transition"
-                  >
-                    {lang === 'fa' ? 'انجام' : 'Go'}
-                  </button>
-                )}
-              </div>
-
-              <div className="flex items-center gap-2">
-                <div className="flex-1 h-1.5 rounded-full bg-black/35 overflow-hidden">
-                  <div
-                    className={`h-full rounded-full transition-all duration-300 ${
-                      isReady ? 'bg-emerald-400' : 'bg-sky-400'
-                    }`}
-                    style={{ width: `${Math.max(4, pct)}%` }}
-                  />
-                </div>
-                <span dir="ltr" className="text-[10px] font-black font-mono-num text-slate-300 shrink-0">
-                  {ms.current}/{ms.target}
-                </span>
-              </div>
+              <span
+                dir="ltr"
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-black font-mono-num shrink-0 ${
+                  allFourDailyDone
+                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/30'
+                    : 'bg-white/[0.05] text-slate-300 border border-white/[0.07]'
+                }`}
+              >
+                {completedDaily4Count}/4
+              </span>
             </div>
-          );
-        })}
-      </div>
+
+            <div className="grid grid-cols-4 gap-1.5">
+              {dailyTasksList.map((dt) => (
+                <div
+                  key={dt.id}
+                  className={`rounded-lg py-1 text-center text-[10px] font-bold border truncate ${
+                    dt.done
+                      ? 'bg-emerald-500/12 border-emerald-400/30 text-emerald-300'
+                      : 'bg-white/[0.03] border-white/[0.05] text-[#7D8EA9]'
+                  }`}
+                >
+                  {dt.done ? '✓ ' : ''}
+                  {dt.label}
+                </div>
+              ))}
+            </div>
+
+            {allFourDailyDone && !isGrandDailyBonusClaimedToday ? (
+              <button
+                type="button"
+                data-testid="claim-grand-daily-bonus-btn"
+                onClick={() => {
+                  const res = claimGrandDailyBonus();
+                  if (res) {
+                    addToast(
+                      lang === 'fa'
+                        ? '🎉 جایزه بزرگ روزانه دریافت شد!'
+                        : '🎉 Grand Daily Reward Claimed!',
+                      lang === 'fa'
+                        ? `+${res.coins.toLocaleString('en-US')} سکه + ۱ جعبه روزانه + ۱ کلید`
+                        : `+${res.coins.toLocaleString('en-US')} Coins + 1 Daily Crate + 1 Key`,
+                      'levelup'
+                    );
+                  }
+                }}
+                className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#FBBF24] to-[#F59E0B] hover:brightness-110 active:scale-[0.98] text-slate-950 font-black text-[13px] transition"
+              >
+                {lang === 'fa'
+                  ? `دریافت جایزه (+${grandDailyReward.toLocaleString('en-US')})`
+                  : `Claim +${grandDailyReward.toLocaleString('en-US')}`}
+              </button>
+            ) : isGrandDailyBonusClaimedToday ? (
+              <div
+                data-testid="grand-daily-bonus-claimed-badge"
+                className="w-full py-1.5 rounded-xl bg-emerald-500/12 border border-emerald-400/25 text-emerald-300 font-bold text-[11.5px] text-center"
+              >
+                {lang === 'fa'
+                  ? '✓ جایزه بزرگ امروز دریافت شد'
+                  : '✓ Grand Daily Bonus Claimed'}
+              </div>
+            ) : null}
+          </div>
+        );
+      })()}
 
       {/* =====================================================================
-          5. SINGLE CLEAN COMPLETED QUESTS TOGGLE (ONLY GENUINELY CLAIMED QUESTS!)
+          5. ESSENTIAL & SPONSOR TASKS (SINGLE CLEAN GROUPED LIST — ZERO FLUFF)
           ===================================================================== */}
-      <div className="space-y-2 pt-2">
-        <div className="text-center">
-          <button
-            type="button"
-            data-testid="toggle-completed-main-btn"
-            onClick={() => {
-              playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
-              setShowCompletedMain((prev) => !prev);
-            }}
-            className="inline-block text-[12.5px] font-bold text-[#8E9EB8] hover:text-white border-b border-[#8E9EB8]/60 pb-0.5 transition"
-          >
-            {showCompletedMain
-              ? fp.hideCompletedMainBtn
-              : `${fp.showCompletedMainBtn} (${completedQuests.length})`}
-          </button>
-        </div>
+      {(displayedTodoQuests.length > 0 || activeMilestoneQuests.length > 0) && (
+        <div className="space-y-2">
+          <div className={`${isRtl ? 'text-right' : 'text-left'} text-[13.5px] font-extrabold text-[#CBD5E1] px-1`}>
+            {lang === 'fa' ? 'ماموریت‌های اصلی' : 'Core Tasks'}
+          </div>
 
-        {showCompletedMain && (
-          <div
-            data-testid="completed-main-quests-list"
-            className="bg-[#131C2E]/90 border border-white/[0.05] rounded-[16px] px-3 py-1 divide-y divide-white/[0.05]"
-          >
-            {completedQuests.length === 0 ? (
-              <div className="py-5 text-center text-[12px] font-bold text-slate-400">
-                {lang === 'fa'
-                  ? 'هنوز هیچ ماموریتی تکمیل و دریافت نشده است.'
-                  : 'No quests completed and claimed yet.'}
-              </div>
-            ) : (
-              completedQuests.map((item) => {
+          <div className="rounded-[18px] bg-[#161F32] border border-white/[0.07] divide-y divide-white/[0.06] overflow-hidden">
+            {/* Sponsor / Owner-Created Quests */}
+            {displayedTodoQuests.map((todo) => {
+              const coinReward = resolveQuestCoinsReward(todo);
+              return (
+                <button
+                  key={todo.id}
+                  type="button"
+                  data-testid={`todo-quest-${todo.id}`}
+                  onClick={() => handleOpenTodoQuest(todo)}
+                  className="w-full px-3.5 py-3 hover:bg-white/[0.03] active:bg-white/[0.06] transition flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <QuestArtworkTile type={todo.badgeType} />
+                    <div className={`${isRtl ? 'text-right' : 'text-left'} min-w-0 flex-1 space-y-0.5`}>
+                      <div className="text-[13px] font-bold text-white truncate">
+                        {todo.titleFa}
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <GoldCoinIcon className="w-3.5 h-3.5 shrink-0" />
+                        <span dir="ltr" className="text-[11.5px] font-bold text-amber-300 font-mono-num">
+                          +{coinReward.toLocaleString('en-US')}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <svg
+                    viewBox="0 0 20 20"
+                    className={`w-4 h-4 text-[#6E7F9B] shrink-0 ${isRtl ? '' : 'rotate-180'}`}
+                    fill="none"
+                  >
+                    <path
+                      d="M12.5 5L7.5 10L12.5 15"
+                      stroke="currentColor"
+                      strokeWidth="1.9"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </button>
+              );
+            })}
+
+            {/* ONLY 4 Essential Core Account Tasks */}
+            {activeMilestoneQuests.map((ms) => {
+              const isReady = ms.current >= ms.target;
+              const rewardCoins = calculateDynamicQuestReward(
+                ms.rewardMultiplier,
+                profitPerHour,
+                characterLevel,
+                activitySnapshot
+              );
+
+              return (
+                <div
+                  key={ms.id}
+                  data-testid={`milestone-quest-${ms.id}`}
+                  className={`px-3.5 py-3 flex items-center justify-between gap-3 transition ${
+                    isReady ? 'bg-emerald-500/[0.07]' : ''
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <QuestArtworkTile type={ms.iconType} />
+                    <div className={`${isRtl ? 'text-right' : 'text-left'} min-w-0 flex-1 space-y-0.5`}>
+                      <div className="text-[13px] font-bold text-white truncate">
+                        {lang === 'fa' ? ms.titleFa : ms.titleEn}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1">
+                          <GoldCoinIcon className="w-3.5 h-3.5 shrink-0" />
+                          <span dir="ltr" className="text-[11.5px] font-bold text-amber-300 font-mono-num">
+                            +{rewardCoins.toLocaleString('en-US')}
+                          </span>
+                        </div>
+                        {ms.bonusKeys > 0 && (
+                          <span className="text-[10.5px] font-bold text-sky-300">
+                            +{ms.bonusKeys} 🔑
+                          </span>
+                        )}
+                        {ms.target > 1 && !isReady && (
+                          <span dir="ltr" className="text-[10.5px] font-mono-num font-bold text-slate-400">
+                            ({ms.current}/{ms.target})
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {isReady ? (
+                    <button
+                      type="button"
+                      data-testid={`claim-milestone-${ms.id}`}
+                      onClick={() => {
+                        const ok = claimTaskReward(ms.id, rewardCoins, ms.bonusKeys);
+                        if (ok) {
+                          addToast(
+                            lang === 'fa' ? '🎉 پاداش دریافت شد!' : '🎉 Quest Claimed!',
+                            `+${rewardCoins.toLocaleString('en-US')}${ms.bonusKeys > 0 ? ` • +${ms.bonusKeys} 🔑` : ''}`,
+                            'levelup'
+                          );
+                        }
+                      }}
+                      className="px-3.5 py-1.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black text-[11.5px] active:scale-95 transition shrink-0"
+                    >
+                      {lang === 'fa' ? 'دریافت' : 'Claim'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+                        ms.onGoAction();
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-slate-200 font-bold text-[11.5px] active:scale-95 transition shrink-0"
+                    >
+                      {lang === 'fa' ? 'شروع' : 'Go'}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          6. SINGLE CLEAN COMPLETED QUESTS TOGGLE (ONLY GENUINELY CLAIMED QUESTS)
+          ===================================================================== */}
+      {completedQuests.length > 0 && (
+        <div className="space-y-2 pt-1">
+          <div className="text-center">
+            <button
+              type="button"
+              data-testid="toggle-completed-main-btn"
+              onClick={() => {
+                playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+                setShowCompletedMain((prev) => !prev);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.07] text-[11.5px] font-bold text-[#94A3B8] hover:text-white transition"
+            >
+              <span>
+                {showCompletedMain
+                  ? fp.hideCompletedMainBtn
+                  : `${fp.showCompletedMainBtn} (${completedQuests.length})`}
+              </span>
+            </button>
+          </div>
+
+          {showCompletedMain && (
+            <div
+              data-testid="completed-main-quests-list"
+              className="bg-[#121A2B] border border-white/[0.06] rounded-[16px] px-3.5 py-1 divide-y divide-white/[0.05]"
+            >
+              {completedQuests.map((item) => {
                 const dynamicReward = calculateDynamicQuestReward(
                   item.rewardMultiplier,
                   profitPerHour,
@@ -2048,18 +1582,18 @@ export const QuestsPage: React.FC<Props> = ({
                       <GoldCoinIcon className="w-3.5 h-3.5 opacity-70 shrink-0" />
                       <span
                         dir="ltr"
-                        className="text-[12px] font-bold font-mono-num text-[#8B9BB4]"
+                        className="text-[11.5px] font-bold font-mono-num text-[#8B9BB4]"
                       >
                         +{dynamicReward.toLocaleString('en-US')}
                       </span>
                     </div>
                   </div>
                 );
-              })
-            )}
-          </div>
-        )}
-      </div>
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* =====================================================================
           MODAL 0: کد مورس (Daily Morse Challenge Modal — Reveals Question, then "فهمیدم" goes to Mining)
@@ -2270,18 +1804,14 @@ export const QuestsPage: React.FC<Props> = ({
       )}
 
       {/* =====================================================================
-          MODAL 2: معمای تصویری (Minimal 365-Day Crypto Academy & Pro TradingView Chart)
+          MODAL 2: معمای تصویری (Institutional Minimal TradingView Pro Terminal)
           ===================================================================== */}
       {showChartModal && (() => {
         const minPrice = activeChart.yMin;
         const maxPrice = activeChart.yMax;
         const priceRange = Math.max(20, maxPrice - minPrice);
 
-        // SVG Canvas is 360x200:
-        // - Price plot region: x = 10..294, y = 14..154
-        // - Volume histogram region: x = 10..294, y = 166..194
-        // - Right-hand price scale axis: x = 298..356
-        const priceToY = (p: number) => 152 - ((p - minPrice) / priceRange) * 134;
+        const priceToY = (p: number) => 150 - ((p - minPrice) / priceRange) * 132;
         const candleStep = 9.4;
         const startX = 15;
         const freezeX = startX + activeChart.candles.length * candleStep - 4.7;
@@ -2302,15 +1832,20 @@ export const QuestsPage: React.FC<Props> = ({
               ` L ${emaLastX.toFixed(1)},158 L ${startX},158 Z`
             : '';
 
-        const lastVisibleCandle =
-          displayedCandles[displayedCandles.length - 1] || activeChart.candles[activeChart.candles.length - 1];
+        const lastSetupCandle = activeChart.candles[activeChart.candles.length - 1];
+        const lastVisibleCandle = displayedCandles[displayedCandles.length - 1] || lastSetupCandle;
         const lastCloseY = priceToY(lastVisibleCandle.close);
         const lastCloseFormatted = formatNormalizedChartPrice(lastVisibleCandle.close, activeChart);
-
         const ohlcHigh = formatNormalizedChartPrice(lastVisibleCandle.high, activeChart);
         const ohlcLow = formatNormalizedChartPrice(lastVisibleCandle.low, activeChart);
 
-        const gridPriceRatios = [0.84, 0.58, 0.34, 0.12];
+        const pctMove =
+          chartRevealed && lastSetupCandle?.close
+            ? ((lastVisibleCandle.close - lastSetupCandle.close) / Math.max(1, lastSetupCandle.close)) * 12
+            : 0;
+        const isMoveUp = pctMove >= 0;
+
+        const gridPriceRatios = [0.85, 0.58, 0.34, 0.12];
 
         const predictionEval =
           chartRevealed && selectedDirection
@@ -2321,25 +1856,46 @@ export const QuestsPage: React.FC<Props> = ({
           <div
             data-testid="visual-chart-modal"
             onClick={() => setShowChartModal(false)}
-            className="fixed inset-0 z-[80] bg-black/80 backdrop-blur-md flex items-end justify-center select-none"
+            className="fixed inset-0 z-[80] bg-black/82 backdrop-blur-md flex items-end justify-center select-none"
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-md rounded-t-[26px] bg-[#0D1424] border-t border-white/12 px-4 pt-3.5 pb-6 space-y-3.5 shadow-[0_-20px_60px_rgba(0,0,0,0.95)] relative overflow-hidden"
+              className="w-full max-w-md rounded-t-[28px] bg-[#0B111E] border-t border-white/[0.10] px-4 pt-3 pb-6 space-y-3.5 shadow-[0_-24px_64px_rgba(0,0,0,0.95)] relative overflow-hidden"
             >
-              {/* Top Grab Handle */}
-              <div className="w-10 h-1 rounded-full bg-white/15 mx-auto" />
+              {/* Subtle Ambient Top Hairline Glow */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-12 top-0 h-[1px] bg-gradient-to-r from-transparent via-sky-400/50 to-transparent"
+              />
 
-              {/* Clean Minimal Header Row */}
-              <div className="flex items-center justify-between gap-3">
-                <h3 className="text-[16.5px] font-black text-white tracking-tight shrink-0">
-                  {fp.visualChartCardTitle}
-                </h3>
+              {/* Minimal Drag Handle */}
+              <div className="w-9 h-1 rounded-full bg-white/15 mx-auto" />
+
+              {/* Clean Pro Header */}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-white/[0.05] border border-white/[0.08] flex items-center justify-center shrink-0">
+                    <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none">
+                      <line x1="7.5" y1="6" x2="7.5" y2="19" stroke="#F6465D" strokeWidth="1.9" strokeLinecap="round" />
+                      <rect x="5.5" y="9" width="4" height="6.5" rx="1" fill="#F6465D" />
+                      <line x1="16" y1="4.5" x2="16" y2="18" stroke="#0ECB81" strokeWidth="1.9" strokeLinecap="round" />
+                      <rect x="14" y="6.5" width="4" height="8" rx="1" fill="#0ECB81" />
+                    </svg>
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-[15.5px] font-black text-white leading-tight truncate">
+                      {fp.visualChartCardTitle}
+                    </h3>
+                    <div className="text-[10.5px] font-semibold text-[#6E809E] truncate">
+                      {lang === 'fa' ? `الگوی روز ${activeChart.dayNumber}` : `Pattern #${activeChart.dayNumber}`}
+                    </div>
+                  </div>
+                </div>
 
                 <div className="flex items-center gap-2 shrink-0">
-                  <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/[0.05] border border-white/[0.08]">
+                  <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-400/10 border border-amber-400/25">
                     <GoldCoinIcon className="w-3.5 h-3.5 shrink-0" />
-                    <span dir="ltr" className="text-[12px] font-black text-[#FFC83D] font-mono-num whitespace-nowrap">
+                    <span dir="ltr" className="text-[11.5px] font-black text-[#FCD34D] font-mono-num whitespace-nowrap">
                       +{chartReward.toLocaleString('en-US')}
                     </span>
                   </div>
@@ -2348,41 +1904,45 @@ export const QuestsPage: React.FC<Props> = ({
                     type="button"
                     aria-label={fp.closeBtn}
                     onClick={() => setShowChartModal(false)}
-                    className="w-8 h-8 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-white/80 hover:text-white flex items-center justify-center text-sm font-bold transition"
+                    className="w-8 h-8 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] text-white/75 hover:text-white flex items-center justify-center text-xs font-bold transition"
                   >
                     ✕
                   </button>
                 </div>
               </div>
 
-              {/* STAGE 1: MINIMAL, CONCISE TEXT LESSON */}
+              {/* STAGE 1: ULTRA-CLEAN NON-SPOILER TECHNICAL BRIEFING */}
               {chartModalStage === 'lesson' ? (
                 <div data-testid="visual-lesson-stage" className="space-y-3.5">
-                  <div className={`rounded-2xl bg-[#131D31] border border-white/[0.08] p-4 space-y-3 ${isRtl ? 'text-right' : 'text-left'}`}>
-                    <h4 className="text-[15px] font-black text-white leading-snug">
+                  <div className={`rounded-2xl bg-[#11192B] border border-white/[0.07] p-4 space-y-3 ${isRtl ? 'text-right' : 'text-left'}`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="px-2.5 py-0.5 rounded-full bg-sky-500/12 border border-sky-400/25 text-[10.5px] font-extrabold text-sky-300">
+                        {lang === 'fa' ? 'نکته تحلیلی امروز' : 'Today’s Chart Concept'}
+                      </span>
+                      <span dir="ltr" className="text-[10.5px] font-mono-num font-bold text-[#6E809E]">
+                        {activeChart.pair.replace(/\s+/g, '')} · {activeChart.timeframe}
+                      </span>
+                    </div>
+
+                    <h4 className="text-[15.5px] font-black text-white leading-snug">
                       {localizedChartText.title}
                     </h4>
 
-                    <p className="text-[13px] font-medium text-[#CBD5E1] leading-[1.8]">
+                    <p className="text-[12.5px] font-medium text-[#CBD5E1] leading-[1.85]">
                       {localizedChartText.lessonText}
                     </p>
 
-                    <div className="pt-2.5 border-t border-white/[0.07] space-y-2 text-[12px]">
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="text-[#94A3B8] font-bold shrink-0">{fp.chartSignalLabel}</span>
-                        <span className={`text-white font-bold ${isRtl ? 'text-left' : 'text-right'}`}>
+                    <div className="rounded-xl bg-[#0B111E] border border-white/[0.06] px-3 py-2.5 flex items-start gap-2.5">
+                      <span className="w-5 h-5 rounded-lg bg-amber-400/15 text-amber-300 flex items-center justify-center text-[11px] font-black shrink-0 mt-0.5">
+                        ✦
+                      </span>
+                      <div className="space-y-0.5 min-w-0 flex-1">
+                        <div className="text-[10.5px] font-extrabold text-amber-300">
+                          {fp.chartSignalLabel}
+                        </div>
+                        <div className="text-[12px] font-semibold text-slate-200 leading-relaxed">
                           {localizedChartText.whatToLookFor}
-                        </span>
-                      </div>
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="text-[#94A3B8] font-bold shrink-0">{fp.chartOutcomeLabel}</span>
-                        <span
-                          className={`font-black ${isRtl ? 'text-left' : 'text-right'} ${
-                            activeChart.correctDirection === 'up' ? 'text-[#0ECB81]' : 'text-[#F6465D]'
-                          }`}
-                        >
-                          {localizedChartText.actionRule}
-                        </span>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -2390,61 +1950,72 @@ export const QuestsPage: React.FC<Props> = ({
                   <button
                     type="button"
                     data-testid="visual-lesson-understood-btn"
-                    onClick={() => setChartModalStage('chart')}
-                    className="w-full min-h-[50px] rounded-2xl bg-gradient-to-l from-[#2563EB] to-[#0284C7] hover:brightness-110 text-white font-black text-[15px] flex items-center justify-center gap-2 shadow-[0_8px_24px_rgba(37,99,235,0.35)] active:scale-[0.98] transition"
+                    onClick={() => {
+                      playSoundAndHaptic('click', soundEnabled, hapticsEnabled);
+                      setChartModalStage('chart');
+                    }}
+                    className="w-full min-h-[48px] rounded-2xl bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] hover:brightness-110 text-white font-black text-[14.5px] flex items-center justify-center gap-2 shadow-[0_8px_24px_rgba(37,99,235,0.3)] active:scale-[0.98] transition"
                   >
-                    <span>{fp.understoodBtn}</span>
+                    <span>{lang === 'fa' ? 'تحلیل نمودار و پیش‌بینی' : fp.understoodBtn}</span>
                   </button>
                 </div>
               ) : (
-                /* STAGE 2: ULTRA-CLEAN TRADINGVIEW PRO CHART EXAMPLE */
+                /* STAGE 2: INSTITUTIONAL MINIMAL TRADINGVIEW PRO CHART + UP/DOWN EXECUTION DECK */
                 <div data-testid="visual-chart-stage" className="space-y-3">
-                  <div className="flex items-center justify-between gap-2 px-0.5">
-                    <h4 className="text-[13.5px] font-black text-white leading-snug">
-                      {localizedChartText.title}
-                    </h4>
-
-                    {!chartRevealed && (
-                      <button
-                        type="button"
-                        data-testid="back-to-lesson-btn"
-                        onClick={() => setChartModalStage('lesson')}
-                        className="px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.10] border border-white/10 text-[11px] font-bold text-[#38BDF8] whitespace-nowrap shrink-0 transition"
-                      >
-                        {fp.chartLessonBtn}
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Pro TradingView / Binance Mobile Terminal */}
+                  {/* Minimalist Pro Chart Terminal */}
                   <div
                     dir="ltr"
-                    className="w-full rounded-2xl bg-[#080C14] border border-white/[0.10] overflow-hidden shadow-[0_12px_32px_rgba(0,0,0,0.7)]"
+                    className="w-full rounded-2xl bg-[#060A12] border border-white/[0.09] overflow-hidden shadow-[0_14px_38px_rgba(0,0,0,0.75)]"
                   >
-                    {/* Single-Line Terminal Top Bar */}
-                    <div className="px-3 h-8 bg-[#0E1525] border-b border-white/[0.07] flex items-center justify-between gap-2 text-[10px] font-mono-num whitespace-nowrap overflow-hidden">
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="font-black text-white tracking-tight">
+                    {/* Sleek Single-Line Ticker Strip */}
+                    <div className="px-3 h-9 bg-[#0C1220] border-b border-white/[0.06] flex items-center justify-between gap-2 text-[10px] font-mono-num">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#0ECB81] shadow-[0_0_8px_#0ECB81] shrink-0" />
+                        <span className="font-black text-white text-[11px] tracking-tight">
                           {activeChart.pair.replace(/\s+/g, '')}
                         </span>
-                        <span className="text-white/25">·</span>
-                        <span className="font-bold text-[#94A3B8]">
+                        <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[9.5px] font-bold text-slate-300">
                           {activeChart.timeframe}
                         </span>
-                        <span className="text-white/25">·</span>
-                        <span className="font-bold text-[#38BDF8]">
+                        <span className="text-[9.5px] font-bold text-[#38BDF8] hidden sm:inline">
                           EMA20
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-2.5 text-[9.5px] text-[#94A3B8] shrink-0">
-                        <span>H <strong className="text-[#0ECB81]">{ohlcHigh}</strong></span>
-                        <span>L <strong className="text-[#F6465D]">{ohlcLow}</strong></span>
-                        <span>C <strong className="text-white">{lastCloseFormatted}</strong></span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {chartRevealed ? (
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
+                              isMoveUp
+                                ? 'bg-[#0ECB81]/15 text-[#0ECB81]'
+                                : 'bg-[#F6465D]/15 text-[#F6465D]'
+                            }`}
+                          >
+                            {isMoveUp ? '+' : ''}
+                            {pctMove.toFixed(2)}% {isMoveUp ? '▲' : '▼'}
+                          </span>
+                        ) : (
+                          <>
+                            <span className="text-[#64748B]">
+                              H <strong className="text-[#0ECB81]">{ohlcHigh}</strong>
+                            </span>
+                            <span className="text-[#64748B]">
+                              L <strong className="text-[#F6465D]">{ohlcLow}</strong>
+                            </span>
+                            <button
+                              type="button"
+                              data-testid="back-to-lesson-btn"
+                              onClick={() => setChartModalStage('lesson')}
+                              className="px-2 py-0.5 rounded-md bg-white/[0.06] hover:bg-white/[0.12] text-[10px] font-bold text-sky-300 transition"
+                            >
+                              {fp.chartLessonBtn}
+                            </button>
+                          </>
+                        )}
                       </div>
                     </div>
 
-                    {/* Aspect-Locked SVG Terminal Canvas (Zero Overlapping Text!) */}
+                    {/* Institutional High-Precision SVG Candlestick Canvas */}
                     <div className="relative w-full aspect-[16/9]">
                       <svg
                         direction="ltr"
@@ -2454,34 +2025,37 @@ export const QuestsPage: React.FC<Props> = ({
                         fill="none"
                       >
                         <defs>
-                          <linearGradient id="emaAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.10" />
+                          <linearGradient id="emaAreaGradPro" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.12" />
                             <stop offset="100%" stopColor="#38BDF8" stopOpacity="0.0" />
+                          </linearGradient>
+                          <linearGradient id="futureZoneBg" x1="0" y1="0" x2="1" y2="0">
+                            <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.07" />
+                            <stop offset="100%" stopColor="#38BDF8" stopOpacity="0.01" />
                           </linearGradient>
                         </defs>
 
-                        {/* Right Price Scale Column */}
-                        <rect
-                          x="298"
-                          y="0"
-                          width="62"
-                          height="200"
-                          fill="rgba(14,21,37,0.75)"
-                        />
-                        <line
-                          x1="298"
-                          y1="0"
-                          x2="298"
-                          y2="200"
-                          stroke="rgba(255,255,255,0.08)"
-                          strokeWidth="1"
-                        />
+                        {/* Subtle Future Projection Region Shading Before Reveal */}
+                        {!chartRevealed && (
+                          <rect
+                            x={freezeX}
+                            y="0"
+                            width={298 - freezeX}
+                            height="162"
+                            fill="url(#futureZoneBg)"
+                          />
+                        )}
 
-                        {/* Horizontal Grid Lines + Right-Axis Tabular Price Labels */}
+                        {/* Right Price Scale Column */}
+                        <rect x="298" y="0" width="62" height="200" fill="rgba(12,18,32,0.85)" />
+                        <line x1="298" y1="0" x2="298" y2="200" stroke="rgba(255,255,255,0.07)" strokeWidth="1" />
+
+                        {/* Horizontal Gridlines + Price Scale Ticks */}
                         {gridPriceRatios.map((ratio, idx) => {
                           const pVal = minPrice + priceRange * ratio;
                           const gy = priceToY(pVal);
-                          const collidesWithLevelPill = Math.abs(gy - levelY) < 13;
+                          const collidesWithLevelPill = Math.abs(gy - levelY) < 14;
+                          const collidesWithClosePill = Math.abs(gy - lastCloseY) < 13;
                           return (
                             <g key={`grid-${idx}`}>
                               <line
@@ -2489,15 +2063,15 @@ export const QuestsPage: React.FC<Props> = ({
                                 y1={gy}
                                 x2="298"
                                 y2={gy}
-                                stroke="rgba(255,255,255,0.04)"
+                                stroke="rgba(255,255,255,0.035)"
                                 strokeWidth="1"
                               />
-                              {!collidesWithLevelPill && (
+                              {!collidesWithLevelPill && !collidesWithClosePill && (
                                 <text
                                   x="304"
                                   y={gy + 3}
-                                  fill="#64748B"
-                                  fontSize="7.8"
+                                  fill="#52627A"
+                                  fontSize="7.6"
                                   fontWeight="700"
                                   fontFamily="monospace"
                                 >
@@ -2508,116 +2082,133 @@ export const QuestsPage: React.FC<Props> = ({
                           );
                         })}
 
-                        {/* Volume Pane Divider Line */}
-                        <line
-                          x1="6"
-                          y1="162"
-                          x2="298"
-                          y2="162"
-                          stroke="rgba(255,255,255,0.06)"
-                          strokeWidth="1"
-                        />
-                        <text
-                          x="304"
-                          y="182"
-                          fill="#475569"
-                          fontSize="7"
-                          fontWeight="700"
-                          fontFamily="monospace"
-                        >
+                        {/* Volume Divider */}
+                        <line x1="6" y1="162" x2="298" y2="162" stroke="rgba(255,255,255,0.05)" strokeWidth="1" />
+                        <text x="304" y="182" fill="#3E4D64" fontSize="6.8" fontWeight="800" fontFamily="monospace">
                           VOL
                         </text>
 
-                        {/* Subtle EMA Area Depth Fill */}
-                        {emaAreaPath && <path d={emaAreaPath} fill="url(#emaAreaGrad)" />}
+                        {/* EMA Depth Fill */}
+                        {emaAreaPath && <path d={emaAreaPath} fill="url(#emaAreaGradPro)" />}
 
-                        {/* Key Support or Resistance Line + Right-Axis Price Tag */}
+                        {/* Translucent Key Support / Resistance Liquidity Band + Crisp Dashed Line */}
+                        <rect
+                          x="6"
+                          y={levelY - 4.5}
+                          width="292"
+                          height="9"
+                          fill={isSupport ? '#0ECB81' : '#F6465D'}
+                          fillOpacity="0.08"
+                        />
                         <line
                           x1="6"
                           y1={levelY}
                           x2="298"
                           y2={levelY}
                           stroke={isSupport ? '#0ECB81' : '#F6465D'}
-                          strokeOpacity="0.8"
-                          strokeDasharray="4 3"
-                          strokeWidth="1.25"
+                          strokeOpacity="0.82"
+                          strokeDasharray="3.5 3"
+                          strokeWidth="1.15"
                         />
                         <text
-                          x="12"
-                          y={isSupport ? Math.min(157, levelY + 10.5) : Math.max(12, levelY - 4.5)}
+                          x="11"
+                          y={isSupport ? Math.min(156, levelY + 11.5) : Math.max(12, levelY - 5.5)}
                           fill={isSupport ? '#0ECB81' : '#F6465D'}
-                          fontSize="8"
+                          fontSize="7.8"
                           fontWeight="800"
+                          opacity="0.92"
                         >
                           {localizedChartText.levelLabel}
                         </text>
                         <rect
-                          x="299"
+                          x="300"
                           y={levelY - 6}
-                          width="58"
+                          width="56"
                           height="12"
-                          rx="2"
+                          rx="2.5"
                           fill={isSupport ? '#0ECB81' : '#F6465D'}
                         />
                         <text
                           x="328"
-                          y={levelY + 2.8}
+                          y={levelY + 2.7}
                           textAnchor="middle"
-                          fill="#080C14"
-                          fontSize="7.4"
+                          fill="#060A12"
+                          fontSize="7.3"
                           fontWeight="900"
                           fontFamily="monospace"
                         >
                           {formatNormalizedChartPrice(activeChart.levelLine.price, activeChart)}
                         </text>
 
-                        {/* Decision Separator Vertical Line + Minimal (?) Circle Before Reveal */}
+                        {/* Vertical Decision Horizon Divider + Minimal Diverging Future Guides */}
                         <line
                           x1={freezeX}
-                          y1="8"
+                          y1="6"
                           x2={freezeX}
-                          y2="194"
-                          stroke="rgba(255,255,255,0.16)"
-                          strokeDasharray="3 3"
+                          y2="195"
+                          stroke="rgba(56,189,248,0.28)"
+                          strokeDasharray="2.5 3"
                           strokeWidth="1"
                         />
-                        {!chartRevealed && (
-                          <g>
-                            <circle
-                              cx={(freezeX + 298) / 2}
-                              cy="84"
-                              r="13"
-                              fill="rgba(14,21,37,0.9)"
-                              stroke="rgba(56,189,248,0.38)"
-                              strokeWidth="1.2"
-                            />
-                            <text
-                              x={(freezeX + 298) / 2}
-                              y="89"
-                              textAnchor="middle"
-                              fill="#38BDF8"
-                              fontSize="14"
-                              fontWeight="900"
-                            >
-                              ؟
-                            </text>
-                          </g>
-                        )}
+                        {!chartRevealed && (() => {
+                          const lastSetupX = startX + (activeChart.candles.length - 1) * candleStep;
+                          const lastSetupY = priceToY(lastSetupCandle.close);
+                          const midFutureX = (freezeX + 294) / 2;
+                          return (
+                            <g>
+                              {/* Subtle Rising / Falling Projection Trajectories */}
+                              <path
+                                d={`M ${lastSetupX + 4} ${lastSetupY} Q ${freezeX + 16} ${Math.max(24, lastSetupY - 14)} ${286} ${Math.max(22, lastSetupY - 34)}`}
+                                stroke="#0ECB81"
+                                strokeOpacity="0.32"
+                                strokeWidth="1.2"
+                                strokeDasharray="3 3"
+                                fill="none"
+                              />
+                              <path
+                                d={`M ${lastSetupX + 4} ${lastSetupY} Q ${freezeX + 16} ${Math.min(144, lastSetupY + 14)} ${286} ${Math.min(146, lastSetupY + 34)}`}
+                                stroke="#F6465D"
+                                strokeOpacity="0.32"
+                                strokeWidth="1.2"
+                                strokeDasharray="3 3"
+                                fill="none"
+                              />
+                              <circle
+                                cx={midFutureX}
+                                cy={lastSetupY}
+                                r="11.5"
+                                fill="#0C1322"
+                                stroke="rgba(56,189,248,0.45)"
+                                strokeWidth="1.2"
+                              />
+                              <text
+                                x={midFutureX}
+                                y={lastSetupY + 4.2}
+                                textAnchor="middle"
+                                fill="#7DD3FC"
+                                fontSize="12"
+                                fontWeight="900"
+                              >
+                                ؟
+                              </text>
+                            </g>
+                          );
+                        })()}
 
-                        {/* Smooth EMA-20 Indicator Curve */}
+                        {/* Smooth EMA-20 Line */}
                         {emaPolylinePoints && (
                           <polyline
                             points={emaPolylinePoints}
                             fill="none"
                             stroke="#38BDF8"
-                            strokeWidth="1.35"
+                            strokeWidth="1.3"
                             strokeOpacity="0.85"
                             strokeLinecap="round"
                             strokeLinejoin="round"
                           />
                         )}
 
-                        {/* Clean Swing Touch-Point Rings (Zero Cluttered Boxes!) */}
+                        {/* Precision Swing Touch-Point Markers */}
                         {activeChart.touchPointIndices.map((tpIdx) => {
                           const tpCandle = activeChart.candles[tpIdx];
                           if (!tpCandle) return null;
@@ -2628,19 +2219,20 @@ export const QuestsPage: React.FC<Props> = ({
                               key={`tp-${tpIdx}`}
                               cx={tpX}
                               cy={tpY}
-                              r="4.5"
+                              r="4.2"
                               fill="none"
-                              stroke="#FFC83D"
+                              stroke="#FBBF24"
                               strokeOpacity="0.85"
                               strokeWidth="1.2"
                             />
                           );
                         })}
 
-                        {/* Bottom Volume Histogram Bars + Sharp Candlesticks */}
+                        {/* Volume Histogram + Sharp Institutional Candlesticks */}
                         {displayedCandles.map((c, idx) => {
                           const xCenter = startX + idx * candleStep;
                           const isBull = c.close >= c.open;
+                          const isRevealCandle = idx >= activeChart.candles.length;
                           const color = isBull ? '#0ECB81' : '#F6465D';
                           const yHigh = priceToY(c.high);
                           const yLow = priceToY(c.low);
@@ -2654,17 +2246,15 @@ export const QuestsPage: React.FC<Props> = ({
 
                           return (
                             <g key={`candle-${idx}`}>
-                              {/* Volume Bar */}
                               <rect
                                 x={xCenter - 2.6}
                                 y={volY}
                                 width="5.2"
                                 height={volHeight}
-                                rx="0.5"
+                                rx="0.6"
                                 fill={color}
-                                fillOpacity="0.32"
+                                fillOpacity={isRevealCandle ? '0.52' : '0.28'}
                               />
-                              {/* Candle Wick */}
                               <line
                                 x1={xCenter}
                                 y1={yHigh}
@@ -2673,87 +2263,179 @@ export const QuestsPage: React.FC<Props> = ({
                                 stroke={color}
                                 strokeWidth="1.2"
                               />
-                              {/* Candle Body */}
                               <rect
                                 x={xCenter - 2.9}
                                 y={yTop}
                                 width="5.8"
                                 height={bodyHeight}
-                                rx="0.6"
+                                rx="0.7"
                                 fill={color}
                               />
                             </g>
                           );
                         })}
 
-                        {/* Live Current Close Price Line & Dot */}
+                        {/* Live Current Close Price Dotted Line + Floating Axis Pill */}
                         <line
                           x1={startX + (displayedCandles.length - 1) * candleStep}
                           y1={lastCloseY}
                           x2="298"
                           y2={lastCloseY}
-                          stroke="#38BDF8"
-                          strokeOpacity="0.5"
+                          stroke="#94A3B8"
+                          strokeOpacity="0.55"
                           strokeDasharray="2 2"
                           strokeWidth="0.9"
                         />
                         <circle
                           cx={startX + (displayedCandles.length - 1) * candleStep}
                           cy={lastCloseY}
-                          r="2.4"
-                          fill="#38BDF8"
+                          r="2.6"
+                          fill="#FFFFFF"
+                          stroke="#38BDF8"
+                          strokeWidth="1.3"
                         />
+                        {Math.abs(lastCloseY - levelY) >= 13 && (
+                          <>
+                            <rect
+                              x="300"
+                              y={lastCloseY - 5.8}
+                              width="56"
+                              height="11.6"
+                              rx="2.5"
+                              fill="#1E293B"
+                              stroke="rgba(148,163,184,0.4)"
+                              strokeWidth="0.7"
+                            />
+                            <text
+                              x="328"
+                              y={lastCloseY + 2.6}
+                              textAnchor="middle"
+                              fill="#F8FAFC"
+                              fontSize="7.2"
+                              fontWeight="800"
+                              fontFamily="monospace"
+                            >
+                              {lastCloseFormatted}
+                            </text>
+                          </>
+                        )}
                       </svg>
                     </div>
                   </div>
 
-                  {/* Minimal Decision Buttons Directly Below Chart (Removed Extra Text Row!) */}
+                  {/* PRO EXECUTION DECISION DECK — رشد می‌کند (LONG) vs می‌ریزد (SHORT) */}
                   {!chartRevealed ? (
-                    <div className="grid grid-cols-2 gap-3 pt-0.5">
-                      <button
-                        type="button"
-                        data-testid="chart-predict-up-btn"
-                        disabled={isRebusLockedToday || isRebusExhaustedToday}
-                        onClick={() => handleSubmitChartPrediction('up')}
-                        className="min-h-[50px] px-4 rounded-2xl bg-gradient-to-b from-[#0ECB81]/25 to-[#0ECB81]/12 hover:from-[#0ECB81]/35 hover:to-[#0ECB81]/20 border border-[#0ECB81]/60 text-[#0ECB81] font-black text-[15px] flex items-center justify-center gap-2 shadow-[0_8px_20px_rgba(14,203,129,0.18)] active:scale-95 transition"
-                      >
-                        <span>{fp.chartPredictUpBtn}</span>
-                        <span className="text-xs">▲</span>
-                      </button>
+                    <div className="space-y-2.5 pt-0.5">
+                      <div className="flex items-center justify-between px-1">
+                        <span className="text-[12px] font-bold text-[#CBD5E1]">
+                          {lang === 'fa' ? 'حرکت بعدی بازار چیست؟' : 'Predict the next move:'}
+                        </span>
+                        <span className="text-[10.5px] font-bold text-[#6E809E]">
+                          {lang === 'fa' ? '۱ شانس در ۲۴ ساعت' : '1 chance / 24h'}
+                        </span>
+                      </div>
 
-                      <button
-                        type="button"
-                        data-testid="chart-predict-down-btn"
-                        disabled={isRebusLockedToday || isRebusExhaustedToday}
-                        onClick={() => handleSubmitChartPrediction('down')}
-                        className="min-h-[50px] px-4 rounded-2xl bg-gradient-to-b from-[#F6465D]/25 to-[#F6465D]/12 hover:from-[#F6465D]/35 hover:to-[#F6465D]/20 border border-[#F6465D]/60 text-[#F6465D] font-black text-[15px] flex items-center justify-center gap-2 shadow-[0_8px_20px_rgba(246,70,93,0.18)] active:scale-95 transition"
-                      >
-                        <span>{fp.chartPredictDownBtn}</span>
-                        <span className="text-xs">▼</span>
-                      </button>
+                      <div className="grid grid-cols-2 gap-3">
+                        {/* LONG / BULLISH — رشد می‌کند */}
+                        <button
+                          type="button"
+                          data-testid="chart-predict-up-btn"
+                          disabled={isRebusLockedToday || isRebusExhaustedToday}
+                          onClick={() => handleSubmitChartPrediction('up')}
+                          className="group relative rounded-2xl bg-gradient-to-b from-[#0C2D24] via-[#09241D] to-[#071A15] border border-[#0ECB81]/45 hover:border-[#0ECB81] px-3.5 py-3.5 text-center overflow-hidden shadow-[0_10px_24px_rgba(14,203,129,0.14)] active:scale-[0.97] transition"
+                        >
+                          <div
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-x-4 top-0 h-[1.5px] bg-gradient-to-r from-transparent via-[#0ECB81] to-transparent opacity-80"
+                          />
+                          <div className="flex flex-col items-center gap-2">
+                            <div className="w-11 h-11 rounded-xl bg-[#0ECB81]/15 border border-[#0ECB81]/35 flex items-center justify-center group-hover:scale-105 transition-transform">
+                              <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none">
+                                <path
+                                  d="M5 19.5 L11.5 13 L15.5 16.5 L23 8.5 M23 8.5 H17.5 M23 8.5 V14"
+                                  stroke="#0ECB81"
+                                  strokeWidth="2.4"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                />
+                              </svg>
+                            </div>
+                            <div>
+                              <div className="text-[14.5px] font-black text-white leading-tight">
+                                {lang === 'fa' ? 'رشد می‌کند' : fp.chartPredictUpBtn}
+                              </div>
+                              <div dir="ltr" className="text-[10px] font-extrabold text-[#0ECB81] tracking-wider mt-0.5 uppercase">
+                                {lang === 'fa' ? 'صعودی · LONG' : 'BULLISH · LONG'}
+                              </div>
+                            </div>
+                          </div>
+                        </button>
+
+                        {/* SHORT / BEARISH — می‌ریزد */}
+                        <button
+                          type="button"
+                          data-testid="chart-predict-down-btn"
+                          disabled={isRebusLockedToday || isRebusExhaustedToday}
+                          onClick={() => handleSubmitChartPrediction('down')}
+                          className="group relative rounded-2xl bg-gradient-to-b from-[#310E1A] via-[#260B14] to-[#1A080E] border border-[#F6465D]/45 hover:border-[#F6465D] px-3.5 py-3.5 text-center overflow-hidden shadow-[0_10px_24px_rgba(246,70,93,0.14)] active:scale-[0.97] transition"
+                        >
+                          <div
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-x-4 top-0 h-[1.5px] bg-gradient-to-r from-transparent via-[#F6465D] to-transparent opacity-80"
+                          />
+                          <div className="flex flex-col items-center gap-2">
+                            <div className="w-11 h-11 rounded-xl bg-[#F6465D]/15 border border-[#F6465D]/35 flex items-center justify-center group-hover:scale-105 transition-transform">
+                              <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none">
+                                <path
+                                  d="M5 8.5 L11.5 15 L15.5 11.5 L23 19.5 M23 19.5 H17.5 M23 19.5 V14"
+                                  stroke="#F6465D"
+                                  strokeWidth="2.4"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                />
+                              </svg>
+                            </div>
+                            <div>
+                              <div className="text-[14.5px] font-black text-white leading-tight">
+                                {lang === 'fa' ? 'می‌ریزد' : fp.chartPredictDownBtn}
+                              </div>
+                              <div dir="ltr" className="text-[10px] font-extrabold text-[#F6465D] tracking-wider mt-0.5 uppercase">
+                                {lang === 'fa' ? 'نزولی · SHORT' : 'BEARISH · SHORT'}
+                              </div>
+                            </div>
+                          </div>
+                        </button>
+                      </div>
                     </div>
                   ) : (
-                    <div className="space-y-2.5">
+                    <div className="space-y-3">
                       {predictionEval && (
                         <div
-                          className={`rounded-2xl px-3.5 py-2.5 border space-y-1 ${isRtl ? 'text-right' : 'text-left'} ${
+                          className={`rounded-2xl px-4 py-3 border space-y-1.5 ${isRtl ? 'text-right' : 'text-left'} ${
                             predictionEval.isCorrect
                               ? 'bg-[#0ECB81]/10 border-[#0ECB81]/35'
                               : 'bg-[#F6465D]/10 border-[#F6465D]/35'
                           }`}
                         >
-                          <div
-                            className={`text-[13.5px] font-black ${
-                              predictionEval.isCorrect ? 'text-[#0ECB81]' : 'text-[#F6465D]'
-                            }`}
-                          >
-                            {lang === 'fa'
-                              ? predictionEval.headlineFa
-                              : predictionEval.isCorrect
-                                ? fp.chartCorrectHeadline
-                                : fp.chartWrongHeadline}
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`text-[13.5px] font-black ${
+                                predictionEval.isCorrect ? 'text-[#0ECB81]' : 'text-[#F6465D]'
+                              }`}
+                            >
+                              {lang === 'fa'
+                                ? predictionEval.headlineFa
+                                : predictionEval.isCorrect
+                                  ? fp.chartCorrectHeadline
+                                  : fp.chartWrongHeadline}
+                            </span>
+                            {predictionEval.isCorrect && (
+                              <span dir="ltr" className="text-[11.5px] font-black font-mono-num text-amber-300">
+                                +{chartReward.toLocaleString('en-US')}
+                              </span>
+                            )}
                           </div>
-                          <p className="text-[11.5px] font-semibold text-[#E2E8F0] leading-relaxed">
+                          <p className="text-[11.5px] font-medium text-[#DCE6F5] leading-[1.7]">
                             {localizedChartText.postRevealAnalysis}
                           </p>
                         </div>
@@ -2772,7 +2454,7 @@ export const QuestsPage: React.FC<Props> = ({
                           setChartRevealed(false);
                           setChartModalStage('lesson');
                         }}
-                        className="w-full min-h-[48px] rounded-2xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-white font-black text-[14px] active:scale-[0.98] transition"
+                        className="w-full min-h-[46px] rounded-2xl bg-white/[0.08] hover:bg-white/[0.13] border border-white/12 text-white font-black text-[14px] active:scale-[0.98] transition"
                       >
                         {fp.closeBtn}
                       </button>
