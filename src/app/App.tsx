@@ -157,6 +157,8 @@ export const App: React.FC = () => {
   const streakDay = useGameStore((s) => s.streakDay);
   const starsSpentTotal = useGameStore((s) => s.starsSpentTotal);
   const telegramId = useGameStore((s) => s.telegramId);
+  const isServerVerifiedOwner = useGameStore((s) => s.isServerVerifiedOwner);
+  const botOwnerConfig = useGameStore((s) => s.botOwnerConfig);
   const isTelegramPremium = useGameStore((s) => s.isTelegramPremium);
   const botNotificationsEnabled = useGameStore((s) => s.botNotificationsEnabled);
   const accountAgeYears = useGameStore((s) => s.accountAgeYears);
@@ -1459,6 +1461,26 @@ export const App: React.FC = () => {
           </div>
         );
       })()}
+
+      {/* GLOBAL MAINTENANCE MODE OVERLAY (Owner remains unblocked so they can manage & turn it off) */}
+      {Boolean(botOwnerConfig?.maintenanceMode) && !isServerVerifiedOwner && (
+        <div
+          dir={isRtl ? 'rtl' : 'ltr'}
+          className="fixed inset-0 z-[115] bg-[#070B14]/95 backdrop-blur-md flex items-center justify-center p-6 text-center select-none"
+        >
+          <div className="w-full max-w-xs rounded-3xl bg-[#131C2E] border border-amber-400/35 p-6 space-y-3 shadow-[0_24px_60px_rgba(0,0,0,0.9)]">
+            <div className="text-3xl">🛠️</div>
+            <h2 className="text-[17px] font-black text-white">
+              {lang === 'fa' ? 'در حال بروزرسانی سرورها' : 'Scheduled Server Upgrade'}
+            </h2>
+            <p className="text-[12.5px] font-semibold text-slate-300 leading-relaxed">
+              {lang === 'fa'
+                ? 'امپراتوری RatsRace در حال ارتقای ظرفیت سرور است. تمام سکه‌ها و امتیازات شما کاملاً امن هستند — چند دقیقه دیگر برگردید!'
+                : 'RatsRace is upgrading server capacity. All your coins & progress are 100% safe — check back shortly!'}
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* MODAL 8, 8B, 9: Lazy-loaded Modals wrapped in Suspense */}
       <Suspense fallback={null}>

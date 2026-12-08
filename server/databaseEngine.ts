@@ -1,8 +1,11 @@
 import { DatabaseSync, StatementSync } from 'node:sqlite';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  AdminAuditLogEntry,
   BotOwnerConfig,
+  BroadcastAudienceSegment,
   DEFAULT_BOT_OWNER_CONFIG,
   EducationalVideoItem,
   INITIAL_PROMO_CODES,
@@ -10,6 +13,7 @@ import {
   ManagedBotUser,
   ManagedUserStatus,
   OwnerPromoCode,
+  ServerSnapshotManifest,
   SponsorQuestConfig,
 } from '../src/shared/lib/botOwnerEngine';
 import { HypeSubmissionRecord } from '../src/shared/lib/hypeZoneEngine';
@@ -369,6 +373,23 @@ export class RatsRaceDatabaseEngine {
         value_json TEXT NOT NULL,
         updated_at_ms INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS admin_audit_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        actor_label TEXT NOT NULL,
+        action TEXT NOT NULL,
+        detail TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_time
+        ON admin_audit_logs(created_at_ms DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_users_live_activity
+        ON users(is_seeded_bot, updated_at_ms DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_users_high_risk
+        ON users(is_seeded_bot, anti_cheat_risk_score DESC, status);
     `);
 
     // Idempotent live schema migration for existing production SQLite databases
@@ -1948,6 +1969,7 @@ export class RatsRaceDatabaseEngine {
 
   public getAdminUsersPage(params: {
     searchQuery: string;
+    filter?: 'all' | 'top_whales' | 'high_risk' | 'restricted_banned';
     offset: number;
     limit: number;
   }): { users: StoredUserRecord[]; total: number; hasMore: boolean } {
@@ -1955,11 +1977,27 @@ export class RatsRaceDatabaseEngine {
     const safeLimit = Math.max(1, Math.min(500, params.limit));
     const safeOffset = Math.max(0, params.offset);
     const q = params.searchQuery.trim().toLowerCase();
+    const filter = params.filter || 'all';
 
     let total = 0;
     let rows: Array<Record<string, unknown>> = [];
 
     if (q) {
+      // O(1) direct numeric Telegram ID lookup first (100M+ scale fast path)
+      const numericOnly = q.replace(/[^\d]/g, '');
+      if (numericOnly.length >= 5 && numericOnly === q.replace(/^#/, '')) {
+        const exactRow = this.db
+          .prepare('SELECT * FROM users WHERE telegram_id = ? AND is_seeded_bot = 0 LIMIT 1')
+          .get(Number(numericOnly)) as Record<string, unknown> | undefined;
+        if (exactRow) {
+          return {
+            users: [this.mapRowToUser(exactRow)],
+            total: 1,
+            hasMore: false,
+          };
+        }
+      }
+
       const likePat = `%${q.replace(/[%_]/g, '')}%`;
       total = (
         this.db
@@ -1990,6 +2028,40 @@ export class RatsRaceDatabaseEngine {
         .all(likePat, likePat, likePat, likePat, safeLimit, safeOffset) as Array<
         Record<string, unknown>
       >;
+    } else if (filter === 'high_risk') {
+      total = (
+        this.db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM users
+             WHERE is_seeded_bot = 0 AND anti_cheat_risk_score >= 50`
+          )
+          .get() as { cnt: number }
+      ).cnt;
+      rows = this.db
+        .prepare(
+          `SELECT * FROM users
+           WHERE is_seeded_bot = 0 AND anti_cheat_risk_score >= 50
+           ORDER BY anti_cheat_risk_score DESC, updated_at_ms DESC
+           LIMIT ? OFFSET ?`
+        )
+        .all(safeLimit, safeOffset) as Array<Record<string, unknown>>;
+    } else if (filter === 'restricted_banned') {
+      total = (
+        this.db
+          .prepare(
+            `SELECT COUNT(*) AS cnt FROM users
+             WHERE is_seeded_bot = 0 AND status IN ('restricted', 'banned')`
+          )
+          .get() as { cnt: number }
+      ).cnt;
+      rows = this.db
+        .prepare(
+          `SELECT * FROM users
+           WHERE is_seeded_bot = 0 AND status IN ('restricted', 'banned')
+           ORDER BY updated_at_ms DESC
+           LIMIT ? OFFSET ?`
+        )
+        .all(safeLimit, safeOffset) as Array<Record<string, unknown>>;
     } else {
       total = (
         this.db
@@ -2663,6 +2735,319 @@ export class RatsRaceDatabaseEngine {
       }));
     this.stmts.setKv.run('educational_videos', JSON.stringify(clean), Date.now());
     return clean;
+  }
+
+  // =========================================================================
+  // 100M+ SCALE LIVEOPS: TELEMETRY, AUDIT LOG, ANTI-SYBIL, SNAPSHOT & PROMOS
+  // =========================================================================
+
+  public recordAuditLog(actorLabel: string, action: string, detail: string): AdminAuditLogEntry {
+    const now = Date.now();
+    const safeActor = String(actorLabel || 'Owner').slice(0, 64);
+    const safeAction = String(action || 'UPDATE').slice(0, 64);
+    const safeDetail = String(detail || '').slice(0, 280);
+    const info = this.db
+      .prepare(
+        `INSERT INTO admin_audit_logs (actor_label, action, detail, created_at_ms)
+         VALUES (?, ?, ?, ?)`
+      )
+      .run(safeActor, safeAction, safeDetail, now);
+    // Keep audit table bounded to latest 5,000 events
+    this.db
+      .prepare(
+        `DELETE FROM admin_audit_logs
+         WHERE id NOT IN (SELECT id FROM admin_audit_logs ORDER BY id DESC LIMIT 5000)`
+      )
+      .run();
+    return {
+      id: Number(info.lastInsertRowid) || 0,
+      actorLabel: safeActor,
+      action: safeAction,
+      detail: safeDetail,
+      createdAtMs: now,
+    };
+  }
+
+  public getRecentAuditLogs(limit = 40): AdminAuditLogEntry[] {
+    const safeLimit = Math.max(1, Math.min(200, Math.floor(limit) || 40));
+    const rows = this.db
+      .prepare(
+        `SELECT id, actor_label, action, detail, created_at_ms
+         FROM admin_audit_logs
+         ORDER BY id DESC
+         LIMIT ?`
+      )
+      .all(safeLimit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: Number(r.id) || 0,
+      actorLabel: String(r.actor_label || 'Owner'),
+      action: String(r.action || ''),
+      detail: String(r.detail || ''),
+      createdAtMs: Number(r.created_at_ms) || 0,
+    }));
+  }
+
+  public getLivePulseStats(nowMs = Date.now()): {
+    totalUsers: number;
+    activeUsers: number;
+    bannedUsers: number;
+    restrictedUsers: number;
+    vipUsers: number;
+    walletsConnectedCount: number;
+    totalStarsSpent: number;
+    starsRevenue24h: number;
+    verifiedStarsOrdersCount: number;
+    verifiedOnchainTxCount: number;
+    onlineNowCount: number;
+    dauCount: number;
+    newUsersTodayCount: number;
+    highRiskUsersCount: number;
+    pendingBatchSyncs: number;
+  } {
+    this.flushPendingSyncsNow();
+    const base = this.getDashboardStats();
+    const fiveMinAgo = nowMs - 5 * 60_000;
+    const oneDayAgo = nowMs - 24 * 3600_000;
+    const todayIso = new Date(nowMs).toISOString().slice(0, 10);
+
+    const pulse = this.db
+      .prepare(
+        `SELECT
+           SUM(CASE WHEN updated_at_ms >= ? AND status != 'banned' THEN 1 ELSE 0 END) AS online_now,
+           SUM(CASE WHEN updated_at_ms >= ? AND status != 'banned' THEN 1 ELSE 0 END) AS dau_24h,
+           SUM(CASE WHEN joined_date_iso = ? THEN 1 ELSE 0 END) AS new_today,
+           SUM(CASE WHEN status = 'restricted' THEN 1 ELSE 0 END) AS restricted_cnt,
+           SUM(CASE WHEN anti_cheat_risk_score >= 70 AND status NOT IN ('banned', 'restricted') THEN 1 ELSE 0 END) AS high_risk_cnt
+         FROM users
+         WHERE is_seeded_bot = 0`
+      )
+      .get(fiveMinAgo, oneDayAgo, todayIso) as Record<string, unknown>;
+
+    const stars24h = (
+      this.db
+        .prepare(
+          `SELECT COALESCE(SUM(stars_amount), 0) AS total_24h
+           FROM stars_orders
+           WHERE status IN ('paid', 'claimed') AND COALESCE(paid_at_ms, created_at_ms) >= ?`
+        )
+        .get(oneDayAgo) as { total_24h?: number } | undefined
+    )?.total_24h;
+
+    return {
+      totalUsers: base.totalUsers,
+      activeUsers: base.activeUsers,
+      bannedUsers: base.bannedUsers,
+      restrictedUsers: Number(pulse?.restricted_cnt) || 0,
+      vipUsers: base.vipUsers,
+      walletsConnectedCount: base.walletsConnectedCount,
+      totalStarsSpent: base.totalStarsSpent,
+      starsRevenue24h: Number(stars24h) || 0,
+      verifiedStarsOrdersCount: base.verifiedStarsOrdersCount,
+      verifiedOnchainTxCount: base.verifiedOnchainTxCount,
+      onlineNowCount: Number(pulse?.online_now) || 0,
+      dauCount: Number(pulse?.dau_24h) || 0,
+      newUsersTodayCount: Number(pulse?.new_today) || 0,
+      highRiskUsersCount: Number(pulse?.high_risk_cnt) || 0,
+      pendingBatchSyncs: this.pendingUserSyncs.size,
+    };
+  }
+
+  public bulkAntiSybilAction(params: {
+    minRiskScore?: number;
+    action: 'shadow_ban' | 'ban';
+  }): { affectedCount: number } {
+    this.flushPendingSyncsNow();
+    const threshold = Math.max(50, Math.min(100, Math.floor(params.minRiskScore ?? 70)));
+    const nextStatus: ManagedUserStatus = params.action === 'ban' ? 'banned' : 'restricted';
+    const reasonFa =
+      params.action === 'ban'
+        ? 'مسدودسازی گروهی ضدسیبیل (ریسک بالا)'
+        : 'Shadow-Ban: حذف بی‌سروصدا از سهم ایردراپ (ضدسیبیل)';
+    const untilLabel = params.action === 'ban' ? 'دائمی' : 'تا اسنپ‌شات ایردراپ';
+    const now = Date.now();
+
+    const result = this.db
+      .prepare(
+        `UPDATE users
+         SET status = ?,
+             restriction_reason_fa = ?,
+             restricted_until_iso = ?,
+             updated_at_ms = ?
+         WHERE is_seeded_bot = 0
+           AND anti_cheat_risk_score >= ?
+           AND status NOT IN ('banned', 'restricted')`
+      )
+      .run(nextStatus, reasonFa, untilLabel, now, threshold);
+
+    this.invalidateReadCaches();
+    return { affectedCount: Number(result.changes) || 0 };
+  }
+
+  public getSegmentedBroadcastTargets(params: {
+    segment: BroadcastAudienceSegment;
+    targetLang?: string;
+    limit?: number;
+    nowMs?: number;
+  }): Array<{ telegramId: number; displayName: string; langCode: string }> {
+    this.flushPendingSyncsNow();
+    const safeLimit = Math.max(1, Math.min(50_000, Math.floor(params.limit || 20_000)));
+    const nowMs = params.nowMs ?? Date.now();
+
+    let extraWhere = '';
+    const sqlArgs: Array<string | number> = [];
+
+    if (params.segment === 'inactive_3d') {
+      extraWhere = 'AND updated_at_ms <= ?';
+      sqlArgs.push(nowMs - 3 * 86_400_000);
+    } else if (params.segment === 'wallet_connected') {
+      extraWhere = "AND wallet_address IS NOT NULL AND LENGTH(wallet_address) > 10";
+    } else if (params.segment === 'lang' && params.targetLang) {
+      extraWhere = 'AND lang_code = ?';
+      sqlArgs.push(normalizeLanguageCode(params.targetLang, 'fa'));
+    }
+
+    sqlArgs.push(safeLimit);
+
+    const rows = this.db
+      .prepare(
+        `SELECT telegram_id, display_name, username, lang_code
+         FROM users
+         WHERE is_seeded_bot = 0
+           AND telegram_id > 0
+           AND telegram_id < 7200000000
+           AND notifications_enabled = 1
+           AND bot_dm_reachable = 1
+           AND status != 'banned'
+           ${extraWhere}
+         ORDER BY updated_at_ms DESC
+         LIMIT ?`
+      )
+      .all(...sqlArgs) as Array<Record<string, unknown>>;
+
+    return rows.map((r) => ({
+      telegramId: Number(r.telegram_id),
+      displayName: String(r.display_name || r.username || 'Racer'),
+      langCode: normalizeLanguageCode(String(r.lang_code || 'fa'), 'fa'),
+    }));
+  }
+
+  public runServerSnapshotJob(): ServerSnapshotManifest {
+    this.flushPendingSyncsNow();
+    const now = Date.now();
+    const cfg = this.getBotOwnerConfig();
+
+    const row = this.db
+      .prepare(
+        `SELECT
+           COUNT(*) AS total_real,
+           SUM(CASE WHEN status NOT IN ('banned', 'restricted') AND anti_cheat_risk_score < 70 THEN 1 ELSE 0 END) AS eligible_cnt,
+           SUM(CASE WHEN status IN ('banned', 'restricted') OR anti_cheat_risk_score >= 70 THEN 1 ELSE 0 END) AS disq_cnt,
+           SUM(CASE WHEN wallet_address IS NOT NULL AND LENGTH(wallet_address) > 10 AND status NOT IN ('banned', 'restricted') THEN 1 ELSE 0 END) AS wallets_cnt,
+           COALESCE(SUM(CASE WHEN status NOT IN ('banned', 'restricted') THEN stars_spent ELSE 0 END), 0) AS stars_total,
+           COALESCE(SUM(CASE WHEN status NOT IN ('banned', 'restricted') THEN balance_coins ELSE 0 END), 0) AS coins_total
+         FROM users
+         WHERE is_seeded_bot = 0`
+      )
+      .get() as Record<string, unknown>;
+
+    const totalRealUsers = Number(row?.total_real) || 0;
+    const eligibleUsers = Number(row?.eligible_cnt) || 0;
+    const disqualifiedOrRiskyUsers = Number(row?.disq_cnt) || 0;
+    const walletsConnected = Number(row?.wallets_cnt) || 0;
+    const totalStarsSpent = Number(row?.stars_total) || 0;
+    const coinsTotal = Number(row?.coins_total) || 0;
+
+    const createdAtIso = new Date(now).toISOString();
+    const hashPayload = `${createdAtIso}|${totalRealUsers}|${eligibleUsers}|${disqualifiedOrRiskyUsers}|${walletsConnected}|${totalStarsSpent}|${coinsTotal}`;
+    const integrityHashSha256 = crypto.createHash('sha256').update(hashPayload).digest('hex');
+
+    const manifest: ServerSnapshotManifest = {
+      id: `snap_${now}`,
+      createdAtIso,
+      airdropPhase: cfg.airdropPhase || 'mining',
+      totalRealUsers,
+      eligibleUsers,
+      disqualifiedOrRiskyUsers,
+      walletsConnected,
+      totalStarsSpent,
+      integrityHashSha256,
+    };
+
+    this.stmts.setKv.run('latest_snapshot_manifest', JSON.stringify(manifest), now);
+    return manifest;
+  }
+
+  public getLatestSnapshotManifest(): ServerSnapshotManifest | null {
+    const row = this.stmts.getKv.get('latest_snapshot_manifest') as
+      | { value_json?: string }
+      | undefined;
+    if (!row?.value_json) return null;
+    try {
+      return JSON.parse(row.value_json) as ServerSnapshotManifest;
+    } catch {
+      return null;
+    }
+  }
+
+  public upsertPromoCode(promo: OwnerPromoCode): OwnerPromoCode[] {
+    const cleanCode = String(promo.code || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '');
+    if (cleanCode.length < 3) return this.getPromoCodes();
+
+    this.db
+      .prepare(
+        `INSERT INTO promo_codes (code, id, reward_coins, max_uses, used_count, is_active, created_at_iso)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(code) DO UPDATE SET
+           reward_coins = excluded.reward_coins,
+           max_uses = excluded.max_uses,
+           is_active = excluded.is_active`
+      )
+      .run(
+        cleanCode,
+        promo.id || `promo_${Date.now()}`,
+        Math.max(1_000, Math.floor(Number(promo.rewardCoins) || 250_000)),
+        Math.max(1, Math.floor(Number(promo.maxUses) || 1000)),
+        Math.max(0, Math.floor(Number(promo.usedCount) || 0)),
+        promo.isActive === false ? 0 : 1,
+        promo.createdAtIso || new Date().toISOString().slice(0, 10)
+      );
+    return this.getPromoCodes();
+  }
+
+  public deletePromoCode(rawCode: string): OwnerPromoCode[] {
+    const cleanCode = String(rawCode || '')
+      .trim()
+      .toUpperCase();
+    if (cleanCode) {
+      this.db.prepare('DELETE FROM promo_codes WHERE code = ?').run(cleanCode);
+    }
+    return this.getPromoCodes();
+  }
+
+  public incrementSponsorQuestCompletion(
+    questId: string
+  ): { ok: boolean; quest?: SponsorQuestConfig; capReached?: boolean } {
+    const list = this.getSponsorQuests();
+    const idx = list.findIndex((q) => q && q.id === questId);
+    if (idx < 0) return { ok: false };
+
+    const target = list[idx];
+    const nextCount = (Number(target.currentCompletionsCount) || 0) + 1;
+    const cap = Number(target.maxCompletionsCap) || 0;
+    const capReached = cap > 0 && nextCount >= cap;
+
+    const updatedQuest: SponsorQuestConfig = {
+      ...target,
+      currentCompletionsCount: nextCount,
+      isPaused: capReached ? true : target.isPaused,
+    };
+    const nextList = [...list];
+    nextList[idx] = updatedQuest;
+    this.saveSponsorQuests(nextList);
+    return { ok: true, quest: updatedQuest, capReached };
   }
 
   public close(): void {

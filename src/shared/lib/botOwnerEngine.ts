@@ -240,6 +240,7 @@ export interface SponsorQuestConfig {
   minLevelRequired: number;
   maxCompletionsCap: number; // 0 = unlimited
   currentCompletionsCount: number;
+  targetLanguages?: string[]; // empty or ['all'] = global across all 15 languages
   isPinnedVIP: boolean;
   isPaused?: boolean;
 }
@@ -354,6 +355,52 @@ export interface BroadcastHistoryItem {
   sentAtIso: string;
 }
 
+export type AdminTeamRole = 'sponsor_manager' | 'moderator';
+
+export interface AdminTeamMember {
+  id: string;
+  telegramId: number;
+  label: string;
+  role: AdminTeamRole;
+  addedAtIso: string;
+}
+
+export interface AdminAuditLogEntry {
+  id: number;
+  actorLabel: string;
+  action: string;
+  detail: string;
+  createdAtMs: number;
+}
+
+export type BroadcastAudienceSegment = 'all' | 'inactive_3d' | 'wallet_connected' | 'lang';
+
+export interface BroadcastCampaignStatus {
+  id: string;
+  status: 'running' | 'paused' | 'completed' | 'cancelled';
+  segment: BroadcastAudienceSegment;
+  targetLang?: string;
+  message: string;
+  bonusCoins: number;
+  totalTargets: number;
+  sentCount: number;
+  failedCount: number;
+  startedAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface ServerSnapshotManifest {
+  id: string;
+  createdAtIso: string;
+  airdropPhase: AirdropPhase;
+  totalRealUsers: number;
+  eligibleUsers: number;
+  disqualifiedOrRiskyUsers: number;
+  walletsConnected: number;
+  totalStarsSpent: number;
+  integrityHashSha256: string;
+}
+
 export interface BotOwnerConfig {
   envOwnerHandle: string;
   botUsername: string;
@@ -369,13 +416,19 @@ export interface BotOwnerConfig {
   dailyYoutubeCode: string;
   dailyComboRoiPercent: number;
   dailyStockComboOverrideIds?: string[];
-  // Extended anti-cheat & module switches
+  // Extended anti-cheat & module kill switches (100M+ LiveOps)
   antiCheatAutoBanEnabled?: boolean;
   maxAllowedTapsPerSec?: number;
   blockMultiAccountIp?: boolean;
   pvpArenaEnabled?: boolean;
   stockExchangeEnabled?: boolean;
   luckyBoxesEnabled?: boolean;
+  starsStoreEnabled?: boolean;
+  walletConnectEnabled?: boolean;
+  sponsorQuestsEnabled?: boolean;
+  referralsEnabled?: boolean;
+  excludeOwnerFromLeaderboard?: boolean;
+  adminTeamMembers?: AdminTeamMember[];
   revealFinalEligibilityRules?: boolean;
   airdropWeightPphPercent?: number;
   airdropWeightLevelPercent?: number;
@@ -444,6 +497,12 @@ export const DEFAULT_BOT_OWNER_CONFIG: BotOwnerConfig = {
   pvpArenaEnabled: true,
   stockExchangeEnabled: true,
   luckyBoxesEnabled: true,
+  starsStoreEnabled: true,
+  walletConnectEnabled: true,
+  sponsorQuestsEnabled: true,
+  referralsEnabled: true,
+  excludeOwnerFromLeaderboard: true,
+  adminTeamMembers: [],
   revealFinalEligibilityRules: false,
   airdropWeightPphPercent: 45,
   airdropWeightLevelPercent: 25,
@@ -1191,6 +1250,7 @@ export function createSponsorQuestItem(params: {
   endDateIso?: string;
   minLevelRequired?: number;
   maxCompletionsCap?: number;
+  targetLanguages?: string[];
   isPinnedVIP?: boolean;
 }): SponsorQuestConfig | null {
   const cleanTitle = params.titleFa.trim();
@@ -1235,6 +1295,10 @@ export function createSponsorQuestItem(params: {
     minLevelRequired: Math.max(1, Math.min(10, Math.round(Number(params.minLevelRequired) || 1))),
     maxCompletionsCap: Math.max(0, Math.round(Number(params.maxCompletionsCap) || 0)),
     currentCompletionsCount: 0,
+    targetLanguages:
+      Array.isArray(params.targetLanguages) && params.targetLanguages.length > 0
+        ? params.targetLanguages.map((l) => String(l).trim().toLowerCase()).filter(Boolean)
+        : ['all'],
     isPinnedVIP: Boolean(params.isPinnedVIP),
     isPaused: false,
   };

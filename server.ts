@@ -40,6 +40,8 @@ import {
   verifyTelegramWebhookSecret,
 } from './src/shared/lib/securityEngine';
 import {
+  BroadcastAudienceSegment,
+  BroadcastCampaignStatus,
   evaluateShouldTriggerAutoSnapshot,
   isAuthorizedNumericOwnerId,
   ManagedUserStatus,
@@ -517,6 +519,127 @@ async function startWorkerServer(): Promise<void> {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
+  // Rolling LiveOps Server Health Telemetry (O(1) memory)
+  const serverHealthMetrics = {
+    totalApiRequests: 0,
+    error5xxCount: 0,
+    latencyRingMs: [] as number[],
+  };
+
+  const getPrimaryNumericOwnerId = (): number | null => {
+    const raw = String(
+      process.env.OWNER || process.env.VITE_OWNER || process.env.VITE_OWNER_TELEGRAM_ID || ''
+    ).trim();
+    const parts = raw
+      .split(',')
+      .map((s) => s.trim().replace(/[^\d]/g, ''))
+      .filter((s) => s.length >= 5);
+    return parts.length > 0 ? Number(parts[0]) : null;
+  };
+
+  const notifyOwnerSecurityAlert = (title: string, detail: string): void => {
+    const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+    const ownerId = getPrimaryNumericOwnerId();
+    if (!botToken || !ownerId) return;
+    const text = `🛡️ <b>RatsRace Security Alert</b>\n\n<b>${title}</b>\n${detail}\n\n🕒 <code>${new Date().toISOString()}</code>`;
+    void fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: ownerId,
+        text,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+      }),
+    }).catch(() => {});
+  };
+
+  // Non-Blocking Background Broadcast Campaign Queue (100M+ Scale Safe: Pause / Resume / Cancel)
+  let activeBroadcastCampaign: BroadcastCampaignStatus | null = null;
+  let broadcastTargetsQueue: Array<{ telegramId: number; displayName: string; langCode: string }> = [];
+  let broadcastCursorIndex = 0;
+  let broadcastWorkerRunning = false;
+
+  const pumpBroadcastQueueWorker = async (): Promise<void> => {
+    if (broadcastWorkerRunning) return;
+    broadcastWorkerRunning = true;
+    try {
+      const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+      const publicAppUrl = (process.env.PUBLIC_APP_URL || process.env.APP_URL || '').trim();
+
+      while (activeBroadcastCampaign && activeBroadcastCampaign.status === 'running') {
+        if (broadcastCursorIndex >= broadcastTargetsQueue.length) {
+          activeBroadcastCampaign.status = 'completed';
+          activeBroadcastCampaign.updatedAtMs = Date.now();
+          dbEngine.recordAuditLog(
+            'Owner',
+            'BROADCAST_COMPLETED',
+            `ارسال کامل شد: ${activeBroadcastCampaign.sentCount} موفق / ${activeBroadcastCampaign.failedCount} ناموفق`
+          );
+          break;
+        }
+
+        const target = broadcastTargetsQueue[broadcastCursorIndex++];
+        if (!botToken) {
+          activeBroadcastCampaign.failedCount += 1;
+          activeBroadcastCampaign.updatedAtMs = Date.now();
+          continue;
+        }
+
+        const cfg = dbEngine.getBotOwnerConfig();
+        const payload = buildLocalizedOwnerBroadcastPayload({
+          lang: target.langCode,
+          message: activeBroadcastCampaign.message,
+          bonusCoins: activeBroadcastCampaign.bonusCoins,
+          appUrl: publicAppUrl,
+          botUsername: cfg.botUsername,
+        });
+
+        try {
+          let resp = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ chat_id: target.telegramId, ...payload }),
+          });
+
+          if (resp.status === 429) {
+            const errJson = (await resp.json().catch(() => null)) as {
+              parameters?: { retry_after?: number };
+            } | null;
+            const retryMs = Math.min(
+              10_000,
+              Math.max(1500, (Number(errJson?.parameters?.retry_after) || 2) * 1000)
+            );
+            await new Promise((r) => setTimeout(r, retryMs));
+            if (activeBroadcastCampaign?.status !== 'running') break;
+            resp = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ chat_id: target.telegramId, ...payload }),
+            });
+          }
+
+          if (resp.ok) {
+            activeBroadcastCampaign.sentCount += 1;
+          } else {
+            activeBroadcastCampaign.failedCount += 1;
+            if (resp.status === 403 || resp.status === 400) {
+              dbEngine.markBotDmReachable(target.telegramId, false);
+            }
+          }
+        } catch {
+          activeBroadcastCampaign.failedCount += 1;
+        }
+
+        activeBroadcastCampaign.updatedAtMs = Date.now();
+        // ~24 msg/sec pacing under Telegram's 30 msg/sec broadcast limit
+        await new Promise((r) => setTimeout(r, 42));
+      }
+    } finally {
+      broadcastWorkerRunning = false;
+    }
+  };
+
   // 0. Dynamic TON Connect 2.0 Manifest (Works on ANY domain automatically + Permissive Wallet Bridge CORS)
   app.get('/tonconnect-manifest.json', (req, res) => {
     const proto =
@@ -542,6 +665,20 @@ async function startWorkerServer(): Promise<void> {
   app.use((req, res, next) => {
     const startHr = process.hrtime.bigint();
     const isProd = process.env.NODE_ENV === 'production';
+
+    if (req.path.startsWith('/api/')) {
+      res.on('finish', () => {
+        const elapsedMs = Number(process.hrtime.bigint() - startHr) / 1_000_000;
+        serverHealthMetrics.totalApiRequests += 1;
+        if (res.statusCode >= 500) {
+          serverHealthMetrics.error5xxCount += 1;
+        }
+        serverHealthMetrics.latencyRingMs.push(elapsedMs);
+        if (serverHealthMetrics.latencyRingMs.length > 200) {
+          serverHealthMetrics.latencyRingMs.shift();
+        }
+      });
+    }
 
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-DNS-Prefetch-Control', 'off');
@@ -1936,6 +2073,301 @@ async function startWorkerServer(): Promise<void> {
     });
   });
 
+  // 10E. 100M+ Scale Non-Blocking Broadcast Queue (Segmented + Test Preview + Pause/Resume/Cancel)
+  app.get('/api/owner/broadcast/status', (req, res) => {
+    if (!isRequestAdminAuthorized(req)) {
+      res.status(401).json({ ok: false, code: 'ADMIN_AUTH_REQUIRED' });
+      return;
+    }
+    res.json({
+      ok: true,
+      campaign: activeBroadcastCampaign,
+      botTokenConfigured: Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim()),
+    });
+  });
+
+  app.post('/api/owner/broadcast/test', async (req, res) => {
+    if (!isRequestAdminAuthorized(req)) {
+      res.status(401).json({ ok: false, code: 'ADMIN_AUTH_REQUIRED' });
+      return;
+    }
+    const rawMessage = typeof req.body?.message === 'string' ? req.body.message.trim().slice(0, 2000) : '';
+    const bonusCoins = Math.max(0, Math.min(500_000_000, Math.floor(Number(req.body?.bonusCoins) || 0)));
+    const langCode = sanitizeUserText(req.body?.lang || 'fa', 10) || 'fa';
+    const ownerTid =
+      Number(sanitizeUserText(req.body?.telegramId, 32).replace(/[^\d]/g, '') || '0') ||
+      getPrimaryNumericOwnerId() ||
+      0;
+
+    if (!rawMessage) {
+      res.status(400).json({ ok: false, errorFa: 'متن پیام برای تست خالی است.' });
+      return;
+    }
+    const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+    if (!botToken || !ownerTid) {
+      res.status(400).json({ ok: false, errorFa: 'توکن بات یا آیدی عددی مالک در سرور تنظیم نشده است.' });
+      return;
+    }
+    const cfg = dbEngine.getBotOwnerConfig();
+    const publicAppUrl = (process.env.PUBLIC_APP_URL || process.env.APP_URL || '').trim();
+    const payload = buildLocalizedOwnerBroadcastPayload({
+      lang: langCode,
+      message: `[پیش‌نمایش تست]\n${rawMessage}`,
+      bonusCoins,
+      appUrl: publicAppUrl,
+      botUsername: cfg.botUsername,
+    });
+    try {
+      const resp = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: ownerTid, ...payload }),
+      });
+      if (!resp.ok) {
+        res.status(400).json({ ok: false, errorFa: 'ارسال نشد؛ ابتدا ربات را در پی‌وی تلگرام /start کنید.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ ok: false, errorFa: 'خطا در اتصال به API تلگرام.' });
+    }
+  });
+
+  app.post('/api/owner/broadcast/start', (req, res) => {
+    if (!isRequestAdminAuthorized(req)) {
+      res.status(401).json({ ok: false, code: 'ADMIN_AUTH_REQUIRED' });
+      return;
+    }
+    if (activeBroadcastCampaign && activeBroadcastCampaign.status === 'running') {
+      res.status(409).json({
+        ok: false,
+        errorFa: 'یک کمپین همگانی همین الان در حال ارسال است؛ ابتدا آن را متوقف یا لغو کنید.',
+        campaign: activeBroadcastCampaign,
+      });
+      return;
+    }
+    const rawMessage = typeof req.body?.message === 'string' ? req.body.message.trim().slice(0, 2000) : '';
+    const bonusCoins = Math.max(0, Math.min(500_000_000, Math.floor(Number(req.body?.bonusCoins) || 0)));
+    const rawSeg = String(req.body?.segment || 'all');
+    const segment: BroadcastAudienceSegment =
+      rawSeg === 'inactive_3d' || rawSeg === 'wallet_connected' || rawSeg === 'lang' ? rawSeg : 'all';
+    const targetLang = segment === 'lang' ? sanitizeUserText(req.body?.targetLang || 'fa', 10) : undefined;
+
+    if (!rawMessage) {
+      res.status(400).json({ ok: false, errorFa: 'متن پیام همگانی نمی‌تواند خالی باشد.' });
+      return;
+    }
+
+    const targets = dbEngine.getSegmentedBroadcastTargets({
+      segment,
+      targetLang,
+      limit: 50_000,
+    });
+
+    const now = Date.now();
+    broadcastTargetsQueue = targets;
+    broadcastCursorIndex = 0;
+    activeBroadcastCampaign = {
+      id: `bcast_${now}`,
+      status: targets.length > 0 ? 'running' : 'completed',
+      segment,
+      targetLang,
+      message: rawMessage,
+      bonusCoins,
+      totalTargets: targets.length,
+      sentCount: 0,
+      failedCount: 0,
+      startedAtMs: now,
+      updatedAtMs: now,
+    };
+
+    const segLabel =
+      segment === 'all'
+        ? 'همه کاربران'
+        : segment === 'inactive_3d'
+          ? 'غیرفعال +۳ روز'
+          : segment === 'wallet_connected'
+            ? 'کیف‌پول متصل'
+            : `زبان ${targetLang}`;
+
+    dbEngine.recordAuditLog(
+      'Owner',
+      'BROADCAST_START',
+      `شروع کمپین (${segLabel} · ${targets.length} مخاطب): ${rawMessage.slice(0, 80)}`
+    );
+    notifyOwnerSecurityAlert('شروع پیام همگانی', `بخش: ${segLabel}\nتعداد مخاطب: ${targets.length}`);
+
+    if (targets.length > 0) {
+      void pumpBroadcastQueueWorker();
+    }
+
+    res.json({
+      ok: true,
+      campaign: activeBroadcastCampaign,
+      botTokenConfigured: Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim()),
+    });
+  });
+
+  app.post('/api/owner/broadcast/control', (req, res) => {
+    if (!isRequestAdminAuthorized(req)) {
+      res.status(401).json({ ok: false, code: 'ADMIN_AUTH_REQUIRED' });
+      return;
+    }
+    const action = String(req.body?.action || '');
+    if (!activeBroadcastCampaign) {
+      res.status(404).json({ ok: false, errorFa: 'کمپین فعالی وجود ندارد.' });
+      return;
+    }
+    if (action === 'pause' && activeBroadcastCampaign.status === 'running') {
+      activeBroadcastCampaign.status = 'paused';
+      activeBroadcastCampaign.updatedAtMs = Date.now();
+      dbEngine.recordAuditLog('Owner', 'BROADCAST_PAUSE', `توقف موقت در ${activeBroadcastCampaign.sentCount}/${activeBroadcastCampaign.totalTargets}`);
+    } else if (action === 'resume' && activeBroadcastCampaign.status === 'paused') {
+      activeBroadcastCampaign.status = 'running';
+      activeBroadcastCampaign.updatedAtMs = Date.now();
+      dbEngine.recordAuditLog('Owner', 'BROADCAST_RESUME', `ادامه ارسال از ${activeBroadcastCampaign.sentCount}/${activeBroadcastCampaign.totalTargets}`);
+      void pumpBroadcastQueueWorker();
+    } else if (action === 'cancel') {
+      activeBroadcastCampaign.status = 'cancelled';
+      activeBroadcastCampaign.updatedAtMs = Date.now();
+      broadcastTargetsQueue = [];
+      dbEngine.recordAuditLog('Owner', 'BROADCAST_CANCEL', `لغو اضطراری در ${activeBroadcastCampaign.sentCount}/${activeBroadcastCampaign.totalTargets}`);
+    }
+    res.json({ ok: true, campaign: activeBroadcastCampaign });
+  });
+
+  // 10F. LiveOps Pulse Telemetry, Anti-Sybil Bulk Action, Server Snapshot & Server-Authoritative Promos
+  app.get('/api/owner/telemetry', (req, res) => {
+    if (!isRequestAdminAuthorized(req)) {
+      res.status(401).json({ ok: false, code: 'ADMIN_AUTH_REQUIRED' });
+      return;
+    }
+    const mem = process.memoryUsage();
+    const samples = serverHealthMetrics.latencyRingMs;
+    const avgLatencyMs =
+      samples.length > 0
+        ? Number((samples.reduce((a, b) => a + b, 0) / samples.length).toFixed(1))
+        : 0;
+    const errorRatePct =
+      serverHealthMetrics.totalApiRequests > 0
+        ? Number(
+            ((serverHealthMetrics.error5xxCount / serverHealthMetrics.totalApiRequests) * 100).toFixed(2)
+          )
+        : 0;
+
+    res.json({
+      ok: true,
+      pulse: dbEngine.getLivePulseStats(),
+      serverHealth: {
+        uptimeSec: Math.round(process.uptime()),
+        rssMb: Math.round(mem.rss / (1024 * 1024)),
+        avgLatencyMs,
+        errorRatePct,
+        totalApiRequests: serverHealthMetrics.totalApiRequests,
+        botTokenConfigured: Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim()),
+        treasuryWalletLocked: Boolean((process.env.TON_TREASURY_WALLET || '').trim()),
+      },
+      retention: dbEngine.getRetentionStatsSummary(),
+      broadcast: activeBroadcastCampaign,
+      latestSnapshot: dbEngine.getLatestSnapshotManifest(),
+      auditLogs: dbEngine.getRecentAuditLogs(30),
+    });
+  });
+
+  app.post('/api/owner/anti-sybil/bulk-action', (req, res) => {
+    if (!isRequestAdminAuthorized(req)) {
+      res.status(401).json({ ok: false, code: 'ADMIN_AUTH_REQUIRED' });
+      return;
+    }
+    const action = req.body?.action === 'ban' ? 'ban' : 'shadow_ban';
+    const minRiskScore = Math.max(50, Math.min(99, Math.floor(Number(req.body?.minRiskScore) || 70)));
+    const result = dbEngine.bulkAntiSybilAction({ minRiskScore, action });
+    dbEngine.recordAuditLog(
+      'Owner',
+      'BULK_ANTI_SYBIL',
+      `${action === 'ban' ? 'مسدودسازی' : 'Shadow-Ban'} گروهی ریسک >= ${minRiskScore}: ${result.affectedCount} اکانت`
+    );
+    notifyOwnerSecurityAlert(
+      'عملیات گروهی ضدسیبیل',
+      `نوع: ${action}\nآستانه ریسک: ${minRiskScore}+\nتعداد اکانت‌های اعمال‌شده: ${result.affectedCount}`
+    );
+    res.json({ ok: true, affectedCount: result.affectedCount, pulse: dbEngine.getLivePulseStats() });
+  });
+
+  app.post('/api/owner/snapshot/run', (req, res) => {
+    if (!isRequestAdminAuthorized(req)) {
+      res.status(401).json({ ok: false, code: 'ADMIN_AUTH_REQUIRED' });
+      return;
+    }
+    const manifest = dbEngine.runServerSnapshotJob();
+    dbEngine.recordAuditLog(
+      'Owner',
+      'SNAPSHOT_RUN',
+      `اسنپ‌شات سرور ثبت شد: ${manifest.eligibleUsers} واجد شرایط / ${manifest.disqualifiedOrRiskyUsers} حذف‌شده`
+    );
+    notifyOwnerSecurityAlert(
+      'اسنپ‌شات رسمی سرور اجرا شد',
+      `واجد شرایط: ${manifest.eligibleUsers}\nکیف‌پول متصل: ${manifest.walletsConnected}\nSHA256: ${manifest.integrityHashSha256.slice(0, 16)}...`
+    );
+    res.json({ ok: true, manifest });
+  });
+
+  app.get('/api/owner/promos', (req, res) => {
+    if (!isRequestAdminAuthorized(req)) {
+      res.status(401).json({ ok: false, code: 'ADMIN_AUTH_REQUIRED' });
+      return;
+    }
+    res.json({ ok: true, promoCodes: dbEngine.getPromoCodes() });
+  });
+
+  app.post('/api/owner/promos', (req, res) => {
+    if (!isRequestAdminAuthorized(req)) {
+      res.status(401).json({ ok: false, code: 'ADMIN_AUTH_REQUIRED' });
+      return;
+    }
+    const code = sanitizeUserText(req.body?.code, 32)
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '');
+    if (code.length < 3) {
+      res.status(400).json({ ok: false, errorFa: 'کد باید حداقل ۳ کاراکتر انگلیسی/عددی باشد.' });
+      return;
+    }
+    const rewardCoins = Math.max(10_000, Math.min(500_000_000, Math.floor(Number(req.body?.rewardCoins) || 500_000)));
+    const maxUses = Math.max(1, Math.min(50_000_000, Math.floor(Number(req.body?.maxUses) || 1000)));
+    const promoCodes = dbEngine.upsertPromoCode({
+      id: `promo_${Date.now()}`,
+      code,
+      rewardCoins,
+      maxUses,
+      usedCount: 0,
+      isActive: true,
+      createdAtIso: new Date().toISOString().slice(0, 10),
+    });
+    dbEngine.recordAuditLog('Owner', 'PROMO_CREATE', `ساخت پروموکد ${code} (+${rewardCoins.toLocaleString('en-US')} · سقف ${maxUses})`);
+    res.json({ ok: true, promoCodes });
+  });
+
+  app.post('/api/owner/promos/delete', (req, res) => {
+    if (!isRequestAdminAuthorized(req)) {
+      res.status(401).json({ ok: false, code: 'ADMIN_AUTH_REQUIRED' });
+      return;
+    }
+    const code = sanitizeUserText(req.body?.code, 32).toUpperCase();
+    const promoCodes = dbEngine.deletePromoCode(code);
+    dbEngine.recordAuditLog('Owner', 'PROMO_DELETE', `حذف پروموکد ${code}`);
+    res.json({ ok: true, promoCodes });
+  });
+
+  app.post('/api/quests/sponsor-complete', (req, res) => {
+    const questId = sanitizeUserText(req.body?.questId, 80);
+    if (!questId) {
+      res.status(400).json({ ok: false });
+      return;
+    }
+    const result = dbEngine.incrementSponsorQuestCompletion(questId);
+    res.json({ ok: result.ok, quest: result.quest, capReached: result.capReached });
+  });
+
   // 11. Referrals List, Claim & Registration
   app.get('/api/referrals', (req, res) => {
     const telegramId = Number(
@@ -1968,6 +2400,14 @@ async function startWorkerServer(): Promise<void> {
   });
 
   app.post('/api/referrals/register', (req, res) => {
+    if (dbEngine.getBotOwnerConfig().referralsEnabled === false) {
+      res.status(503).json({
+        ok: false,
+        code: 'REFERRALS_PAUSED',
+        errorFa: 'ثبت رفرال جدید موقتاً برای محافظت از سرور متوقف شده است.',
+      });
+      return;
+    }
     const body = req.body || {};
     const inviterId = Number(
       sanitizeUserText(body.inviterTelegramId, 32).replace(/[^\d]/g, '') || '0'
@@ -2124,6 +2564,14 @@ async function startWorkerServer(): Promise<void> {
 
   // 11D. TON Wallet Uniqueness, CRC16 Checksum Validation & Snapshot Phase Lock
   app.post('/api/wallet/bind', (req, res) => {
+    if (dbEngine.getBotOwnerConfig().walletConnectEnabled === false) {
+      res.status(503).json({
+        ok: false,
+        code: 'WALLET_CONNECT_PAUSED',
+        errorFa: 'اتصال یا تغییر کیف‌پول TON موقتاً توسط مدیریت متوقف شده است.',
+      });
+      return;
+    }
     const body = req.body || {};
     const verifiedTid = getVerifiedTelegramUserIdFromRequest(req);
     const telegramId = verifiedTid || Math.max(1, Math.floor(Number(body.telegramId) || 0));
@@ -2292,7 +2740,18 @@ async function startWorkerServer(): Promise<void> {
   app.get('/api/users/leaderboard', (req, res) => {
     const levelFilter = req.query.level !== undefined ? Number(req.query.level) : null;
     const mode = req.query.mode === 'coins' ? 'coins' : req.query.mode === 'pvp' ? 'pvp' : 'pph';
-    const entries = dbEngine.getLeaderboard({ mode, levelFilter, limit: 100 });
+    let entries = dbEngine.getLeaderboard({ mode, levelFilter, limit: 100 });
+    const cfg = dbEngine.getBotOwnerConfig();
+    if (cfg.excludeOwnerFromLeaderboard !== false) {
+      const rawOwner = String(
+        process.env.OWNER || process.env.VITE_OWNER || cfg.envOwnerHandle || ''
+      ).trim();
+      if (rawOwner) {
+        entries = entries.filter(
+          (e) => !isAuthorizedNumericOwnerId(Number(e.telegramId || 0), rawOwner)
+        );
+      }
+    }
     res.json({
       ok: true,
       entries,
@@ -2391,10 +2850,15 @@ async function startWorkerServer(): Promise<void> {
     }
 
     const searchQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
-    const limit = Math.max(1, Math.min(500, Number(req.query.limit) || 200));
+    const rawFilter = typeof req.query.filter === 'string' ? req.query.filter.trim() : 'all';
+    const filter: 'all' | 'top_whales' | 'high_risk' | 'restricted_banned' =
+      rawFilter === 'high_risk' || rawFilter === 'restricted_banned' || rawFilter === 'top_whales'
+        ? rawFilter
+        : 'all';
+    const limit = Math.max(1, Math.min(100, Number(req.query.limit) || 25));
     const offset = Math.max(0, Number(req.query.offset) || 0);
 
-    const page = dbEngine.getAdminUsersPage({ searchQuery, offset, limit });
+    const page = dbEngine.getAdminUsersPage({ searchQuery, filter, offset, limit });
     res.json({
       ok: true,
       users: page.users,
@@ -2500,7 +2964,20 @@ async function startWorkerServer(): Promise<void> {
       addPph: typeof body.addPph === 'number' ? body.addPph : undefined,
     });
 
-    const page = dbEngine.getAdminUsersPage({ searchQuery: '', offset: 0, limit: 200 });
+    const actionNotes: string[] = [];
+    if (body.newStatus) actionNotes.push(`وضعیت=${body.newStatus}`);
+    if (typeof body.addCoins === 'number' && body.addCoins !== 0) {
+      actionNotes.push(`سکه=${body.addCoins > 0 ? '+' : ''}${body.addCoins.toLocaleString('en-US')}`);
+    }
+    if (body.wipeCoins) actionNotes.push('صفر کردن سکه');
+    if (typeof body.setLevel === 'number') actionNotes.push(`لول=${body.setLevel}`);
+    dbEngine.recordAuditLog(
+      'Owner',
+      'USER_ACTION',
+      `کاربر ${targetTelegramId} (${updated.username}): ${actionNotes.join(' · ') || 'بروزرسانی'}`
+    );
+
+    const page = dbEngine.getAdminUsersPage({ searchQuery: '', offset: 0, limit: 25 });
     res.json({
       ok: true,
       user: updated,
@@ -2546,12 +3023,29 @@ async function startWorkerServer(): Promise<void> {
       return;
     }
     const body = req.body || {};
-    let config = dbEngine.getBotOwnerConfig();
+    const prevConfig = dbEngine.getBotOwnerConfig();
+    let config = prevConfig;
+    const lockedEnvTreasury = (process.env.TON_TREASURY_WALLET || '').trim();
     if (body.botOwnerConfig && typeof body.botOwnerConfig === 'object') {
+      const incoming = { ...body.botOwnerConfig };
+      // Treasury Lock: when TON_TREASURY_WALLET is defined in server .env, UI cannot tamper with it
+      if (lockedEnvTreasury) {
+        incoming.tonTreasuryWallet = lockedEnvTreasury;
+      }
       config = dbEngine.saveBotOwnerConfig({
         ...config,
-        ...body.botOwnerConfig,
+        ...incoming,
       });
+
+      if (prevConfig.airdropPhase !== config.airdropPhase) {
+        dbEngine.recordAuditLog('Owner', 'AIRDROP_PHASE', `تغییر فاز ایردراپ: ${prevConfig.airdropPhase} -> ${config.airdropPhase}`);
+        notifyOwnerSecurityAlert('تغییر فاز ایردراپ', `${prevConfig.airdropPhase} ➔ ${config.airdropPhase}`);
+      } else if (prevConfig.maintenanceMode !== config.maintenanceMode) {
+        dbEngine.recordAuditLog('Owner', 'MAINTENANCE_MODE', `حالت تعمیرات: ${config.maintenanceMode ? 'فعال' : 'غیرفعال'}`);
+        notifyOwnerSecurityAlert('تغییر حالت تعمیرات', config.maintenanceMode ? 'بات وارد حالت تعمیرات شد' : 'حالت تعمیرات خاموش شد');
+      } else {
+        dbEngine.recordAuditLog('Owner', 'CONFIG_UPDATE', 'تنظیمات/کلیدهای کنترلی سرور بروزرسانی شد');
+      }
     }
     const promoCodes = Array.isArray(body.promoCodes)
       ? dbEngine.replacePromoCodes(body.promoCodes)
@@ -2559,9 +3053,15 @@ async function startWorkerServer(): Promise<void> {
     const sponsorQuests = Array.isArray(body.sponsorQuests)
       ? dbEngine.saveSponsorQuests(body.sponsorQuests)
       : dbEngine.getSponsorQuests();
+    if (Array.isArray(body.sponsorQuests)) {
+      dbEngine.recordAuditLog('Owner', 'SPONSOR_QUESTS', `لیست ماموریت‌های اسپانسری بروزرسانی شد (${sponsorQuests.length} مورد)`);
+    }
     const educationalVideos = Array.isArray(body.educationalVideos)
       ? dbEngine.saveEducationalVideos(body.educationalVideos)
       : dbEngine.getEducationalVideos();
+    if (Array.isArray(body.educationalVideos)) {
+      dbEngine.recordAuditLog('Owner', 'EDU_VIDEOS', `ویدیوهای آموزشی بروزرسانی شد (${educationalVideos.length} ویدیو)`);
+    }
 
     res.json({
       ok: true,

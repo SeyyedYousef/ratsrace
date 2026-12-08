@@ -585,15 +585,27 @@ export const QuestsPage: React.FC<Props> = ({
   }, []);
 
   const displayedTodoQuests = useMemo(() => {
-    const activeSponsorPool = Array.isArray(customSponsorQuests)
-      ? customSponsorQuests.filter((q) => q && q.id && !LEGACY_DEMO_QUEST_IDS.has(q.id))
-      : INITIAL_SPONSOR_QUESTS;
+    const sponsorEnabled = botOwnerConfig?.sponsorQuestsEnabled !== false;
+    const activeSponsorPool =
+      sponsorEnabled && Array.isArray(customSponsorQuests)
+        ? customSponsorQuests.filter((q) => q && q.id && !LEGACY_DEMO_QUEST_IDS.has(q.id))
+        : [];
 
     const sponsorMapped: TodoQuestItem[] = activeSponsorPool
       .filter((sq) => {
         if (completedQuests.some((cq) => cq.id === sq.id)) return false;
         const status = getQuestScheduleStatus(sq);
-        return status === 'active';
+        if (status !== 'active') return false;
+        // Geo / Language Targeting Filter (100M+ Sponsor Engine)
+        if (
+          Array.isArray(sq.targetLanguages) &&
+          sq.targetLanguages.length > 0 &&
+          !sq.targetLanguages.includes('all') &&
+          !sq.targetLanguages.includes(lang)
+        ) {
+          return false;
+        }
+        return true;
       })
       .sort((a, b) => Number(Boolean(b.isPinnedVIP)) - Number(Boolean(a.isPinnedVIP)))
       .map((sq) => ({
@@ -621,7 +633,7 @@ export const QuestsPage: React.FC<Props> = ({
 
     const validTodoQuests = todoQuests.filter((q) => !LEGACY_DEMO_QUEST_IDS.has(q.id));
     return [...sponsorMapped, ...validTodoQuests];
-  }, [todoQuests, customSponsorQuests, completedQuests]);
+  }, [todoQuests, customSponsorQuests, completedQuests, botOwnerConfig?.sponsorQuestsEnabled, lang]);
 
   const todayCalendar = useMemo(() => getToday365CalendarEntry(), []);
 
@@ -978,6 +990,13 @@ export const QuestsPage: React.FC<Props> = ({
     }));
 
     ownerIncrementSponsorQuestCompletion(quest.id);
+    if (quest.id.startsWith('sponsor_')) {
+      fetch('/api/quests/sponsor-complete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ questId: quest.id }),
+      }).catch(() => {});
+    }
     setTodoQuests((prev) => prev.filter((q) => q.id !== quest.id));
     setExtraCompletedQuests((prev) => {
       if (prev.some((c) => c.id === quest.id)) return prev;

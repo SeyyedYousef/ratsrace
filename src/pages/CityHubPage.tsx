@@ -42,6 +42,8 @@ export const CityHubPage: React.FC = () => {
   const hapticsEnabled = useGameStore((s) => s.hapticsEnabled);
   const citySubScreen = useGameStore((s) => s.citySubScreen);
   const setCitySubScreen = useGameStore((s) => s.setCitySubScreen);
+  const botOwnerConfig = useGameStore((s) => s.botOwnerConfig);
+  const addToast = useGameStore((s) => s.addToast);
   const t = getTranslation(lang);
   const isFa = isRtlLanguage(lang);
   const [activePin, setActivePin] = useState<DistrictId | null>(null);
@@ -76,11 +78,20 @@ export const CityHubPage: React.FC = () => {
     if (hapticsEnabled && typeof navigator !== 'undefined' && navigator.vibrate) {
       navigator.vibrate(12);
     }
+    const pausedToast = () =>
+      addToast(
+        isFa ? 'موقتاً در حال بروزرسانی' : 'Temporarily Paused',
+        isFa ? 'این بخش برای ارتقای سرور موقتاً بسته است.' : 'This module is paused for maintenance.',
+        'warning'
+      );
+
     if (id === 'investments') {
+      if (botOwnerConfig?.stockExchangeEnabled === false) return pausedToast();
       setCitySubScreen('investments');
       return;
     }
     if (id === 'store') {
+      if (botOwnerConfig?.starsStoreEnabled === false) return pausedToast();
       setCitySubScreen('skins');
       return;
     }
@@ -89,10 +100,12 @@ export const CityHubPage: React.FC = () => {
       return;
     }
     if (id === 'battles') {
+      if (botOwnerConfig?.pvpArenaEnabled === false) return pausedToast();
       setCitySubScreen('pvp');
       return;
     }
     if (id === 'luckybox') {
+      if (botOwnerConfig?.luckyBoxesEnabled === false) return pausedToast();
       setCitySubScreen('lucky_box');
       return;
     }

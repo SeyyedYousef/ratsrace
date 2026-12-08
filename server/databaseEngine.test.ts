@@ -280,6 +280,103 @@ test('RatsRaceDatabaseEngine handles batched WAL user syncs, unique TON wallet b
     assert.equal(lvlEvent.inviterId, 999_101);
     assert.equal(lvlEvent.newLevel, 3);
     assert.ok(lvlEvent.bonusCoins >= 100_000);
+
+    // 12. 100M+ Scale LiveOps: Pulse, Audit Log, Anti-Sybil Bulk Shadow-Ban, Snapshot, Segmented Broadcast & Sponsor Auto-Cap
+    engine.recordAuditLog('Owner', 'TEST_ACTION', 'تایید ثبت لاگ امنیتی');
+    const logs = engine.getRecentAuditLogs(10);
+    assert.ok(logs.length >= 1 && logs[0].action === 'TEST_ACTION');
+
+    // Sync a high-risk Sybil account and verify bulk shadow-ban
+    engine.syncUserImmediately({
+      telegramId: 777_999,
+      username: '@FarmBot999',
+      displayName: 'Farm Bot',
+      level: 2,
+      balanceCoins: 500_000,
+      lifetimeMinedCoins: 500_000,
+      profitPerHour: 10_000,
+      referralsCount: 0,
+      clientReportedStarsSpent: 0,
+      allowUnverifiedStarsSync: false,
+      requestedWalletAddress: null,
+      daysInBot: 1,
+      streakDay: 1,
+      epicItemsCount: 0,
+      premiumItemsCount: 0,
+      luckyBoxesOpened: 0,
+      clientReportedOnchainTxCount: 0,
+      allowUnverifiedOnchainSync: false,
+      accountAgeYears: 1,
+      teddyFriendsBought: 0,
+      wins: 0,
+      totalWon: 0,
+      xp: 0,
+      avatarSrc: '/assets/mice/mouse_lvl2.png',
+      isPremium: false,
+      joinedCommunityId: null,
+      antiCheatRiskDelta: 85,
+      maxTapsPerSecondObserved: 40,
+      ipClusterSize: 15,
+    });
+    const pulseBefore = engine.getLivePulseStats();
+    assert.ok(pulseBefore.highRiskUsersCount >= 1);
+    const bulkRes = engine.bulkAntiSybilAction({ minRiskScore: 70, action: 'shadow_ban' });
+    assert.ok(bulkRes.affectedCount >= 1);
+    assert.equal(engine.getUserByTelegramId(777_999)?.status, 'restricted');
+
+    // Server Snapshot Job produces deterministic SHA-256 manifest
+    const snap = engine.runServerSnapshotJob();
+    assert.equal(snap.integrityHashSha256.length, 64);
+    assert.ok(snap.disqualifiedOrRiskyUsers >= 1);
+    assert.equal(engine.getLatestSnapshotManifest()?.id, snap.id);
+
+    // Server-authoritative Promo CRUD (upsert + delete)
+    engine.upsertPromoCode({
+      id: 'p_live_1',
+      code: 'SCALE100M',
+      rewardCoins: 1_000_000,
+      maxUses: 500,
+      usedCount: 0,
+      isActive: true,
+      createdAtIso: '2026-12-08',
+    });
+    assert.ok(engine.getPromoCodes().some((p) => p.code === 'SCALE100M'));
+    engine.deletePromoCode('SCALE100M');
+    assert.equal(engine.getPromoCodes().some((p) => p.code === 'SCALE100M'), false);
+
+    // Sponsor Quest Auto-Cap enforcement
+    engine.saveSponsorQuests([
+      {
+        id: 'sponsor_cap_test',
+        titleFa: 'کمپین تستی سقف ۲ نفر',
+        descFa: 'تست سقف',
+        handleOrUrl: '@TestSponsor',
+        category: 'telegram_channel',
+        badgeType: 'telegram_boost',
+        rewardMode: 'fixed',
+        rewardMultiplier: 1,
+        fixedCoinsReward: 250_000,
+        bonusKeys: 0,
+        bonusTickets: 0,
+        verificationType: 'auto_redirect',
+        startDateIso: '2026-01-01',
+        endDateIso: '2027-01-01',
+        minLevelRequired: 1,
+        maxCompletionsCap: 2,
+        currentCompletionsCount: 1,
+        targetLanguages: ['fa', 'en'],
+        isPinnedVIP: true,
+        isPaused: false,
+      },
+    ]);
+    const capRes = engine.incrementSponsorQuestCompletion('sponsor_cap_test');
+    assert.equal(capRes.ok, true);
+    assert.equal(capRes.capReached, true);
+    assert.equal(capRes.quest?.isPaused, true);
+
+    // Segmented broadcast targets by wallet_connected
+    const walletTargets = engine.getSegmentedBroadcastTargets({ segment: 'wallet_connected' });
+    assert.ok(walletTargets.some((t) => t.telegramId === 100_001));
   } finally {
     engine.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
