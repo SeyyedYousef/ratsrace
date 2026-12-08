@@ -104,38 +104,47 @@ export const GoldCoinIcon: React.FC<{
           d="M8.5 12.5C10.5 8.2 14.8 6 19.5 6.5C15.5 9.5 11.5 13.5 9.2 18.5C8.1 16.5 7.9 14.2 8.5 12.5Z"
           fill={`url(#shine_${uid})`}
         />
-        {/* Minted Embossed Shadow — Unified RatsRace Sovereign Mouse-Crown Emblem */}
-        <g transform="translate(8.4, 8.7) scale(0.3)" fill="#78350F" fillOpacity="0.8">
-          <path d="M23.5 18.5 L25.2 9.5 L30.2 14.5 L32 7 L33.8 14.5 L38.8 9.5 L40.5 18.5 Z" />
-          <circle cx="15.5" cy="23.5" r="10.2" />
-          <circle cx="48.5" cy="23.5" r="10.2" />
-          <path d="M17.5 28.5 C17.5 21.8 23.6 19.2 32 19.2 C40.4 19.2 46.5 21.8 46.5 28.5 C46.5 39.2 38.4 51.5 32 56.2 C25.6 51.5 17.5 39.2 17.5 28.5 Z" />
-        </g>
-        {/* Minted Raised Gold Relief — Unified RatsRace Sovereign Mouse-Crown Emblem */}
-        <g transform="translate(8.4, 7.6) scale(0.3)">
-          <path
-            d="M23.5 18.5 L25.2 9.5 L30.2 14.5 L32 7 L33.8 14.5 L38.8 9.5 L40.5 18.5 Z"
-            fill={`url(#star_${uid})`}
-            stroke="#FFFBEB"
-            strokeWidth="1.4"
-            strokeLinejoin="round"
-          />
-          <circle cx="15.5" cy="23.5" r="10.2" fill={`url(#star_${uid})`} stroke="#FFFBEB" strokeWidth="1.4" />
-          <circle cx="48.5" cy="23.5" r="10.2" fill={`url(#star_${uid})`} stroke="#FFFBEB" strokeWidth="1.4" />
-          <circle cx="16.2" cy="24.2" r="4.8" fill="#B45309" fillOpacity="0.55" />
-          <circle cx="47.8" cy="24.2" r="4.8" fill="#B45309" fillOpacity="0.55" />
-          <path
-            d="M17.5 28.5 C17.5 21.8 23.6 19.2 32 19.2 C40.4 19.2 46.5 21.8 46.5 28.5 C46.5 39.2 38.4 51.5 32 56.2 C25.6 51.5 17.5 39.2 17.5 28.5 Z"
-            fill={`url(#star_${uid})`}
-            stroke="#FFFBEB"
-            strokeWidth="1.4"
-            strokeLinejoin="round"
-          />
-          <path d="M22.5 32.5 L28.5 35 L23.5 36.6 Z" fill="#92400E" fillOpacity="0.72" />
-          <path d="M41.5 32.5 L35.5 35 L40.5 36.6 Z" fill="#92400E" fillOpacity="0.72" />
-          <path d="M32 45.2 L35.2 49.4 L32 52.8 L28.8 49.4 Z" fill="#92400E" fillOpacity="0.78" />
-        </g>
-        <circle cx="11.5" cy="9.8" r="1.15" fill="#FFFFFF" fillOpacity="0.9" />
+        {/* Minted Die Shadow — Purpose-Built 36x36 Sovereign Mouse-King Bullion Relief */}
+        <path
+          d="M18 7.5 L20.1 11.4 Q21.5 11.7 23.6 9.4 L23 13.4 C25.9 10.1 29.2 10.6 29.3 14.3 C29.4 17.2 27.2 19.3 24.1 19.9 C24.3 21.1 23.8 22.3 22.4 23.8 L19.4 27.1 Q18 28.6 16.6 27.1 L13.6 23.8 C12.2 22.3 11.7 21.1 11.9 19.9 C8.8 19.3 6.6 17.2 6.7 14.3 C6.8 10.6 10.1 10.1 13 13.4 L12.4 9.4 Q14.5 11.7 15.9 11.4 Z"
+          fill="#6B2B06"
+          fillOpacity="0.82"
+          transform="translate(0, 1.05)"
+        />
+        {/* Minted Raised 3D Left-Lit Champagne Bullion Relief */}
+        <path
+          d="M18 7.5 L15.9 11.4 Q14.5 11.7 12.4 9.4 L13 13.4 C10.1 10.1 6.8 10.6 6.7 14.3 C6.6 17.2 8.8 19.3 11.9 19.9 C11.7 21.1 12.2 22.3 13.6 23.8 L16.6 27.1 Q17.3 27.8 18 27.9 Z"
+          fill="#FEF9C3"
+        />
+        {/* Minted Raised 3D Right-Shaded 24K Bullion Relief */}
+        <path
+          d="M18 7.5 L20.1 11.4 Q21.5 11.7 23.6 9.4 L23 13.4 C25.9 10.1 29.2 10.6 29.3 14.3 C29.4 17.2 27.2 19.3 24.1 19.9 C24.3 21.1 23.8 22.3 22.4 23.8 L19.4 27.1 Q18.7 27.8 18 27.9 Z"
+          fill={`url(#star_${uid})`}
+        />
+        {/* Swept Minted Speed Whiskers */}
+        <path d="M13 21.3 Q9.2 20.4 6.4 21.2 Q9.5 21.9 13.4 22.4 Z" fill="#FEF08A" />
+        <path d="M23 21.3 Q26.8 20.4 29.6 21.2 Q26.5 21.9 22.6 22.4 Z" fill={`url(#star_${uid})`} />
+        {/* Crisp Specular Die Outline + Stamped Rounded Ear Hollows, Fierce Eyes & Nose Gem */}
+        <path
+          d="M18 7.5 L20.1 11.4 Q21.5 11.7 23.6 9.4 L23 13.4 C25.9 10.1 29.2 10.6 29.3 14.3 C29.4 17.2 27.2 19.3 24.1 19.9 C24.3 21.1 23.8 22.3 22.4 23.8 L19.4 27.1 Q18 28.6 16.6 27.1 L13.6 23.8 C12.2 22.3 11.7 21.1 11.9 19.9 C8.8 19.3 6.6 17.2 6.7 14.3 C6.8 10.6 10.1 10.1 13 13.4 L12.4 9.4 Q14.5 11.7 15.9 11.4 Z"
+          stroke="#FFFBEB"
+          strokeWidth="0.52"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M12.3 14.5 C10.6 11.9 8.1 12 8 14.3 C7.9 16.2 9.4 17.7 11.7 18.2 Z"
+          fill="#92400E"
+          fillOpacity="0.76"
+        />
+        <path
+          d="M23.7 14.5 C25.4 11.9 27.9 12 28 14.3 C28.1 16.2 26.6 17.7 24.3 18.2 Z"
+          fill="#78350F"
+          fillOpacity="0.82"
+        />
+        <polygon points="13.2,17.4 16.5,18.7 15.8,19.9 12.8,18.5" fill="#78350F" fillOpacity="0.92" />
+        <polygon points="22.8,17.4 19.5,18.7 20.2,19.9 23.2,18.5" fill="#78350F" fillOpacity="0.92" />
+        <polygon points="18,23.6 19.5,25.2 18,27 16.5,25.2" fill="#FFFFFF" fillOpacity="0.95" />
+        <circle cx="11.5" cy="9.4" r="1.1" fill="#FFFFFF" fillOpacity="0.9" />
       </svg>
 
       {withUpArrow && (

@@ -15,7 +15,7 @@ interface Props {
 const TOTAL_SLIDES = 5;
 
 const ImperialTraderLogo: React.FC = () => (
-  <RatsRaceLogo variant="badge" className="w-[78px] h-[78px]" data-testid="tutorial-ratsrace-logo" />
+  <RatsRaceLogo variant="badge" className="w-[86px] h-[86px]" data-testid="tutorial-ratsrace-logo" />
 );
 
 export const TutorialOnboardingModal: React.FC<Props> = ({
