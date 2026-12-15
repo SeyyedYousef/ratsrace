@@ -14,6 +14,7 @@ import {
 } from '../shared/i18n/dictionaries';
 import { getFullAppPack } from '../shared/i18n/fullAppI18n';
 import { playSoundAndHaptic } from '../shared/audio/soundAndHaptics';
+import { buildUserAuthHeaders } from '../shared/lib/tonAndTelegramClientUtils';
 import { getRetentionMenuSettingLabel } from '../shared/lib/retentionNotificationsEngine';
 import { RatsRaceLogo } from '../shared/ui/RatsRaceLogo';
 
@@ -190,16 +191,9 @@ export const HamburgerMenuModal: React.FC<Props> = ({
     }
 
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      try {
-        const tok = window.sessionStorage.getItem('ratsrace_user_token');
-        if (tok) headers.Authorization = `Bearer ${tok}`;
-      } catch {
-        // ignore
-      }
       const response = await fetch('/api/promo/redeem', {
         method: 'POST',
-        headers,
+        headers: buildUserAuthHeaders(),
         body: JSON.stringify({ telegramId, code: cleanCode }),
       });
       const data = (await response.json()) as {

@@ -120,6 +120,79 @@ export function validateTonWalletAddress(rawInput: string): TonAddressValidation
   };
 }
 
+/**
+ * Normalizes any valid TON address (raw `0:<64hex>` or friendly `EQ...`/`UQ...`)
+ * to canonical lowercase `<workchain>:<64hex>` for reliable on-chain destination comparisons.
+ */
+export function normalizeTonAddressToAccountIdHex(rawInput: string): string | null {
+  const clean = String(rawInput || '').trim();
+  const rawMatch = clean.match(/^(-1|0):([0-9a-fA-F]{64})$/);
+  if (rawMatch) {
+    return `${rawMatch[1]}:${rawMatch[2].toLowerCase()}`;
+  }
+  const urlSafe = clean.replace(/\+/g, '-').replace(/\//g, '_');
+  if (/^(UQ|EQ|kQ|0Q)[A-Za-z0-9_-]{46}$/.test(urlSafe)) {
+    try {
+      const stdBase64 = urlSafe.replace(/-/g, '+').replace(/_/g, '/');
+      const decoded = base64ToBytes(stdBase64);
+      if (decoded.byteLength === 36) {
+        const expectedCrc = crc16Xmodem(decoded.subarray(0, 34));
+        const actualCrc = (decoded[34] << 8) | decoded[35];
+        if (expectedCrc !== actualCrc) return null;
+        const wc = decoded[1] === 0xff ? -1 : decoded[1] === 0x00 ? 0 : null;
+        if (wc === null) return null;
+        let hex = '';
+        for (let i = 2; i < 34; i++) {
+          hex += decoded[i].toString(16).padStart(2, '0');
+        }
+        return `${wc}:${hex}`;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Synthetic browser-only fallback guest ID floor (`9e14`, safely above 64-bit Telegram user IDs
+ * which reached ~7.2B-8.5B+ in 2025-2026 and stay below Number.MAX_SAFE_INTEGER).
+ */
+export const SYNTHETIC_GUEST_ID_MIN = 900_000_000_000_000;
+
+export function isSyntheticGuestTelegramId(telegramId: number): boolean {
+  const id = Math.floor(Number(telegramId) || 0);
+  return !Number.isFinite(id) || id <= 0 || id >= SYNTHETIC_GUEST_ID_MIN;
+}
+
+/**
+ * Shared client helper building authenticated headers (`X-Telegram-Init-Data`, `X-User-Token`, `Authorization`)
+ * so every `/api/*` request cleanly carries session proof across cluster workers.
+ */
+export function buildUserAuthHeaders(includeJsonContentType = true): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (includeJsonContentType) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (typeof window === 'undefined') return headers;
+  try {
+    const tgInitData = (
+      window as unknown as { Telegram?: { WebApp?: { initData?: string } } }
+    )?.Telegram?.WebApp?.initData;
+    if (tgInitData) {
+      headers['X-Telegram-Init-Data'] = tgInitData;
+    }
+    const tok = window.sessionStorage.getItem('ratsrace_user_token');
+    if (tok) {
+      headers['X-User-Token'] = tok;
+      headers.Authorization = `Bearer ${tok}`;
+    }
+  } catch {
+    // Ignore storage/WebApp access errors
+  }
+  return headers;
+}
+
 export interface TelegramAccountAgeProfile {
   years: number;
   cohortBadgeEn: string;
@@ -130,12 +203,12 @@ export interface TelegramAccountAgeProfile {
 
 export function estimateTelegramAccountAge(telegramId: number): TelegramAccountAgeProfile {
   const id = Math.max(0, Math.floor(Number(telegramId) || 0));
-  if (id <= 0 || id >= 7_200_000_000) {
+  if (id <= 0 || id >= SYNTHETIC_GUEST_ID_MIN) {
     return {
       years: 1,
-      cohortBadgeEn: 'New Era Contender',
-      cohortBadgeFa: 'ورودی نسل جدید',
-      topPercentile: 75,
+      cohortBadgeEn: 'Guest Explorer',
+      cohortBadgeFa: 'کاوشگر مهمان',
+      topPercentile: 80,
       isOg: false,
     };
   }
@@ -202,11 +275,20 @@ export function estimateTelegramAccountAge(telegramId: number): TelegramAccountA
       isOg: false,
     };
   }
+  if (id < 6_800_000_000) {
+    return {
+      years: 2,
+      cohortBadgeEn: 'Rising Contender',
+      cohortBadgeFa: 'تریدر نسل نو',
+      topPercentile: 65,
+      isOg: false,
+    };
+  }
   return {
-    years: 2,
-    cohortBadgeEn: 'Rising Contender',
-    cohortBadgeFa: 'تریدر نسل نو',
-    topPercentile: 65,
+    years: 1,
+    cohortBadgeEn: 'New Era Contender',
+    cohortBadgeFa: 'ورودی نسل جدید',
+    topPercentile: 75,
     isOg: false,
   };
 }

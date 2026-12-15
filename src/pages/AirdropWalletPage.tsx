@@ -2,7 +2,10 @@ import React, { useEffect, useState } from 'react';
 import { useTonAddress, useTonConnectUI } from '@tonconnect/ui-react';
 import { useGameStore } from '../entities/user/model/useGameStore';
 import { DEFAULT_BOT_OWNER_CONFIG } from '../shared/lib/botOwnerEngine';
-import { validateTonWalletAddress } from '../shared/lib/tonAndTelegramClientUtils';
+import {
+  buildUserAuthHeaders,
+  validateTonWalletAddress,
+} from '../shared/lib/tonAndTelegramClientUtils';
 import {
   calculateVaultInsuranceCost,
   getStreakWheelMultiplier,
@@ -154,7 +157,7 @@ export const AirdropWalletPage: React.FC = () => {
       try {
         const resp = await fetch('/api/wallet/bind', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: buildUserAuthHeaders(),
           body: JSON.stringify({
             telegramId,
             walletAddress: tonConnectedAddress,
@@ -221,7 +224,7 @@ export const AirdropWalletPage: React.FC = () => {
     try {
       const resp = await fetch('/api/wallet/bind', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildUserAuthHeaders(),
         body: JSON.stringify({
           telegramId,
           walletAddress: addrCheck.normalizedFriendly,
@@ -273,7 +276,7 @@ export const AirdropWalletPage: React.FC = () => {
     try {
       await fetch('/api/wallet/bind', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildUserAuthHeaders(),
         body: JSON.stringify({
           telegramId,
           walletAddress: '',
@@ -333,7 +336,7 @@ export const AirdropWalletPage: React.FC = () => {
 
       const resp = await fetch('/api/ton/verify-checkin', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildUserAuthHeaders(),
         body: JSON.stringify({
           telegramId,
           walletAddress: effectiveWallet,

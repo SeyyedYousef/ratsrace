@@ -13,7 +13,7 @@ services:
       NODE_ENV: production
       PORT: 3000
       CLUSTER_WORKERS: ${CLUSTER_WORKERS:-auto}
-      RATSRACE_DB_PATH: /app/data/ratsrace.sqlite
+      RATSRACE_DB_PATH: /app/data/ratsrace_production.sqlite
     volumes:
       - ratsrace_sqlite_data:/app/data
     ulimits:

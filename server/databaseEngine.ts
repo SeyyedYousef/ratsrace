@@ -6,6 +6,7 @@ import {
   AdminAuditLogEntry,
   BotOwnerConfig,
   BroadcastAudienceSegment,
+  BroadcastCampaignStatus,
   DEFAULT_BOT_OWNER_CONFIG,
   EducationalVideoItem,
   INITIAL_PROMO_CODES,
@@ -19,10 +20,17 @@ import {
 import { HypeSubmissionRecord } from '../src/shared/lib/hypeZoneEngine';
 import {
   DatabasePlayerRecord,
+  MatchedOpponentResult,
   NegotiationMove,
   SEEDED_DATABASE_PLAYERS,
+  computeSearchDurationMs,
+  pickRandomDatabaseOpponentByLevel,
 } from '../src/shared/lib/negotiationsMatchmaker';
 import { normalizeLanguageCode } from '../src/shared/i18n/dictionaries';
+import {
+  SYNTHETIC_GUEST_ID_MIN,
+  isSyntheticGuestTelegramId,
+} from '../src/shared/lib/tonAndTelegramClientUtils';
 import {
   RetentionPlayerSnapshot,
   RetentionStageSpec,
@@ -151,6 +159,14 @@ export interface RetentionStatsSummary {
   dueRightNowCount: number;
 }
 
+export const DEFAULT_GLOBAL_RESET_EPOCH = 2;
+
+export interface PersistentBroadcastCampaignState extends BroadcastCampaignStatus {
+  cursorIndex: number;
+  targets: Array<{ telegramId: number; displayName: string; langCode: string }>;
+  activeWorkerLockUntilMs?: number;
+}
+
 export class RatsRaceDatabaseEngine {
   public readonly dbPath: string;
   private readonly db: DatabaseSync;
@@ -163,26 +179,121 @@ export class RatsRaceDatabaseEngine {
 
   // Read-through TTL caches (protects DB under 50k+ RPS leaderboard/config traffic)
   private dashboardCache: { data: PrecomputedDashboardStats; expiresAt: number } | null = null;
+  private telemetryCountsCache: {
+    data: { realUsersCount: number; totalIndexedPlayers: number; communitiesCount: number };
+    expiresAt: number;
+  } | null = null;
+  private livePulseCache: {
+    data: {
+      restrictedUsers: number;
+      onlineNowCount: number;
+      dauCount: number;
+      newUsersTodayCount: number;
+      highRiskUsersCount: number;
+      starsRevenue24h: number;
+    };
+    expiresAt: number;
+  } | null = null;
   private readonly leaderboardCache = new Map<
     string,
     { entries: Array<Record<string, unknown>>; expiresAt: number }
   >();
   private cachedOwnerConfig: BotOwnerConfig | null = null;
+  private cachedOwnerConfigAtMs = 0;
   private cachedSponsorQuests: SponsorQuestConfig[] | null = null;
+  private cachedSponsorQuestsAtMs = 0;
 
-  constructor(options: { dataDir?: string; dbFileName?: string; flushIntervalMs?: number } = {}) {
-    const dataDir = options.dataDir || path.resolve(process.cwd(), 'data');
-    if (!fs.existsSync(dataDir)) {
-      fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  constructor(
+    options:
+      | { dataDir?: string; dbFileName?: string; dbFilePath?: string; flushIntervalMs?: number }
+      | string = {}
+  ) {
+    const normalizedOpts =
+      typeof options === 'string'
+        ? options.endsWith('.sqlite') || options.endsWith('.db')
+          ? { dbFilePath: options }
+          : { dataDir: options }
+        : options;
+
+    const explicitFilePath = (normalizedOpts.dbFilePath || '').trim();
+    const envDbPath =
+      !normalizedOpts.dbFileName && !normalizedOpts.dataDir && !explicitFilePath
+        ? (process.env.RATSRACE_DB_PATH || '').trim()
+        : !normalizedOpts.dbFileName &&
+            normalizedOpts.dataDir === path.resolve(process.cwd(), process.env.DATA_DIR || 'data') &&
+            !explicitFilePath
+          ? (process.env.RATSRACE_DB_PATH || '').trim()
+          : '';
+
+    const chosenPath = explicitFilePath || envDbPath;
+    let resolvedDataDir: string;
+    if (chosenPath) {
+      const candidatePath = path.resolve(chosenPath);
+      const parentDir = path.dirname(candidatePath);
+      const legacyProdPath = path.join(parentDir, 'ratsrace_production.sqlite');
+      this.dbPath =
+        !fs.existsSync(candidatePath) && fs.existsSync(legacyProdPath)
+          ? legacyProdPath
+          : candidatePath;
+      if (!fs.existsSync(parentDir)) {
+        fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 });
+      }
+      resolvedDataDir = parentDir;
+    } else {
+      const dataDir = normalizedOpts.dataDir || path.resolve(process.cwd(), 'data');
+      if (!fs.existsSync(dataDir)) {
+        fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+      }
+      this.dbPath = path.join(dataDir, normalizedOpts.dbFileName || 'ratsrace_production.sqlite');
+      resolvedDataDir = dataDir;
     }
-    this.dbPath = path.join(dataDir, options.dbFileName || 'ratsrace_production.sqlite');
-    this.flushIntervalMs = options.flushIntervalMs ?? 200;
+    this.flushIntervalMs = normalizedOpts.flushIntervalMs ?? 200;
 
     this.db = new DatabaseSync(this.dbPath);
     this.configurePragmas();
     this.initializeSchema();
     this.prepareStatements();
-    this.seedDefaultsAndMigrateLegacyJson(dataDir);
+    this.seedDefaultsAndMigrateLegacyJson(resolvedDataDir);
+  }
+
+  public getDbFilePath(): string {
+    return this.dbPath;
+  }
+
+  private runImmediateTransaction<T>(fn: () => T): T {
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        this.db.exec('BEGIN IMMEDIATE');
+        break;
+      } catch (err) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : '';
+        if (attempt < 3 && (msg.includes('SQLITE_BUSY') || msg.includes('locked'))) {
+          continue;
+        }
+        throw err;
+      }
+    }
+    if (!this.db.isTransaction && lastErr) {
+      throw lastErr;
+    }
+    try {
+      const result = fn();
+      if (this.db.isTransaction) {
+        this.db.exec('COMMIT');
+      }
+      return result;
+    } catch (err) {
+      if (this.db.isTransaction) {
+        try {
+          this.db.exec('ROLLBACK');
+        } catch {
+          // Ignore secondary rollback error
+        }
+      }
+      throw err;
+    }
   }
 
   private configurePragmas(): void {
@@ -192,7 +303,7 @@ export class RatsRaceDatabaseEngine {
       PRAGMA temp_store = MEMORY;
       PRAGMA mmap_size = 268435456;
       PRAGMA cache_size = -65536;
-      PRAGMA busy_timeout = 5000;
+      PRAGMA busy_timeout = 8000;
       PRAGMA foreign_keys = ON;
     `);
   }
@@ -390,6 +501,44 @@ export class RatsRaceDatabaseEngine {
 
       CREATE INDEX IF NOT EXISTS idx_users_high_risk
         ON users(is_seeded_bot, anti_cheat_risk_score DESC, status);
+
+      CREATE TABLE IF NOT EXISTS matchmaking_tickets (
+        ticket_id TEXT PRIMARY KEY,
+        telegram_id INTEGER NOT NULL DEFAULT 0,
+        player_id TEXT NOT NULL,
+        name_fa TEXT NOT NULL,
+        handle TEXT NOT NULL,
+        level INTEGER NOT NULL DEFAULT 1,
+        tier_id TEXT NOT NULL,
+        contract_amount INTEGER NOT NULL DEFAULT 7500,
+        strategy TEXT NOT NULL DEFAULT 'rock',
+        skills_json TEXT NOT NULL DEFAULT '{}',
+        avatar_src TEXT NOT NULL DEFAULT '/assets/mice/mouse_lvl1.png',
+        exclude_opponent_id TEXT,
+        target_duration_ms INTEGER NOT NULL DEFAULT 5500,
+        status TEXT NOT NULL DEFAULT 'searching',
+        matched_opponent_json TEXT,
+        created_at_ms INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_matchmaking_pool
+        ON matchmaking_tickets(status, tier_id, level, created_at_ms);
+
+      CREATE TABLE IF NOT EXISTS sponsor_quest_completions (
+        quest_id TEXT NOT NULL,
+        telegram_id INTEGER NOT NULL,
+        completed_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (quest_id, telegram_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS community_members (
+        telegram_id INTEGER PRIMARY KEY,
+        community_id TEXT NOT NULL,
+        joined_at_ms INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_community_members_comm
+        ON community_members(community_id);
     `);
 
     // Idempotent live schema migration for existing production SQLite databases
@@ -431,7 +580,7 @@ export class RatsRaceDatabaseEngine {
       }
     }
 
-    // Partial covering index for sub-millisecond 10M+ user retention sweeps
+    // Partial covering indexes for sub-millisecond 100M+ user sweeps & leaderboards (O(log N) LIMIT 100)
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_users_retention_due
         ON users(updated_at_ms ASC, last_notified_stage ASC)
@@ -440,6 +589,26 @@ export class RatsRaceDatabaseEngine {
           AND bot_dm_reachable = 1
           AND status != 'banned'
           AND last_notified_stage < 8;
+
+      CREATE INDEX IF NOT EXISTS idx_users_lb_global_v2
+        ON users(profit_per_hour DESC, balance_coins DESC)
+        WHERE is_seeded_bot = 0 AND status IN ('active', 'vip_ambassador') AND anti_cheat_risk_score < 85;
+
+      CREATE INDEX IF NOT EXISTS idx_users_lb_league_v2
+        ON users(level, profit_per_hour DESC, balance_coins DESC)
+        WHERE is_seeded_bot = 0 AND status IN ('active', 'vip_ambassador') AND anti_cheat_risk_score < 85;
+
+      CREATE INDEX IF NOT EXISTS idx_users_lb_coins_v2
+        ON users(balance_coins DESC)
+        WHERE is_seeded_bot = 0 AND status IN ('active', 'vip_ambassador') AND anti_cheat_risk_score < 85;
+
+      CREATE INDEX IF NOT EXISTS idx_users_lb_pvp_v2
+        ON users(total_won DESC, wins DESC)
+        WHERE is_seeded_bot = 0 AND status IN ('active', 'vip_ambassador') AND anti_cheat_risk_score < 85;
+
+      CREATE INDEX IF NOT EXISTS idx_users_retention_scan_v2
+        ON users(last_notified_at_ms, updated_at_ms)
+        WHERE is_seeded_bot = 0 AND status != 'banned' AND notifications_enabled = 1 AND bot_dm_reachable = 1 AND profit_per_hour >= 100;
     `);
   }
 
@@ -570,66 +739,77 @@ export class RatsRaceDatabaseEngine {
       cnt: number;
     };
     if (totalUsersRow.cnt === 0) {
-      this.db.exec('BEGIN IMMEDIATE');
       try {
-        const now = Date.now();
-        const todayIso = new Date(now).toISOString().slice(0, 10);
-        const lowLevelStarterBots = SEEDED_DATABASE_PLAYERS.filter((p) => p.level <= 3);
-        lowLevelStarterBots.forEach((p, idx) => {
-          const syntheticTid = 9_000_000_001 + idx;
-          const pph = Math.min(25_000, p.level * 4_500 + p.wins * 350);
-          const starterCoins = Math.min(450_000, p.level * 65_000 + p.wins * 4_000);
-          this.stmts.upsertUser.run(
-            syntheticTid,
-            `@${p.handle.replace(/^@/, '')}`,
-            p.nameFa || p.handle,
-            Math.max(1, Math.min(3, p.level)),
-            starterCoins,
-            starterCoins,
-            pph,
-            0,
-            0,
-            null,
-            0,
-            'active',
-            null,
-            null,
-            0,
-            8,
-            1,
-            todayIso,
-            0,
-            4,
-            2,
-            0,
-            0,
-            1,
-            2,
-            0,
-            p.avatarSrc,
-            p.wins,
-            p.xp,
-            starterCoins,
-            p.preferredStrategies[0] || 'rock',
-            JSON.stringify(p.skills),
-            null,
-            1,
-            'fa',
-            0,
-            now
-          );
-          this.db
-            .prepare('UPDATE users SET is_seeded_bot = 1 WHERE telegram_id = ?')
-            .run(syntheticTid);
+        this.runImmediateTransaction(() => {
+          const now = Date.now();
+          const todayIso = new Date(now).toISOString().slice(0, 10);
+          const lowLevelStarterBots = SEEDED_DATABASE_PLAYERS.filter((p) => p.level <= 3);
+          lowLevelStarterBots.forEach((p, idx) => {
+            const syntheticTid = 9_000_000_001 + idx;
+            const pph = Math.min(25_000, p.level * 4_500 + p.wins * 350);
+            const starterCoins = Math.min(450_000, p.level * 65_000 + p.wins * 4_000);
+            this.stmts.upsertUser.run(
+              syntheticTid,
+              `@${p.handle.replace(/^@/, '')}`,
+              p.nameFa || p.handle,
+              Math.max(1, Math.min(3, p.level)),
+              starterCoins,
+              starterCoins,
+              pph,
+              0,
+              0,
+              null,
+              0,
+              'active',
+              null,
+              null,
+              0,
+              8,
+              1,
+              todayIso,
+              0,
+              4,
+              2,
+              0,
+              0,
+              1,
+              2,
+              0,
+              p.avatarSrc,
+              p.wins,
+              p.xp,
+              starterCoins,
+              p.preferredStrategies[0] || 'rock',
+              JSON.stringify(p.skills),
+              null,
+              1,
+              'fa',
+              0,
+              now
+            );
+            this.db
+              .prepare('UPDATE users SET is_seeded_bot = 1 WHERE telegram_id = ?')
+              .run(syntheticTid);
+          });
         });
-        this.db.exec('COMMIT');
       } catch (err) {
-        this.db.exec('ROLLBACK');
         console.error('Seed opponent players error:', err);
       }
     }
 
-    // 4. Migrate legacy backend_state_db.json once if present
+    // 4. One-time idempotent migration: clear corrupted total_won inflated by balance_coins
+    if (!this.stmts.getKv.get('migration_fix_pvp_total_won_v1')) {
+      try {
+        this.db
+          .prepare('UPDATE users SET total_won = 0 WHERE is_seeded_bot = 0 AND wins = 0 AND total_won > 0')
+          .run();
+        this.stmts.setKv.run('migration_fix_pvp_total_won_v1', '1', Date.now());
+      } catch {
+        // ignore if already clean
+      }
+    }
+
+    // 5. Migrate legacy backend_state_db.json once if present
     const legacyStatePath = path.join(dataDir, 'backend_state_db.json');
     if (fs.existsSync(legacyStatePath) && !this.stmts.getKv.get('legacy_json_migrated_v1')) {
       try {
@@ -649,10 +829,108 @@ export class RatsRaceDatabaseEngine {
         // Ignore malformed legacy file
       }
     }
+
+    // 6. One-time global season hard-reset migration: clear all prior users & progression
+    // atomically across cluster workers so everyone starts fresh from epoch 2.
+    this.runImmediateTransaction(() => {
+      if (this.stmts.getKv.get('hard_reset_all_users_v2')) return;
+      this.executeResetAllUsersStatements(Date.now(), false, true);
+      this.stmts.setKv.run('hard_reset_all_users_v2', '1', Date.now());
+    });
+    this.invalidateReadCaches();
+    this.cachedSponsorQuests = null;
+    this.cachedSponsorQuestsAtMs = 0;
+  }
+
+  private executeResetAllUsersStatements(
+    now: number,
+    bumpEpoch: boolean,
+    resetCommunities: boolean
+  ): { deletedUsers: number; resetEpoch: number } {
+    this.pendingUserSyncs.clear();
+    const delUsers = this.db.prepare('DELETE FROM users WHERE is_seeded_bot = 0').run();
+    this.db.prepare('DELETE FROM referrals').run();
+    this.db.prepare('DELETE FROM hype_submissions').run();
+    this.db.prepare('DELETE FROM promo_redemptions').run();
+    this.db.prepare('UPDATE promo_codes SET used_count = 0').run();
+    this.db.prepare('DELETE FROM stars_orders').run();
+    this.db.prepare('DELETE FROM verified_ton_txs').run();
+    this.db.prepare('DELETE FROM matchmaking_tickets').run();
+    this.db.prepare('DELETE FROM sponsor_quest_completions').run();
+    this.db.prepare('DELETE FROM community_members').run();
+    this.db.prepare('DELETE FROM admin_audit_logs').run();
+
+    if (resetCommunities) {
+      this.db.prepare('DELETE FROM communities WHERE founder_telegram_id > 0').run();
+      this.db
+        .prepare(
+          'UPDATE communities SET members_count = 1, coins_all_time = 0, coins_weekly = 0, coins_daily = 0, stars_support_pool = 0'
+        )
+        .run();
+    }
+
+    this.stmts.setKv.run('active_broadcast_campaign', 'null', now);
+
+    const questRow = this.stmts.getKv.get('sponsor_quests') as { value_json?: string } | undefined;
+    if (questRow?.value_json) {
+      try {
+        const parsed = JSON.parse(questRow.value_json);
+        if (Array.isArray(parsed)) {
+          const resetQuests = parsed.map((q) => ({
+            ...q,
+            currentCompletionsCount: 0,
+            isPaused: false,
+          }));
+          this.stmts.setKv.run('sponsor_quests', JSON.stringify(resetQuests), now);
+        }
+      } catch {
+        // Ignore malformed quests JSON
+      }
+    }
+
+    const epochRow = this.stmts.getKv.get('global_reset_epoch') as
+      | { value_json?: string }
+      | undefined;
+    const currentEpoch = Math.max(
+      DEFAULT_GLOBAL_RESET_EPOCH,
+      Math.floor(Number(epochRow?.value_json) || 0)
+    );
+    const nextEpoch = bumpEpoch ? currentEpoch + 1 : DEFAULT_GLOBAL_RESET_EPOCH;
+    this.stmts.setKv.run('global_reset_epoch', String(nextEpoch), now);
+
+    return {
+      deletedUsers: Number(delUsers.changes || 0),
+      resetEpoch: nextEpoch,
+    };
+  }
+
+  public getGlobalResetEpoch(): number {
+    const row = this.stmts.getKv.get('global_reset_epoch') as { value_json?: string } | undefined;
+    const val = Math.floor(Number(row?.value_json) || 0);
+    return Math.max(DEFAULT_GLOBAL_RESET_EPOCH, val);
+  }
+
+  public resetAllUsersData(options?: {
+    bumpEpoch?: boolean;
+    resetCommunities?: boolean;
+  }): { deletedUsers: number; resetEpoch: number } {
+    const out = this.runImmediateTransaction(() =>
+      this.executeResetAllUsersStatements(
+        Date.now(),
+        options?.bumpEpoch !== false,
+        options?.resetCommunities !== false
+      )
+    );
+    this.invalidateReadCaches();
+    this.cachedSponsorQuests = null;
+    this.cachedSponsorQuestsAtMs = 0;
+    return out;
   }
 
   private invalidateReadCaches(): void {
     this.dashboardCache = null;
+    this.telemetryCountsCache = null;
+    this.livePulseCache = null;
     this.leaderboardCache.clear();
   }
 
@@ -705,31 +983,42 @@ export class RatsRaceDatabaseEngine {
   }
 
   public getBotOwnerConfig(): BotOwnerConfig {
-    if (this.cachedOwnerConfig) {
+    const now = Date.now();
+    if (this.cachedOwnerConfig && now - this.cachedOwnerConfigAtMs < 2000) {
       return this.cachedOwnerConfig;
     }
     const row = this.stmts.getKv.get('bot_owner_config') as { value_json?: string } | undefined;
     if (row?.value_json) {
       try {
-        this.cachedOwnerConfig = { ...DEFAULT_BOT_OWNER_CONFIG, ...JSON.parse(row.value_json) };
-        return this.cachedOwnerConfig;
+        const merged: BotOwnerConfig = {
+          ...DEFAULT_BOT_OWNER_CONFIG,
+          ...JSON.parse(row.value_json),
+        };
+        this.cachedOwnerConfig = merged;
+        this.cachedOwnerConfigAtMs = now;
+        return merged;
       } catch {
         // Fallback below
       }
     }
-    this.cachedOwnerConfig = { ...DEFAULT_BOT_OWNER_CONFIG };
-    return this.cachedOwnerConfig;
+    const fallback: BotOwnerConfig = { ...DEFAULT_BOT_OWNER_CONFIG };
+    this.cachedOwnerConfig = fallback;
+    this.cachedOwnerConfigAtMs = now;
+    return fallback;
   }
 
   public saveBotOwnerConfig(nextConfig: BotOwnerConfig): BotOwnerConfig {
     const merged = { ...DEFAULT_BOT_OWNER_CONFIG, ...nextConfig };
+    const now = Date.now();
     this.cachedOwnerConfig = merged;
-    this.stmts.setKv.run('bot_owner_config', JSON.stringify(merged), Date.now());
+    this.cachedOwnerConfigAtMs = now;
+    this.stmts.setKv.run('bot_owner_config', JSON.stringify(merged), now);
     return merged;
   }
 
   public getSponsorQuests(): SponsorQuestConfig[] {
-    if (this.cachedSponsorQuests) {
+    const now = Date.now();
+    if (this.cachedSponsorQuests && now - this.cachedSponsorQuestsAtMs < 2000) {
       return this.cachedSponsorQuests;
     }
     const row = this.stmts.getKv.get('sponsor_quests') as { value_json?: string } | undefined;
@@ -738,6 +1027,7 @@ export class RatsRaceDatabaseEngine {
         const parsed = JSON.parse(row.value_json);
         if (Array.isArray(parsed)) {
           this.cachedSponsorQuests = parsed;
+          this.cachedSponsorQuestsAtMs = now;
           return parsed;
         }
       } catch {
@@ -745,13 +1035,16 @@ export class RatsRaceDatabaseEngine {
       }
     }
     this.cachedSponsorQuests = [...INITIAL_SPONSOR_QUESTS];
+    this.cachedSponsorQuestsAtMs = now;
     return this.cachedSponsorQuests;
   }
 
   public saveSponsorQuests(quests: SponsorQuestConfig[]): SponsorQuestConfig[] {
     const bounded = quests.slice(0, 250);
+    const now = Date.now();
     this.cachedSponsorQuests = bounded;
-    this.stmts.setKv.run('sponsor_quests', JSON.stringify(bounded), Date.now());
+    this.cachedSponsorQuestsAtMs = now;
+    this.stmts.setKv.run('sponsor_quests', JSON.stringify(bounded), now);
     return bounded;
   }
 
@@ -796,124 +1089,124 @@ export class RatsRaceDatabaseEngine {
     const now = Date.now();
     const todayIso = new Date(now).toISOString().slice(0, 10);
 
-    this.db.exec('BEGIN IMMEDIATE');
     try {
-      for (const item of batch) {
-        const existingRow = this.stmts.getUserById.get(item.telegramId) as
-          | Record<string, unknown>
-          | undefined;
+      const processed = this.runImmediateTransaction(() => {
+        for (const item of batch) {
+          const existingRow = this.stmts.getUserById.get(item.telegramId) as
+            | Record<string, unknown>
+            | undefined;
 
-        let effectiveWallet: string | null = existingRow?.wallet_address
-          ? String(existingRow.wallet_address)
-          : null;
+          let effectiveWallet: string | null = existingRow?.wallet_address
+            ? String(existingRow.wallet_address)
+            : null;
 
-        if (!isEndgameLocked && item.requestedWalletAddress) {
-          const dup = this.stmts.findWalletOwner.get(
-            item.requestedWalletAddress,
-            item.telegramId
-          ) as { telegram_id: number } | undefined;
-          if (!dup) {
-            effectiveWallet = item.requestedWalletAddress;
+          if (!isEndgameLocked && item.requestedWalletAddress) {
+            const dup = this.stmts.findWalletOwner.get(
+              item.requestedWalletAddress,
+              item.telegramId
+            ) as { telegram_id: number } | undefined;
+            if (!dup) {
+              effectiveWallet = item.requestedWalletAddress;
+            }
+          }
+
+          const existingStars = Number(existingRow?.stars_spent) || 0;
+          const effectiveStars = item.allowUnverifiedStarsSync
+            ? Math.max(existingStars, item.clientReportedStarsSpent)
+            : existingStars;
+
+          const existingOnchain = Number(existingRow?.onchain_tx_count) || 0;
+          const effectiveOnchain = item.allowUnverifiedOnchainSync
+            ? Math.max(existingOnchain, item.clientReportedOnchainTxCount)
+            : existingOnchain;
+
+          const status: ManagedUserStatus = existingRow?.status
+            ? (existingRow.status as ManagedUserStatus)
+            : effectiveStars >= 500
+            ? 'vip_ambassador'
+            : 'active';
+
+          const skillsJson = JSON.stringify(item.skills || SEEDED_DATABASE_PLAYERS[0].skills);
+
+          const effectiveLang = item.langCode
+            ? normalizeLanguageCode(item.langCode, 'fa')
+            : existingRow?.lang_code
+            ? normalizeLanguageCode(String(existingRow.lang_code), 'fa')
+            : 'fa';
+          const effectiveNotifEnabled =
+            typeof item.notificationsEnabled === 'boolean'
+              ? item.notificationsEnabled
+                ? 1
+                : 0
+              : existingRow?.notifications_enabled !== undefined
+              ? Number(existingRow.notifications_enabled) ? 1 : 0
+              : 1;
+
+          this.stmts.upsertUser.run(
+            item.telegramId,
+            item.username,
+            item.displayName,
+            item.level,
+            item.balanceCoins,
+            Math.max(item.balanceCoins, item.lifetimeMinedCoins),
+            item.profitPerHour,
+            Math.max(item.referralsCount, item.teddyFriendsBought),
+            effectiveStars,
+            effectiveWallet,
+            effectiveOnchain,
+            status,
+            existingRow?.restriction_reason_fa ? String(existingRow.restriction_reason_fa) : null,
+            existingRow?.restricted_until_iso ? String(existingRow.restricted_until_iso) : null,
+            item.antiCheatRiskDelta,
+            item.maxTapsPerSecondObserved,
+            item.ipClusterSize,
+            existingRow?.joined_date_iso ? String(existingRow.joined_date_iso) : todayIso,
+            item.isPremium || effectiveStars > 0 ? 1 : 0,
+            item.daysInBot,
+            item.streakDay,
+            item.epicItemsCount,
+            item.premiumItemsCount,
+            item.luckyBoxesOpened,
+            item.accountAgeYears,
+            item.teddyFriendsBought,
+            item.avatarSrc,
+            item.wins,
+            item.xp,
+            Math.max(0, item.totalWon),
+            item.preferredStrategy || 'rock',
+            skillsJson,
+            item.joinedCommunityId,
+            0,
+            effectiveLang,
+            effectiveNotifEnabled,
+            now
+          );
+
+          // Sync Teddy Friends virtual referrals if purchased
+          if (item.teddyFriendsBought > 0) {
+            const cappedTeddy = Math.min(20, item.teddyFriendsBought);
+            for (let i = 1; i <= cappedTeddy; i++) {
+              this.stmts.upsertReferral.run(
+                `teddy_${item.telegramId}_${i}`,
+                item.telegramId,
+                0,
+                `دوست تدی وفادار #${i}`,
+                `@TeddyFriend_${i}`,
+                1,
+                Math.max(2, Math.min(10, item.level)),
+                100_000 * i,
+                0,
+                1,
+                now - i * 1000
+              );
+            }
           }
         }
-
-        const existingStars = Number(existingRow?.stars_spent) || 0;
-        const effectiveStars = item.allowUnverifiedStarsSync
-          ? Math.max(existingStars, item.clientReportedStarsSpent)
-          : existingStars;
-
-        const existingOnchain = Number(existingRow?.onchain_tx_count) || 0;
-        const effectiveOnchain = item.allowUnverifiedOnchainSync
-          ? Math.max(existingOnchain, item.clientReportedOnchainTxCount)
-          : existingOnchain;
-
-        const status: ManagedUserStatus = existingRow?.status
-          ? (existingRow.status as ManagedUserStatus)
-          : effectiveStars >= 500
-          ? 'vip_ambassador'
-          : 'active';
-
-        const skillsJson = JSON.stringify(item.skills || SEEDED_DATABASE_PLAYERS[0].skills);
-
-        const effectiveLang = item.langCode
-          ? normalizeLanguageCode(item.langCode, 'fa')
-          : existingRow?.lang_code
-          ? normalizeLanguageCode(String(existingRow.lang_code), 'fa')
-          : 'fa';
-        const effectiveNotifEnabled =
-          typeof item.notificationsEnabled === 'boolean'
-            ? item.notificationsEnabled
-              ? 1
-              : 0
-            : existingRow?.notifications_enabled !== undefined
-            ? Number(existingRow.notifications_enabled) ? 1 : 0
-            : 1;
-
-        this.stmts.upsertUser.run(
-          item.telegramId,
-          item.username,
-          item.displayName,
-          item.level,
-          item.balanceCoins,
-          Math.max(item.balanceCoins, item.lifetimeMinedCoins),
-          item.profitPerHour,
-          Math.max(item.referralsCount, item.teddyFriendsBought),
-          effectiveStars,
-          effectiveWallet,
-          effectiveOnchain,
-          status,
-          existingRow?.restriction_reason_fa ?? null,
-          existingRow?.restricted_until_iso ?? null,
-          item.antiCheatRiskDelta,
-          item.maxTapsPerSecondObserved,
-          item.ipClusterSize,
-          existingRow?.joined_date_iso ? String(existingRow.joined_date_iso) : todayIso,
-          item.isPremium || effectiveStars > 0 ? 1 : 0,
-          item.daysInBot,
-          item.streakDay,
-          item.epicItemsCount,
-          item.premiumItemsCount,
-          item.luckyBoxesOpened,
-          item.accountAgeYears,
-          item.teddyFriendsBought,
-          item.avatarSrc,
-          item.wins,
-          item.xp,
-          Math.max(item.totalWon, item.balanceCoins),
-          item.preferredStrategy || 'rock',
-          skillsJson,
-          item.joinedCommunityId,
-          0,
-          effectiveLang,
-          effectiveNotifEnabled,
-          now
-        );
-
-        // Sync Teddy Friends virtual referrals if purchased
-        if (item.teddyFriendsBought > 0) {
-          const cappedTeddy = Math.min(20, item.teddyFriendsBought);
-          for (let i = 1; i <= cappedTeddy; i++) {
-            this.stmts.upsertReferral.run(
-              `teddy_${item.telegramId}_${i}`,
-              item.telegramId,
-              0,
-              `دوست تدی وفادار #${i}`,
-              `@TeddyFriend_${i}`,
-              1,
-              Math.max(2, Math.min(10, item.level)),
-              100_000 * i,
-              0,
-              1,
-              now - i * 1000
-            );
-          }
-        }
-      }
-      this.db.exec('COMMIT');
+        return batch.length;
+      });
       this.invalidateReadCaches();
-      return batch.length;
+      return processed;
     } catch (err) {
-      this.db.exec('ROLLBACK');
       console.error('SQLite batch user sync error:', err);
       return 0;
     }
@@ -943,81 +1236,85 @@ export class RatsRaceDatabaseEngine {
     }
 
     const now = Date.now();
-    this.db.exec('BEGIN IMMEDIATE');
     try {
-      if (!params.walletAddress) {
-        this.stmts.updateWalletExplicit.run(null, now, params.telegramId);
-        this.db.exec('COMMIT');
-        this.invalidateReadCaches();
-        return { ok: true, walletAddress: null };
-      }
+      const result = this.runImmediateTransaction<{
+        ok: boolean;
+        code?: string;
+        errorFa?: string;
+        walletAddress?: string | null;
+      }>(() => {
+        if (!params.walletAddress) {
+          this.stmts.updateWalletExplicit.run(null, now, params.telegramId);
+          return { ok: true, walletAddress: null };
+        }
 
-      const duplicate = this.stmts.findWalletOwner.get(
-        params.walletAddress,
-        params.telegramId
-      ) as { telegram_id: number } | undefined;
-
-      if (duplicate) {
-        this.db.exec('ROLLBACK');
-        return {
-          ok: false,
-          code: 'DUPLICATE_WALLET_ADDRESS',
-          errorFa:
-            'این آدرس کیف‌پول TON قبلاً روی یک اکانت دیگر ثبت شده است! هر کیف‌پول فقط برای یک اکانت مجاز است.',
-        };
-      }
-
-      const existing = this.stmts.getUserById.get(params.telegramId);
-      if (existing) {
-        this.stmts.updateWalletExplicit.run(params.walletAddress, now, params.telegramId);
-      } else {
-        const todayIso = new Date(now).toISOString().slice(0, 10);
-        this.stmts.upsertUser.run(
-          params.telegramId,
-          `@User_${params.telegramId}`,
-          `Trader ${params.telegramId}`,
-          1,
-          5000,
-          5000,
-          0,
-          0,
-          0,
+        const duplicate = this.stmts.findWalletOwner.get(
           params.walletAddress,
-          0,
-          'active',
-          null,
-          null,
-          0,
-          8,
-          1,
-          todayIso,
-          0,
-          1,
-          1,
-          0,
-          0,
-          0,
-          1,
-          0,
-          '/assets/mice/mouse_lvl1.png',
-          0,
-          0,
-          0,
-          'rock',
-          JSON.stringify(SEEDED_DATABASE_PLAYERS[0].skills),
-          null,
-          0,
-          'fa',
-          1,
-          now
-        );
-      }
+          params.telegramId
+        ) as { telegram_id: number } | undefined;
 
-      this.db.exec('COMMIT');
-      this.invalidateReadCaches();
-      return { ok: true, walletAddress: params.walletAddress };
+        if (duplicate) {
+          return {
+            ok: false,
+            code: 'DUPLICATE_WALLET_ADDRESS',
+            errorFa:
+              'این آدرس کیف‌پول TON قبلاً روی یک اکانت دیگر ثبت شده است! هر کیف‌پول فقط برای یک اکانت مجاز است.',
+          };
+        }
+
+        const existing = this.stmts.getUserById.get(params.telegramId);
+        if (existing) {
+          this.stmts.updateWalletExplicit.run(params.walletAddress, now, params.telegramId);
+        } else {
+          const todayIso = new Date(now).toISOString().slice(0, 10);
+          this.stmts.upsertUser.run(
+            params.telegramId,
+            `@User_${params.telegramId}`,
+            `Trader ${params.telegramId}`,
+            1,
+            5000,
+            5000,
+            0,
+            0,
+            0,
+            params.walletAddress,
+            0,
+            'active',
+            null,
+            null,
+            0,
+            8,
+            1,
+            todayIso,
+            0,
+            1,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            '/assets/mice/mouse_lvl1.png',
+            0,
+            0,
+            0,
+            'rock',
+            JSON.stringify(SEEDED_DATABASE_PLAYERS[0].skills),
+            null,
+            0,
+            'fa',
+            1,
+            now
+          );
+        }
+
+        return { ok: true, walletAddress: params.walletAddress };
+      });
+      if (result.ok) {
+        this.invalidateReadCaches();
+      }
+      return result;
     } catch (err) {
-      this.db.exec('ROLLBACK');
       const msg = err instanceof Error ? err.message : '';
       if (msg.includes('UNIQUE')) {
         return {
@@ -1062,68 +1359,73 @@ export class RatsRaceDatabaseEngine {
     const joinBonus = params.isPremium ? 100_000 : 25_000;
     const now = Date.now();
 
-    this.db.exec('BEGIN IMMEDIATE');
     try {
-      const existing = this.db
-        .prepare(
-          'SELECT id FROM referrals WHERE id = ? OR (invitee_telegram_id = ? AND is_teddy_friend = 0) LIMIT 1'
-        )
-        .get(recordId, params.inviteeTelegramId);
+      const out = this.runImmediateTransaction<{
+        registered: boolean;
+        entry?: ServerReferralEntry;
+        totalCount: number;
+      }>(() => {
+        const existing = this.db
+          .prepare(
+            'SELECT id FROM referrals WHERE id = ? OR (invitee_telegram_id = ? AND is_teddy_friend = 0) LIMIT 1'
+          )
+          .get(recordId, params.inviteeTelegramId);
 
-      if (existing) {
+        if (existing) {
+          const cnt = (
+            this.stmts.countReferralsForInviter.get(params.inviterTelegramId) as { cnt: number }
+          ).cnt;
+          return { registered: false, totalCount: cnt };
+        }
+
+        this.db
+          .prepare(
+            `INSERT INTO referrals (
+              id, inviter_telegram_id, invitee_telegram_id, name, handle,
+              is_premium, level, earned_for_you, unclaimed_bonus, is_teddy_friend, created_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?)`
+          )
+          .run(
+            recordId,
+            params.inviterTelegramId,
+            params.inviteeTelegramId,
+            params.inviteeName,
+            params.inviteeHandle,
+            params.isPremium ? 1 : 0,
+            params.level,
+            joinBonus,
+            now
+          );
+
         const cnt = (
           this.stmts.countReferralsForInviter.get(params.inviterTelegramId) as { cnt: number }
         ).cnt;
-        this.db.exec('COMMIT');
-        return { registered: false, totalCount: cnt };
+
+        this.db
+          .prepare('UPDATE users SET referrals_count = MAX(referrals_count, ?) WHERE telegram_id = ?')
+          .run(cnt, params.inviterTelegramId);
+
+        return {
+          registered: true,
+          totalCount: cnt,
+          entry: {
+            id: recordId,
+            name: params.inviteeName,
+            handle: params.inviteeHandle,
+            isPremium: params.isPremium,
+            level: params.level,
+            earnedForYou: 0,
+            unclaimedBonus: joinBonus,
+            isTeddyFriend: false,
+          },
+        };
+      });
+
+      if (out.registered) {
+        this.invalidateReadCaches();
       }
-
-      this.db
-        .prepare(
-          `INSERT INTO referrals (
-            id, inviter_telegram_id, invitee_telegram_id, name, handle,
-            is_premium, level, earned_for_you, unclaimed_bonus, is_teddy_friend, created_at_ms
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 0, ?)`
-        )
-        .run(
-          recordId,
-          params.inviterTelegramId,
-          params.inviteeTelegramId,
-          params.inviteeName,
-          params.inviteeHandle,
-          params.isPremium ? 1 : 0,
-          params.level,
-          joinBonus,
-          now
-        );
-
-      const cnt = (
-        this.stmts.countReferralsForInviter.get(params.inviterTelegramId) as { cnt: number }
-      ).cnt;
-
-      this.db
-        .prepare('UPDATE users SET referrals_count = MAX(referrals_count, ?) WHERE telegram_id = ?')
-        .run(cnt, params.inviterTelegramId);
-
-      this.db.exec('COMMIT');
-      this.invalidateReadCaches();
-
-      return {
-        registered: true,
-        totalCount: cnt,
-        entry: {
-          id: recordId,
-          name: params.inviteeName,
-          handle: params.inviteeHandle,
-          isPremium: params.isPremium,
-          level: params.level,
-          earnedForYou: 0,
-          unclaimedBonus: joinBonus,
-          isTeddyFriend: false,
-        },
-      };
-    } catch (err) {
-      this.db.exec('ROLLBACK');
+      return out;
+    } catch {
       const cnt = (
         this.stmts.countReferralsForInviter.get(params.inviterTelegramId) as { cnt: number }
       ).cnt;
@@ -1135,16 +1437,15 @@ export class RatsRaceDatabaseEngine {
     inviterTelegramId: number,
     friendId: string
   ): { claimedAmount: number; referrals: ServerReferralEntry[] } {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    const claimedAmount = this.runImmediateTransaction<number>(() => {
       const row = this.db
         .prepare(
           'SELECT unclaimed_bonus FROM referrals WHERE id = ? AND inviter_telegram_id = ?'
         )
         .get(friendId, inviterTelegramId) as { unclaimed_bonus: number } | undefined;
 
-      const claimedAmount = Math.max(0, Number(row?.unclaimed_bonus) || 0);
-      if (claimedAmount > 0) {
+      const amt = Math.max(0, Number(row?.unclaimed_bonus) || 0);
+      if (amt > 0) {
         this.db
           .prepare(
             `UPDATE referrals
@@ -1159,15 +1460,299 @@ export class RatsRaceDatabaseEngine {
              SET balance_coins = balance_coins + ?, lifetime_mined_coins = lifetime_mined_coins + ?
              WHERE telegram_id = ?`
           )
+          .run(amt, amt, inviterTelegramId);
+      }
+      return amt;
+    });
+    if (claimedAmount > 0) this.invalidateReadCaches();
+    return { claimedAmount, referrals: this.getReferrals(inviterTelegramId) };
+  }
+
+  public claimAllReferralBonuses(
+    inviterTelegramId: number
+  ): { claimedAmount: number; claimedCount: number; referrals: ServerReferralEntry[] } {
+    const res = this.runImmediateTransaction<{ claimedAmount: number; claimedCount: number }>(() => {
+      const agg = this.db
+        .prepare(
+          `SELECT COALESCE(SUM(unclaimed_bonus), 0) AS total_unclaimed,
+                  COUNT(CASE WHEN unclaimed_bonus > 0 THEN 1 END) AS cnt
+           FROM referrals
+           WHERE inviter_telegram_id = ?`
+        )
+        .get(inviterTelegramId) as { total_unclaimed?: number; cnt?: number } | undefined;
+
+      const claimedAmount = Math.max(0, Math.floor(Number(agg?.total_unclaimed) || 0));
+      const claimedCount = Math.max(0, Math.floor(Number(agg?.cnt) || 0));
+
+      if (claimedAmount > 0) {
+        this.db
+          .prepare(
+            `UPDATE referrals
+             SET earned_for_you = earned_for_you + unclaimed_bonus, unclaimed_bonus = 0
+             WHERE inviter_telegram_id = ? AND unclaimed_bonus > 0`
+          )
+          .run(inviterTelegramId);
+
+        this.db
+          .prepare(
+            `UPDATE users
+             SET balance_coins = balance_coins + ?, lifetime_mined_coins = lifetime_mined_coins + ?
+             WHERE telegram_id = ?`
+          )
           .run(claimedAmount, claimedAmount, inviterTelegramId);
       }
-      this.db.exec('COMMIT');
-      if (claimedAmount > 0) this.invalidateReadCaches();
-      return { claimedAmount, referrals: this.getReferrals(inviterTelegramId) };
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
+
+      return { claimedAmount, claimedCount };
+    });
+
+    if (res.claimedAmount > 0) this.invalidateReadCaches();
+    return {
+      claimedAmount: res.claimedAmount,
+      claimedCount: res.claimedCount,
+      referrals: this.getReferrals(inviterTelegramId),
+    };
+  }
+
+  /**
+   * Cluster-Shared Live PvP Matchmaking Queue (SQLite WAL — Works Across All Worker Processes!)
+   */
+  public startOrPairMatchmakingTicket(params: {
+    ticketId: string;
+    telegramId: number;
+    playerId: string;
+    nameFa: string;
+    handle: string;
+    level: number;
+    tierId: string;
+    contractAmount: number;
+    strategy: NegotiationMove;
+    skills: DatabasePlayerRecord['skills'];
+    avatarSrc: string;
+    excludeOpponentId?: string;
+  }): {
+    ticketId: string;
+    targetDurationMs: number;
+    createdAt: number;
+    status: 'searching' | 'matched';
+    matchedOpponent: MatchedOpponentResult | null;
+  } {
+    const now = Date.now();
+    const targetDurationMs = computeSearchDurationMs();
+    const skillsJson = JSON.stringify(params.skills || SEEDED_DATABASE_PLAYERS[0].skills);
+
+    return this.runImmediateTransaction(() => {
+      // Prune expired matchmaking tickets (> 60s)
+      this.db.prepare('DELETE FROM matchmaking_tickets WHERE created_at_ms < ?').run(now - 60_000);
+
+      // Clean any prior open searching ticket for this same player
+      if (params.playerId) {
+        this.db
+          .prepare("DELETE FROM matchmaking_tickets WHERE player_id = ? AND status = 'searching'")
+          .run(params.playerId);
+      }
+
+      const candidate = this.db
+        .prepare(
+          `SELECT * FROM matchmaking_tickets
+           WHERE status = 'searching'
+             AND player_id != ?
+             AND tier_id = ?
+             AND ABS(level - ?) <= 1
+             AND (? = '' OR player_id != ?)
+             AND created_at_ms >= ?
+           ORDER BY ABS(level - ?) ASC, created_at_ms ASC
+           LIMIT 1`
+        )
+        .get(
+          params.playerId,
+          params.tierId,
+          params.level,
+          params.excludeOpponentId || '',
+          params.excludeOpponentId || '',
+          now - 20_000,
+          params.level
+        ) as Record<string, unknown> | undefined;
+
+      if (candidate && typeof candidate.ticket_id === 'string') {
+        let candidateSkills = SEEDED_DATABASE_PLAYERS[0].skills;
+        try {
+          candidateSkills = { ...candidateSkills, ...JSON.parse(String(candidate.skills_json || '{}')) };
+        } catch {
+          // ignore
+        }
+
+        const oppForNew: MatchedOpponentResult = {
+          id: String(candidate.player_id),
+          nameFa: String(candidate.name_fa),
+          handle: String(candidate.handle),
+          level: Number(candidate.level) || 1,
+          avatarSrc: String(candidate.avatar_src || '/assets/mice/mouse_lvl1.png'),
+          strategy: (candidate.strategy as NegotiationMove) || 'rock',
+          skills: candidateSkills,
+          matchSource: 'live_queue',
+        };
+        const oppForExisting: MatchedOpponentResult = {
+          id: params.playerId,
+          nameFa: params.nameFa,
+          handle: params.handle,
+          level: params.level,
+          avatarSrc: params.avatarSrc,
+          strategy: params.strategy,
+          skills: params.skills,
+          matchSource: 'live_queue',
+        };
+
+        this.db
+          .prepare(
+            "UPDATE matchmaking_tickets SET status = 'matched', matched_opponent_json = ? WHERE ticket_id = ?"
+          )
+          .run(JSON.stringify(oppForExisting), candidate.ticket_id);
+
+        this.db
+          .prepare(
+            `INSERT INTO matchmaking_tickets (
+              ticket_id, telegram_id, player_id, name_fa, handle, level, tier_id,
+              contract_amount, strategy, skills_json, avatar_src, exclude_opponent_id,
+              target_duration_ms, status, matched_opponent_json, created_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'matched', ?, ?)`
+          )
+          .run(
+            params.ticketId,
+            params.telegramId,
+            params.playerId,
+            params.nameFa,
+            params.handle,
+            params.level,
+            params.tierId,
+            params.contractAmount,
+            params.strategy,
+            skillsJson,
+            params.avatarSrc,
+            params.excludeOpponentId || null,
+            targetDurationMs,
+            JSON.stringify(oppForNew),
+            now
+          );
+
+        return {
+          ticketId: params.ticketId,
+          targetDurationMs,
+          createdAt: now,
+          status: 'matched' as const,
+          matchedOpponent: oppForNew,
+        };
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO matchmaking_tickets (
+            ticket_id, telegram_id, player_id, name_fa, handle, level, tier_id,
+            contract_amount, strategy, skills_json, avatar_src, exclude_opponent_id,
+            target_duration_ms, status, matched_opponent_json, created_at_ms
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'searching', NULL, ?)`
+        )
+        .run(
+          params.ticketId,
+          params.telegramId,
+          params.playerId,
+          params.nameFa,
+          params.handle,
+          params.level,
+          params.tierId,
+          params.contractAmount,
+          params.strategy,
+          skillsJson,
+          params.avatarSrc,
+          params.excludeOpponentId || null,
+          targetDurationMs,
+          now
+        );
+
+      return {
+        ticketId: params.ticketId,
+        targetDurationMs,
+        createdAt: now,
+        status: 'searching' as const,
+        matchedOpponent: null,
+      };
+    });
+  }
+
+  public pollMatchmakingTicketStatus(ticketId: string): {
+    found: boolean;
+    status: 'searching' | 'matched';
+    elapsedMs: number;
+    targetDurationMs: number;
+    opponent?: MatchedOpponentResult | null;
+  } {
+    const row = this.db
+      .prepare('SELECT * FROM matchmaking_tickets WHERE ticket_id = ?')
+      .get(ticketId) as Record<string, unknown> | undefined;
+
+    if (!row) {
+      return { found: false, status: 'searching', elapsedMs: 0, targetDurationMs: 5500 };
     }
+
+    const now = Date.now();
+    const createdAt = Number(row.created_at_ms) || now;
+    const elapsedMs = Math.max(0, now - createdAt);
+    const targetDurationMs = Number(row.target_duration_ms) || 5500;
+
+    if (row.status === 'matched' && typeof row.matched_opponent_json === 'string') {
+      try {
+        const opp = JSON.parse(row.matched_opponent_json) as MatchedOpponentResult;
+        if (elapsedMs >= 1500) {
+          this.db.prepare('DELETE FROM matchmaking_tickets WHERE ticket_id = ?').run(ticketId);
+          return { found: true, status: 'matched', elapsedMs, targetDurationMs, opponent: opp };
+        }
+        return { found: true, status: 'searching', elapsedMs, targetDurationMs };
+      } catch {
+        // fallback below
+      }
+    }
+
+    if (elapsedMs < targetDurationMs) {
+      return { found: true, status: 'searching', elapsedMs, targetDurationMs };
+    }
+
+    // Search window elapsed: select a fair ±1 league database challenger
+    const playerLevel = Number(row.level) || 1;
+    let playerSkills = SEEDED_DATABASE_PLAYERS[0].skills;
+    try {
+      playerSkills = { ...playerSkills, ...JSON.parse(String(row.skills_json || '{}')) };
+    } catch {
+      // ignore
+    }
+    const sqlCandidates = this.getMatchmakingCandidatePool(playerLevel, 60);
+    const finalOpponent = pickRandomDatabaseOpponentByLevel({
+      playerId: String(row.player_id),
+      playerLevel,
+      playerStrategy: (row.strategy as NegotiationMove) || 'rock',
+      playerSkills,
+      excludeOpponentId: row.exclude_opponent_id ? String(row.exclude_opponent_id) : undefined,
+      dbPlayers: sqlCandidates,
+    });
+
+    this.db.prepare('DELETE FROM matchmaking_tickets WHERE ticket_id = ?').run(ticketId);
+    return {
+      found: true,
+      status: 'matched',
+      elapsedMs,
+      targetDurationMs,
+      opponent: finalOpponent,
+    };
+  }
+
+  public cancelMatchmakingTicket(ticketId: string): void {
+    if (!ticketId) return;
+    this.db.prepare('DELETE FROM matchmaking_tickets WHERE ticket_id = ?').run(ticketId);
+  }
+
+  public getActiveMatchmakingTicketsCount(): number {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS cnt FROM matchmaking_tickets WHERE status = 'searching'")
+      .get() as { cnt?: number } | undefined;
+    return Number(row?.cnt) || 0;
   }
 
   /**
@@ -1297,7 +1882,7 @@ export class RatsRaceDatabaseEngine {
         skills: u.skills || SEEDED_DATABASE_PLAYERS[0].skills,
         wins: u.wins || 0,
         xp: u.xp || 100,
-        totalWon: u.totalWon || u.balanceCoins,
+        totalWon: u.totalWon || 0,
         lastActiveAt: Number(r.updated_at_ms) || Date.now(),
       };
     });
@@ -1340,7 +1925,7 @@ export class RatsRaceDatabaseEngine {
   }
 
   /**
-   * High-Scale Cached & Indexed Leaderboard (3s Read-Through Cache)
+   * High-Scale Cached & Partial-Indexed Leaderboard (3s Read-Through Cache — O(log N) at 100M+ rows)
    */
   public getLeaderboard(params: {
     mode: 'pph' | 'coins' | 'pvp';
@@ -1362,15 +1947,18 @@ export class RatsRaceDatabaseEngine {
         ? 'balance_coins DESC'
         : 'profit_per_hour DESC, balance_coins DESC';
 
-    const rows =
+    // Strict partial index predicate hits idx_users_lb_*_v2 cleanly in O(log N)
+    let rows =
       params.levelFilter !== null && !Number.isNaN(params.levelFilter)
         ? (this.db
             .prepare(
               `SELECT telegram_id, username, display_name, level, profit_per_hour,
                       balance_coins, wins, xp, total_won, avatar_src, is_seeded_bot
                FROM users
-               WHERE status != 'banned' AND level = ?
-                 AND (is_seeded_bot = 0 OR level <= 3)
+               WHERE is_seeded_bot = 0
+                 AND status IN ('active', 'vip_ambassador')
+                 AND anti_cheat_risk_score < 85
+                 AND level = ?
                ORDER BY ${orderBy}
                LIMIT ?`
             )
@@ -1380,12 +1968,39 @@ export class RatsRaceDatabaseEngine {
               `SELECT telegram_id, username, display_name, level, profit_per_hour,
                       balance_coins, wins, xp, total_won, avatar_src, is_seeded_bot
                FROM users
-               WHERE status != 'banned'
-                 AND (is_seeded_bot = 0 OR level <= 3)
+               WHERE is_seeded_bot = 0
+                 AND status IN ('active', 'vip_ambassador')
+                 AND anti_cheat_risk_score < 85
                ORDER BY ${orderBy}
                LIMIT ?`
             )
             .all(safeLimit) as Array<Record<string, unknown>>);
+
+    // Fallback to low-level starter bots ONLY when DB has <10 real users in low leagues
+    if (rows.length === 0 && (params.levelFilter === null || params.levelFilter <= 3)) {
+      rows =
+        params.levelFilter !== null && !Number.isNaN(params.levelFilter)
+          ? (this.db
+              .prepare(
+                `SELECT telegram_id, username, display_name, level, profit_per_hour,
+                        balance_coins, wins, xp, total_won, avatar_src, is_seeded_bot
+                 FROM users
+                 WHERE is_seeded_bot = 1 AND status = 'active' AND level = ? AND level <= 3
+                 ORDER BY ${orderBy}
+                 LIMIT ?`
+              )
+              .all(params.levelFilter, safeLimit) as Array<Record<string, unknown>>)
+          : (this.db
+              .prepare(
+                `SELECT telegram_id, username, display_name, level, profit_per_hour,
+                        balance_coins, wins, xp, total_won, avatar_src, is_seeded_bot
+                 FROM users
+                 WHERE is_seeded_bot = 1 AND status = 'active' AND level <= 3
+                 ORDER BY ${orderBy}
+                 LIMIT ?`
+              )
+              .all(safeLimit) as Array<Record<string, unknown>>);
+    }
 
     const entries = rows.map((r, idx) => {
       const isSeeded = Boolean(r.is_seeded_bot);
@@ -1401,7 +2016,7 @@ export class RatsRaceDatabaseEngine {
         coins: Number(r.balance_coins) || 0,
         wins: Number(r.wins) || 0,
         xp: Number(r.xp) || 150,
-        totalWon: Number(r.total_won) || Number(r.balance_coins) || 0,
+        totalWon: Number(r.total_won) || 0,
         avatarUrl: String(r.avatar_src || `/assets/mice/mouse_lvl${r.level || 1}.png`),
         isRealSyncedUser: !isSeeded,
       };
@@ -1438,41 +2053,113 @@ export class RatsRaceDatabaseEngine {
     }));
   }
 
-  public upsertCommunity(record: ServerCommunityRecord): ServerCommunityRecord[] {
+  public upsertCommunity(
+    record: ServerCommunityRecord,
+    opts: { allowStarsPoolMutation?: boolean; memberTelegramId?: number } = {}
+  ): ServerCommunityRecord[] {
+    const cleanStars = opts.allowStarsPoolMutation ? Math.max(0, record.starsSupportPool) : 0;
+    this.runImmediateTransaction(() => {
+      const existing = this.db
+        .prepare('SELECT id FROM communities WHERE LOWER(channel_username) = LOWER(?) LIMIT 1')
+        .get(record.channelUsername) as { id: string } | undefined;
+
+      if (!existing) {
+        this.db
+          .prepare(
+            `INSERT INTO communities (
+              id, channel_name, channel_username, channel_url, avatar_url,
+              description_fa, founder_name, founder_telegram_id, is_founder_hidden,
+              members_count, coins_all_time, coins_weekly, coins_daily, stars_support_pool, created_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            record.id,
+            record.channelName,
+            record.channelUsername,
+            record.channelUrl,
+            record.avatarUrl,
+            record.descriptionFa,
+            record.founderName,
+            record.founderTelegramId,
+            record.isFounderHidden ? 1 : 0,
+            Math.max(1, record.membersCount),
+            Math.max(0, record.coinsAllTime),
+            Math.max(0, record.coinsWeekly),
+            Math.max(0, record.coinsDaily),
+            cleanStars,
+            record.createdAt
+          );
+      } else {
+        this.db
+          .prepare(
+            `UPDATE communities
+             SET channel_name = ?,
+                 avatar_url = ?,
+                 description_fa = ?,
+                 is_founder_hidden = ?
+             WHERE id = ?`
+          )
+          .run(
+            record.channelName,
+            record.avatarUrl,
+            record.descriptionFa,
+            record.isFounderHidden ? 1 : 0,
+            existing.id
+          );
+      }
+
+      if (opts.memberTelegramId && opts.memberTelegramId > 0) {
+        this.joinCommunityMembershipInTx(opts.memberTelegramId, existing?.id || record.id);
+      }
+    });
+    this.invalidateReadCaches();
+    return this.getCommunities();
+  }
+
+  private joinCommunityMembershipInTx(telegramId: number, communityId: string): void {
+    const prev = this.db
+      .prepare('SELECT community_id FROM community_members WHERE telegram_id = ?')
+      .get(telegramId) as { community_id: string } | undefined;
+    if (prev?.community_id === communityId) return;
+    if (prev?.community_id) {
+      this.db
+        .prepare('UPDATE communities SET members_count = MAX(1, members_count - 1) WHERE id = ?')
+        .run(prev.community_id);
+    }
     this.db
       .prepare(
-        `INSERT INTO communities (
-          id, channel_name, channel_username, channel_url, avatar_url,
-          description_fa, founder_name, founder_telegram_id, is_founder_hidden,
-          members_count, coins_all_time, coins_weekly, coins_daily, stars_support_pool, created_at_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(channel_username) DO UPDATE SET
-          channel_name = excluded.channel_name,
-          avatar_url = excluded.avatar_url,
-          description_fa = excluded.description_fa,
-          is_founder_hidden = excluded.is_founder_hidden,
-          members_count = MAX(communities.members_count, excluded.members_count),
-          coins_all_time = MAX(communities.coins_all_time, excluded.coins_all_time),
-          coins_weekly = MAX(communities.coins_weekly, excluded.coins_weekly),
-          coins_daily = MAX(communities.coins_daily, excluded.coins_daily),
-          stars_support_pool = MAX(communities.stars_support_pool, excluded.stars_support_pool)`
+        `INSERT INTO community_members (telegram_id, community_id, joined_at_ms)
+         VALUES (?, ?, ?)
+         ON CONFLICT(telegram_id) DO UPDATE SET community_id = excluded.community_id, joined_at_ms = excluded.joined_at_ms`
+      )
+      .run(telegramId, communityId, Date.now());
+    this.db
+      .prepare('UPDATE communities SET members_count = members_count + 1 WHERE id = ?')
+      .run(communityId);
+  }
+
+  public creditCommunityStarsSupport(
+    communityId: string,
+    starsCost: number,
+    scoreAdded: number
+  ): ServerCommunityRecord[] {
+    const cleanStars = Math.max(1, Math.floor(starsCost));
+    const cleanScore = Math.max(0, Math.floor(scoreAdded));
+    this.db
+      .prepare(
+        `UPDATE communities
+         SET stars_support_pool = stars_support_pool + ?,
+             coins_all_time = coins_all_time + ?,
+             coins_weekly = coins_weekly + ?,
+             coins_daily = coins_daily + ?
+         WHERE id = ?`
       )
       .run(
-        record.id,
-        record.channelName,
-        record.channelUsername,
-        record.channelUrl,
-        record.avatarUrl,
-        record.descriptionFa,
-        record.founderName,
-        record.founderTelegramId,
-        record.isFounderHidden ? 1 : 0,
-        record.membersCount,
-        record.coinsAllTime,
-        record.coinsWeekly,
-        record.coinsDaily,
-        record.starsSupportPool,
-        record.createdAt
+        cleanStars,
+        cleanScore,
+        Math.round(cleanScore * 0.6),
+        Math.round(cleanScore * 0.35),
+        communityId
       );
     this.invalidateReadCaches();
     return this.getCommunities();
@@ -1549,15 +2236,13 @@ export class RatsRaceDatabaseEngine {
     submissionId: string,
     decision: 'approved' | 'rejected'
   ): { moderated: HypeSubmissionRecord | null; submissions: HypeSubmissionRecord[] } {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    const found = this.runImmediateTransaction<boolean>(() => {
       const existing = this.db
         .prepare('SELECT * FROM hype_submissions WHERE id = ?')
         .get(submissionId) as Record<string, unknown> | undefined;
 
       if (!existing) {
-        this.db.exec('COMMIT');
-        return { moderated: null, submissions: this.getHypeSubmissions(null) };
+        return false;
       }
 
       const prevStatus = String(existing.status || 'pending');
@@ -1576,19 +2261,15 @@ export class RatsRaceDatabaseEngine {
           )
           .run(reward, reward, Number(existing.telegram_id));
       }
+      return true;
+    });
 
-      this.db.exec('COMMIT');
-      this.invalidateReadCaches();
-
-      const all = this.getHypeSubmissions(null);
-      return {
-        moderated: all.find((x) => x.id === submissionId) || null,
-        submissions: all,
-      };
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
+    if (found) this.invalidateReadCaches();
+    const all = this.getHypeSubmissions(null);
+    return {
+      moderated: found ? all.find((x) => x.id === submissionId) || null : null,
+      submissions: all,
+    };
   }
 
   /**
@@ -1611,8 +2292,7 @@ export class RatsRaceDatabaseEngine {
   }
 
   public replacePromoCodes(codes: OwnerPromoCode[]): OwnerPromoCode[] {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    this.runImmediateTransaction(() => {
       const keepCodes = codes.slice(0, 300);
       for (const p of keepCodes) {
         const cleanCode = String(p.code || '')
@@ -1638,12 +2318,8 @@ export class RatsRaceDatabaseEngine {
             p.createdAtIso || new Date().toISOString().slice(0, 10)
           );
       }
-      this.db.exec('COMMIT');
-      return this.getPromoCodes();
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
+    return this.getPromoCodes();
   }
 
   public redeemPromoCodeAtomic(
@@ -1652,14 +2328,18 @@ export class RatsRaceDatabaseEngine {
     telegramId?: number
   ): { ok: boolean; status: number; errorFa?: string; promo?: OwnerPromoCode; rewardCheese?: number } {
     const code = rawCode.trim().toUpperCase();
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    const out = this.runImmediateTransaction<{
+      ok: boolean;
+      status: number;
+      errorFa?: string;
+      promo?: OwnerPromoCode;
+      rewardCheese?: number;
+    }>(() => {
       const promoRow = this.db
         .prepare('SELECT * FROM promo_codes WHERE code = ?')
         .get(code) as Record<string, unknown> | undefined;
 
       if (!promoRow || !promoRow.is_active) {
-        this.db.exec('ROLLBACK');
         return { ok: false, status: 404, errorFa: 'کد هدیه نامعتبر یا غیرفعال است.' };
       }
 
@@ -1668,14 +2348,12 @@ export class RatsRaceDatabaseEngine {
         .get(code, userKey);
 
       if (alreadyRedeemed) {
-        this.db.exec('ROLLBACK');
         return { ok: false, status: 400, errorFa: 'شما قبلاً از این کد هدیه استفاده کرده‌اید.' };
       }
 
       const usedCount = Number(promoRow.used_count) || 0;
       const maxUses = Number(promoRow.max_uses) || 0;
       if (usedCount >= maxUses) {
-        this.db.exec('ROLLBACK');
         return { ok: false, status: 400, errorFa: 'ظرفیت استفاده از این کد هدیه تکمیل شده است.' };
       }
 
@@ -1697,9 +2375,6 @@ export class RatsRaceDatabaseEngine {
           .run(rewardCoins, rewardCoins, telegramId);
       }
 
-      this.db.exec('COMMIT');
-      this.invalidateReadCaches();
-
       return {
         ok: true,
         status: 200,
@@ -1714,10 +2389,9 @@ export class RatsRaceDatabaseEngine {
           createdAtIso: String(promoRow.created_at_iso),
         },
       };
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
+    if (out.ok) this.invalidateReadCaches();
+    return out;
   }
 
   /**
@@ -1760,15 +2434,13 @@ export class RatsRaceDatabaseEngine {
     telegramPaymentChargeId: string;
   }): { credited: boolean; alreadyProcessed: boolean } {
     const now = Date.now();
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    const res = this.runImmediateTransaction<{ credited: boolean; alreadyProcessed: boolean }>(() => {
       // Idempotency guard against duplicate Telegram webhook deliveries
       if (params.telegramPaymentChargeId) {
         const dup = this.db
           .prepare('SELECT order_id FROM stars_orders WHERE telegram_payment_charge_id = ?')
           .get(params.telegramPaymentChargeId);
         if (dup) {
-          this.db.exec('COMMIT');
           return { credited: false, alreadyProcessed: true };
         }
       }
@@ -1816,13 +2488,10 @@ export class RatsRaceDatabaseEngine {
           .run(params.starsPaid, params.starsPaid, now, params.payerTelegramId);
       }
 
-      this.db.exec('COMMIT');
-      this.invalidateReadCaches();
       return { credited: true, alreadyProcessed: false };
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
+    if (res.credited) this.invalidateReadCaches();
+    return res;
   }
 
   public getStarsOrderStatus(orderId: string): StarsOrderRecord | null {
@@ -1845,6 +2514,69 @@ export class RatsRaceDatabaseEngine {
     };
   }
 
+  public claimStarsOrder(
+    orderId: string,
+    telegramId: number
+  ): { ok: boolean; alreadyClaimed: boolean; order: StarsOrderRecord | null } {
+    return this.runImmediateTransaction(() => {
+      const row = this.db
+        .prepare('SELECT * FROM stars_orders WHERE order_id = ? AND telegram_id = ?')
+        .get(orderId, telegramId) as Record<string, unknown> | undefined;
+      if (!row) {
+        return { ok: false, alreadyClaimed: false, order: null };
+      }
+      const mapped: StarsOrderRecord = {
+        orderId: String(row.order_id),
+        telegramId: Number(row.telegram_id),
+        sku: String(row.sku),
+        starsAmount: Number(row.stars_amount),
+        rewardsJson: String(row.rewards_json || '{}'),
+        status: (row.status as 'pending' | 'paid' | 'claimed') || 'pending',
+        telegramPaymentChargeId: row.telegram_payment_charge_id
+          ? String(row.telegram_payment_charge_id)
+          : null,
+        createdAtMs: Number(row.created_at_ms),
+        paidAtMs: row.paid_at_ms ? Number(row.paid_at_ms) : null,
+      };
+      if (mapped.status === 'claimed') {
+        return { ok: false, alreadyClaimed: true, order: mapped };
+      }
+      if (mapped.status !== 'paid') {
+        return { ok: false, alreadyClaimed: false, order: mapped };
+      }
+      this.db
+        .prepare("UPDATE stars_orders SET status = 'claimed' WHERE order_id = ? AND status = 'paid'")
+        .run(orderId);
+      return { ok: true, alreadyClaimed: false, order: { ...mapped, status: 'claimed' } };
+    });
+  }
+
+  public getUnclaimedPaidStarsOrders(telegramId: number): StarsOrderRecord[] {
+    const tid = Math.max(0, Math.floor(Number(telegramId) || 0));
+    if (!tid) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM stars_orders
+         WHERE telegram_id = ? AND status = 'paid'
+         ORDER BY created_at_ms ASC
+         LIMIT 25`
+      )
+      .all(tid) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      orderId: String(row.order_id),
+      telegramId: Number(row.telegram_id),
+      sku: String(row.sku),
+      starsAmount: Number(row.stars_amount),
+      rewardsJson: String(row.rewards_json || '{}'),
+      status: 'paid',
+      telegramPaymentChargeId: row.telegram_payment_charge_id
+        ? String(row.telegram_payment_charge_id)
+        : null,
+      createdAtMs: Number(row.created_at_ms),
+      paidAtMs: row.paid_at_ms ? Number(row.paid_at_ms) : null,
+    }));
+  }
+
   /**
    * Real On-Chain TON Transaction Anti-Replay Ledger
    */
@@ -1859,8 +2591,11 @@ export class RatsRaceDatabaseEngine {
     const bonus = params.bonusCoins ?? 150_000;
     const now = Date.now();
 
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    const out = this.runImmediateTransaction<{
+      recorded: boolean;
+      alreadyUsed: boolean;
+      onchainTxCount: number;
+    }>(() => {
       const existing = this.db
         .prepare('SELECT tx_hash FROM verified_ton_txs WHERE tx_hash = ?')
         .get(cleanHash);
@@ -1868,7 +2603,6 @@ export class RatsRaceDatabaseEngine {
         const usr = this.stmts.getUserById.get(params.telegramId) as
           | Record<string, unknown>
           | undefined;
-        this.db.exec('COMMIT');
         return {
           recorded: false,
           alreadyUsed: true,
@@ -1897,18 +2631,14 @@ export class RatsRaceDatabaseEngine {
       const updated = this.stmts.getUserById.get(params.telegramId) as
         | Record<string, unknown>
         | undefined;
-      this.db.exec('COMMIT');
-      this.invalidateReadCaches();
-
       return {
         recorded: true,
         alreadyUsed: false,
         onchainTxCount: Number(updated?.onchain_tx_count) || 1,
       };
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
+    if (out.recorded) this.invalidateReadCaches();
+    return out;
   }
 
   /**
@@ -2138,6 +2868,8 @@ export class RatsRaceDatabaseEngine {
         JSON.stringify(SEEDED_DATABASE_PLAYERS[0].skills),
         null,
         0,
+        'fa',
+        1,
         now
       );
     }
@@ -2217,6 +2949,13 @@ export class RatsRaceDatabaseEngine {
     communitiesCount: number;
     pendingBatchSyncs: number;
   } {
+    const now = Date.now();
+    if (this.telemetryCountsCache && this.telemetryCountsCache.expiresAt > now) {
+      return {
+        ...this.telemetryCountsCache.data,
+        pendingBatchSyncs: this.pendingUserSyncs.size,
+      };
+    }
     const realUsers = (
       this.db.prepare('SELECT COUNT(*) AS cnt FROM users WHERE is_seeded_bot = 0').get() as {
         cnt: number;
@@ -2228,6 +2967,14 @@ export class RatsRaceDatabaseEngine {
     const comms = (
       this.db.prepare('SELECT COUNT(*) AS cnt FROM communities').get() as { cnt: number }
     ).cnt;
+    this.telemetryCountsCache = {
+      data: {
+        realUsersCount: realUsers,
+        totalIndexedPlayers: totalPlayers,
+        communitiesCount: comms,
+      },
+      expiresAt: now + 3_000,
+    };
     return {
       realUsersCount: realUsers,
       totalIndexedPlayers: totalPlayers,
@@ -2392,7 +3139,7 @@ export class RatsRaceDatabaseEngine {
          FROM users
          WHERE is_seeded_bot = 0
            AND telegram_id > 0
-           AND telegram_id < 7200000000
+           AND telegram_id < ?
            AND notifications_enabled = 1
            AND bot_dm_reachable = 1
            AND status != 'banned'
@@ -2403,7 +3150,14 @@ export class RatsRaceDatabaseEngine {
          ORDER BY updated_at_ms DESC
          LIMIT ?`
       )
-      .all(todayUtcStartMs, sevenDaysAgoMs, todayUtcKey, recentNotifCutoffMs, batchLimit) as Array<
+      .all(
+        SYNTHETIC_GUEST_ID_MIN,
+        todayUtcStartMs,
+        sevenDaysAgoMs,
+        todayUtcKey,
+        recentNotifCutoffMs,
+        batchLimit
+      ) as Array<
       Record<string, unknown>
     >;
 
@@ -2451,14 +3205,14 @@ export class RatsRaceDatabaseEngine {
          FROM users
          WHERE is_seeded_bot = 0
            AND telegram_id > 0
-           AND telegram_id < 7200000000
+           AND telegram_id < ?
            AND notifications_enabled = 1
            AND bot_dm_reachable = 1
            AND status != 'banned'
          ORDER BY updated_at_ms DESC
          LIMIT ?`
       )
-      .all(safeLimit) as Array<Record<string, unknown>>;
+      .all(SYNTHETIC_GUEST_ID_MIN, safeLimit) as Array<Record<string, unknown>>;
 
     return rows.map((r) => ({
       telegramId: Number(r.telegram_id),
@@ -2752,15 +3506,15 @@ export class RatsRaceDatabaseEngine {
          VALUES (?, ?, ?, ?)`
       )
       .run(safeActor, safeAction, safeDetail, now);
-    // Keep audit table bounded to latest 5,000 events
-    this.db
-      .prepare(
-        `DELETE FROM admin_audit_logs
-         WHERE id NOT IN (SELECT id FROM admin_audit_logs ORDER BY id DESC LIMIT 5000)`
-      )
-      .run();
+    // Keep audit table bounded to latest 5,000 events in O(1) via PK threshold
+    const insertedId = Number(info.lastInsertRowid) || 0;
+    if (insertedId > 5000) {
+      this.db
+        .prepare('DELETE FROM admin_audit_logs WHERE id <= ?')
+        .run(insertedId - 5000);
+    }
     return {
-      id: Number(info.lastInsertRowid) || 0,
+      id: insertedId,
       actorLabel: safeActor,
       action: safeAction,
       detail: safeDetail,
@@ -2806,6 +3560,26 @@ export class RatsRaceDatabaseEngine {
   } {
     this.flushPendingSyncsNow();
     const base = this.getDashboardStats();
+    if (this.livePulseCache && this.livePulseCache.expiresAt > nowMs) {
+      return {
+        totalUsers: base.totalUsers,
+        activeUsers: base.activeUsers,
+        bannedUsers: base.bannedUsers,
+        restrictedUsers: this.livePulseCache.data.restrictedUsers,
+        vipUsers: base.vipUsers,
+        walletsConnectedCount: base.walletsConnectedCount,
+        totalStarsSpent: base.totalStarsSpent,
+        starsRevenue24h: this.livePulseCache.data.starsRevenue24h,
+        verifiedStarsOrdersCount: base.verifiedStarsOrdersCount,
+        verifiedOnchainTxCount: base.verifiedOnchainTxCount,
+        onlineNowCount: this.livePulseCache.data.onlineNowCount,
+        dauCount: this.livePulseCache.data.dauCount,
+        newUsersTodayCount: this.livePulseCache.data.newUsersTodayCount,
+        highRiskUsersCount: this.livePulseCache.data.highRiskUsersCount,
+        pendingBatchSyncs: this.pendingUserSyncs.size,
+      };
+    }
+
     const fiveMinAgo = nowMs - 5 * 60_000;
     const oneDayAgo = nowMs - 24 * 3600_000;
     const todayIso = new Date(nowMs).toISOString().slice(0, 10);
@@ -2833,21 +3607,31 @@ export class RatsRaceDatabaseEngine {
         .get(oneDayAgo) as { total_24h?: number } | undefined
     )?.total_24h;
 
-    return {
-      totalUsers: base.totalUsers,
-      activeUsers: base.activeUsers,
-      bannedUsers: base.bannedUsers,
+    const pulseVals = {
       restrictedUsers: Number(pulse?.restricted_cnt) || 0,
-      vipUsers: base.vipUsers,
-      walletsConnectedCount: base.walletsConnectedCount,
-      totalStarsSpent: base.totalStarsSpent,
       starsRevenue24h: Number(stars24h) || 0,
-      verifiedStarsOrdersCount: base.verifiedStarsOrdersCount,
-      verifiedOnchainTxCount: base.verifiedOnchainTxCount,
       onlineNowCount: Number(pulse?.online_now) || 0,
       dauCount: Number(pulse?.dau_24h) || 0,
       newUsersTodayCount: Number(pulse?.new_today) || 0,
       highRiskUsersCount: Number(pulse?.high_risk_cnt) || 0,
+    };
+    this.livePulseCache = { data: pulseVals, expiresAt: nowMs + 5_000 };
+
+    return {
+      totalUsers: base.totalUsers,
+      activeUsers: base.activeUsers,
+      bannedUsers: base.bannedUsers,
+      restrictedUsers: pulseVals.restrictedUsers,
+      vipUsers: base.vipUsers,
+      walletsConnectedCount: base.walletsConnectedCount,
+      totalStarsSpent: base.totalStarsSpent,
+      starsRevenue24h: pulseVals.starsRevenue24h,
+      verifiedStarsOrdersCount: base.verifiedStarsOrdersCount,
+      verifiedOnchainTxCount: base.verifiedOnchainTxCount,
+      onlineNowCount: pulseVals.onlineNowCount,
+      dauCount: pulseVals.dauCount,
+      newUsersTodayCount: pulseVals.newUsersTodayCount,
+      highRiskUsersCount: pulseVals.highRiskUsersCount,
       pendingBatchSyncs: this.pendingUserSyncs.size,
     };
   }
@@ -2914,7 +3698,7 @@ export class RatsRaceDatabaseEngine {
          FROM users
          WHERE is_seeded_bot = 0
            AND telegram_id > 0
-           AND telegram_id < 7200000000
+           AND telegram_id < ?
            AND notifications_enabled = 1
            AND bot_dm_reachable = 1
            AND status != 'banned'
@@ -2922,7 +3706,7 @@ export class RatsRaceDatabaseEngine {
          ORDER BY updated_at_ms DESC
          LIMIT ?`
       )
-      .all(...sqlArgs) as Array<Record<string, unknown>>;
+      .all(SYNTHETIC_GUEST_ID_MIN, ...sqlArgs) as Array<Record<string, unknown>>;
 
     return rows.map((r) => ({
       telegramId: Number(r.telegram_id),
@@ -3028,13 +3812,28 @@ export class RatsRaceDatabaseEngine {
   }
 
   public incrementSponsorQuestCompletion(
-    questId: string
-  ): { ok: boolean; quest?: SponsorQuestConfig; capReached?: boolean } {
+    questId: string,
+    telegramId?: number
+  ): { ok: boolean; duplicate?: boolean; quest?: SponsorQuestConfig; capReached?: boolean } {
+    this.cachedSponsorQuestsAtMs = 0; // force fresh read across workers
     const list = this.getSponsorQuests();
     const idx = list.findIndex((q) => q && q.id === questId);
     if (idx < 0) return { ok: false };
 
     const target = list[idx];
+    const tid = Math.max(0, Math.floor(Number(telegramId) || 0));
+    if (tid > 0 && !isSyntheticGuestTelegramId(tid)) {
+      const insertRes = this.db
+        .prepare(
+          `INSERT OR IGNORE INTO sponsor_quest_completions (quest_id, telegram_id, completed_at_ms)
+           VALUES (?, ?, ?)`
+        )
+        .run(questId, tid, Date.now());
+      if (Number(insertRes.changes || 0) === 0) {
+        return { ok: true, duplicate: true, quest: target, capReached: false };
+      }
+    }
+
     const nextCount = (Number(target.currentCompletionsCount) || 0) + 1;
     const cap = Number(target.maxCompletionsCap) || 0;
     const capReached = cap > 0 && nextCount >= cap;
@@ -3047,7 +3846,48 @@ export class RatsRaceDatabaseEngine {
     const nextList = [...list];
     nextList[idx] = updatedQuest;
     this.saveSponsorQuests(nextList);
-    return { ok: true, quest: updatedQuest, capReached };
+    return { ok: true, duplicate: false, quest: updatedQuest, capReached };
+  }
+
+  public getBroadcastCampaign(): PersistentBroadcastCampaignState | null {
+    const row = this.stmts.getKv.get('active_broadcast_campaign') as
+      | { value_json?: string }
+      | undefined;
+    if (!row?.value_json) return null;
+    try {
+      return JSON.parse(row.value_json) as PersistentBroadcastCampaignState;
+    } catch {
+      return null;
+    }
+  }
+
+  public saveBroadcastCampaign(state: PersistentBroadcastCampaignState | null): void {
+    const now = Date.now();
+    this.stmts.setKv.run(
+      'active_broadcast_campaign',
+      state ? JSON.stringify(state) : 'null',
+      now
+    );
+  }
+
+  public creditBroadcastBonusToUser(telegramId: number, bonusCoins: number): boolean {
+    const tid = Math.max(0, Math.floor(Number(telegramId) || 0));
+    const coins = Math.max(0, Math.floor(Number(bonusCoins) || 0));
+    if (!tid || coins <= 0) return false;
+    const res = this.db
+      .prepare(
+        `UPDATE users
+         SET balance_coins = balance_coins + ?,
+             lifetime_mined_coins = lifetime_mined_coins + ?,
+             updated_at_ms = ?
+         WHERE telegram_id = ? AND status != 'banned'`
+      )
+      .run(coins, coins, Date.now(), tid);
+    if (Number(res.changes || 0) > 0) {
+      this.invalidateReadCaches();
+      return true;
+    }
+    return false;
   }
 
   public close(): void {

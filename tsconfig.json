@@ -10,6 +10,6 @@
     "skipLibCheck": true,
     "types": ["node", "vite/client", "vite-plugin-pwa/client"]
   },
-  "include": ["src"],
-  "exclude": ["src/**/*.test.ts"]
+  "include": ["src", "server.ts", "server"],
+  "exclude": ["src/**/*.test.ts", "server/**/*.test.ts"]
 }

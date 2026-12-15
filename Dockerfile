@@ -19,7 +19,7 @@ WORKDIR /app
 ENV NODE_ENV=production \
     PORT=3000 \
     CLUSTER_WORKERS=auto \
-    RATSRACE_DB_PATH=/app/data/ratsrace.sqlite
+    RATSRACE_DB_PATH=/app/data/ratsrace_production.sqlite
 
 RUN mkdir -p /app/data && chown -R node:node /app
 

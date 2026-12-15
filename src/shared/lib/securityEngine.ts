@@ -23,6 +23,7 @@ function getMasterSecret(): string {
     process.env.ADMIN_TOKEN_SECRET ||
     process.env.SESSION_HMAC_SECRET ||
     process.env.TELEGRAM_BOT_TOKEN ||
+    process.env.RATSRACE_CLUSTER_EPHEMERAL_SECRET ||
     EPHEMERAL_SERVER_SECRET
   );
 }
@@ -334,8 +335,11 @@ export function verifyTelegramWebhookSecret(
  * 5 & 6. ISOMORPHIC TON ADDRESS CRC16-XMODEM & TELEGRAM ID EPOCH UTILITIES
  */
 export {
+  SYNTHETIC_GUEST_ID_MIN,
   crc16Xmodem,
   estimateTelegramAccountAge,
+  isSyntheticGuestTelegramId,
+  normalizeTonAddressToAccountIdHex,
   rawTonAddressToFriendly,
   validateTonWalletAddress,
 } from './tonAndTelegramClientUtils';

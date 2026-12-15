@@ -4,6 +4,7 @@ import { GoldCoinIcon } from './HeaderStatsWidget';
 import { playSoundAndHaptic } from '../shared/audio/soundAndHaptics';
 import { isRtlLanguage } from '../shared/i18n/dictionaries';
 import { getFullAppPack } from '../shared/i18n/fullAppI18n';
+import { buildUserAuthHeaders } from '../shared/lib/tonAndTelegramClientUtils';
 import {
   HYPE_VIEW_TIERS,
   HypePlatform,
@@ -122,7 +123,9 @@ export const HypeZoneView: React.FC<HypeZoneViewProps> = () => {
   useEffect(() => {
     const tid = telegramId || 0;
     if (!tid) return;
-    fetch(`/api/hype/submissions?telegramId=${encodeURIComponent(String(tid))}`)
+    fetch(`/api/hype/submissions?telegramId=${encodeURIComponent(String(tid))}`, {
+      headers: buildUserAuthHeaders(),
+    })
       .then((r) => r.json())
       .then((data) => {
         if (data?.ok && Array.isArray(data.submissions) && data.submissions.length > 0) {
@@ -233,7 +236,7 @@ export const HypeZoneView: React.FC<HypeZoneViewProps> = () => {
 
     fetch('/api/hype/submit', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildUserAuthHeaders(),
       body: JSON.stringify(newRecord),
     }).catch(() => {});
 

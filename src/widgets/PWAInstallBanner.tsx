@@ -38,7 +38,7 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({ onClose }) => 
   const handleForceCacheAllOffline = async () => {
     setCachingInProgress(true);
     try {
-      await initPermanentAssetCache();
+      await initPermanentAssetCache({ fullOfflineDownload: true });
       await refreshCacheMetrics();
       setCacheCompleteFlash(true);
     } finally {

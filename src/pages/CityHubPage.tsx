@@ -155,7 +155,7 @@ export const CityHubPage: React.FC = () => {
     raw.startsWith('/assets/mice/') ? `${raw.split('?')[0]}?v=75` : raw;
 
   const storeLeftImg = withV40(
-    SKINS_CATALOG.find((s) => s.id === 'epic_golden_armor_mogul')?.image || SKINS_CATALOG[0].image
+    SKINS_CATALOG.find((s) => s.id === 'epic_gold_titan')?.image || SKINS_CATALOG[0].image
   );
   const storeRightImg = withV40(
     SKINS_CATALOG.find((s) => s.id === 'basic_area51_visionary')?.image || SKINS_CATALOG[1].image

@@ -11,6 +11,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        injectRegister: false,
         includeAssets: [
           'icon.svg',
           'apple-touch-icon.png',
@@ -55,9 +56,14 @@ export default defineConfig(() => {
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
+          navigateFallbackDenylist: [/^\/api\//],
           globPatterns: ['**/*.{js,css,html,ico,svg,woff,woff2}'],
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
           runtimeCaching: [
+            {
+              urlPattern: /^https?:\/\/[^/]+\/api\/(?!app-config$|users\/leaderboard$|communities$).*$/i,
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: /\/assets\/.*\.(?:png|jpg|jpeg|webp|svg)(?:\?.*)?$/i,
               handler: 'CacheFirst',

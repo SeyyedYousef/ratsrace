@@ -23,6 +23,7 @@ import { GoldCoinIcon } from './HeaderStatsWidget';
 import { playSoundAndHaptic } from '../shared/audio/soundAndHaptics';
 import { isRtlLanguage } from '../shared/i18n/dictionaries';
 import { getFullAppPack } from '../shared/i18n/fullAppI18n';
+import { buildUserAuthHeaders } from '../shared/lib/tonAndTelegramClientUtils';
 
 interface NegotiationsBattleViewProps {
   onBackToCity: () => void;
@@ -663,7 +664,7 @@ export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = ({
           const currentTelegramId = useGameStore.getState().telegramId || 0;
           fetch('/api/negotiations/result', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: buildUserAuthHeaders(),
             body: JSON.stringify({
               telegramId: currentTelegramId,
               playerId: playerPersistentId,
@@ -735,7 +736,7 @@ export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = ({
     try {
       const startRes = await fetch('/api/negotiations/matchmake/start', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildUserAuthHeaders(),
         body: JSON.stringify({
           playerId: playerPersistentId,
           nameFa: username || 'موش تریدر',
@@ -782,7 +783,8 @@ export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = ({
           const statusRes = await fetch(
             `/api/negotiations/matchmake/status?ticketId=${encodeURIComponent(
               activeTicketIdRef.current
-            )}`
+            )}`,
+            { headers: buildUserAuthHeaders() }
           );
           if (!statusRes.ok) return;
           const statusData = await statusRes.json();
@@ -809,7 +811,7 @@ export const NegotiationsBattleView: React.FC<NegotiationsBattleViewProps> = ({
     if (ticketToCancel) {
       fetch('/api/negotiations/matchmake/cancel', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildUserAuthHeaders(),
         body: JSON.stringify({ ticketId: ticketToCancel }),
       }).catch(() => {});
     }

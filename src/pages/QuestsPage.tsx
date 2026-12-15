@@ -36,6 +36,10 @@ import {
 import { playSoundAndHaptic } from '../shared/audio/soundAndHaptics';
 import { isRtlLanguage } from '../shared/i18n/dictionaries';
 import {
+  buildUserAuthHeaders,
+  isSyntheticGuestTelegramId,
+} from '../shared/lib/tonAndTelegramClientUtils';
+import {
   getFullAppPack,
   getLocalizedDailyRiddle,
   getLocalizedMorseQuestion,
@@ -544,7 +548,7 @@ export const QuestsPage: React.FC<Props> = ({
     }
 
     for (const sq of customSponsorQuests || []) {
-      if (sq && claimedSet.has(sq.id) && !seen.has(sq.id)) {
+      if (sq && (claimedSet.has(sq.id) || claimedSet.has(`sponsor_${sq.id}`)) && !seen.has(sq.id)) {
         seen.add(sq.id);
         out.push({
           id: sq.id,
@@ -593,6 +597,7 @@ export const QuestsPage: React.FC<Props> = ({
 
     const sponsorMapped: TodoQuestItem[] = activeSponsorPool
       .filter((sq) => {
+        if (claimedSet.has(sq.id) || claimedSet.has(`sponsor_${sq.id}`)) return false;
         if (completedQuests.some((cq) => cq.id === sq.id)) return false;
         const status = getQuestScheduleStatus(sq);
         if (status !== 'active') return false;
@@ -631,9 +636,11 @@ export const QuestsPage: React.FC<Props> = ({
         isPinnedVIP: sq.isPinnedVIP,
       }));
 
-    const validTodoQuests = todoQuests.filter((q) => !LEGACY_DEMO_QUEST_IDS.has(q.id));
+    const validTodoQuests = todoQuests.filter(
+      (q) => !LEGACY_DEMO_QUEST_IDS.has(q.id) && !claimedSet.has(q.id)
+    );
     return [...sponsorMapped, ...validTodoQuests];
-  }, [todoQuests, customSponsorQuests, completedQuests, botOwnerConfig?.sponsorQuestsEnabled, lang]);
+  }, [todoQuests, customSponsorQuests, completedQuests, claimedSet, botOwnerConfig?.sponsorQuestsEnabled, lang]);
 
   const todayCalendar = useMemo(() => getToday365CalendarEntry(), []);
 
@@ -669,6 +676,15 @@ export const QuestsPage: React.FC<Props> = ({
   // 3) Standard Action Sheet for Bybit / YouTube
   const [selectedTodo, setSelectedTodo] = useState<TodoQuestItem | null>(null);
   const [secretInput, setSecretInput] = useState('');
+  const [questOpenedAtMap, setQuestOpenedAtMap] = useState<Record<string, number>>({});
+  const [verifyingQuestId, setVerifyingQuestId] = useState<string | null>(null);
+  const [questTickNow, setQuestTickNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!selectedTodo || selectedTodo.verificationType !== 'timer_delay') return;
+    const t = window.setInterval(() => setQuestTickNow(Date.now()), 500);
+    return () => window.clearInterval(t);
+  }, [selectedTodo]);
 
   // Live 24-hour UTC countdown timer synced across all daily challenges
   const [secondsLeft, setSecondsLeft] = useState(() => getSecondsUntilNextUtcMidnight());
@@ -958,7 +974,12 @@ export const QuestsPage: React.FC<Props> = ({
     return dynamicScaled;
   };
 
-  const handleCompleteActionSheetQuest = (quest: TodoQuestItem) => {
+  const handleCompleteActionSheetQuest = async (quest: TodoQuestItem) => {
+    const claimKey = quest.id.startsWith('sponsor_') ? `sponsor_${quest.id}` : quest.id;
+    if (claimedSet.has(quest.id) || claimedSet.has(claimKey)) {
+      setSelectedTodo(null);
+      return;
+    }
     if (quest.minLevelRequired && characterLevel < quest.minLevelRequired) {
       addToast(
         fp.requiresLevelToast(quest.minLevelRequired),
@@ -977,26 +998,98 @@ export const QuestsPage: React.FC<Props> = ({
       return;
     }
 
+    if (quest.verificationType === 'timer_delay') {
+      const openedAt = questOpenedAtMap[quest.id] || 0;
+      const elapsed = openedAt ? Date.now() - openedAt : 0;
+      if (!openedAt || elapsed < 10_000) {
+        const remainSec = Math.max(1, Math.ceil((10_000 - elapsed) / 1000));
+        addToast(
+          lang === 'fa' ? 'تایمر بازدید در حال اجراست' : 'Visit Verification Timer',
+          lang === 'fa'
+            ? `ابتدا لینک را باز کنید و ${remainSec} ثانیه صبر نمایید.`
+            : `Please open the link first and wait ${remainSec}s.`,
+          'warning'
+        );
+        return;
+      }
+    }
+
     if (quest.secretCode && secretInput.trim().toUpperCase() !== quest.secretCode.trim().toUpperCase()) {
       addToast(fp.wrongSecretCodeToast, '', 'error');
       return;
     }
 
-    const rewardCoins = resolveQuestCoinsReward(quest);
-
-    useGameStore.setState((st) => ({
-      balanceCheese: st.balanceCheese + rewardCoins,
-      lifetimeMinedCheese: st.lifetimeMinedCheese + rewardCoins,
-    }));
-
-    ownerIncrementSponsorQuestCompletion(quest.id);
-    if (quest.id.startsWith('sponsor_')) {
-      fetch('/api/quests/sponsor-complete', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ questId: quest.id }),
-      }).catch(() => {});
+    const currentTid = useGameStore.getState().telegramId;
+    if (
+      quest.verificationType === 'telegram_api_check' &&
+      quest.externalHandle &&
+      currentTid > 0 &&
+      !isSyntheticGuestTelegramId(currentTid)
+    ) {
+      setVerifyingQuestId(quest.id);
+      try {
+        const verifyRes = await fetch('/api/telegram/verify-channel-member', {
+          method: 'POST',
+          headers: buildUserAuthHeaders(),
+          body: JSON.stringify({
+            telegramId: currentTid,
+            channelUsername: quest.externalHandle,
+          }),
+        });
+        const verifyJson = (await verifyRes.json().catch(() => null)) as {
+          ok?: boolean;
+          isMember?: boolean;
+          mode?: string;
+        } | null;
+        if (verifyRes.ok && verifyJson?.ok && verifyJson.mode !== 'bot_not_configured' && !verifyJson.isMember) {
+          addToast(
+            lang === 'fa' ? 'عضویت در کانال تایید نشد' : 'Membership Not Verified',
+            lang === 'fa'
+              ? 'لطفاً ابتدا عضو کانال شوید و سپس دکمه بررسی را بزنید.'
+              : 'Please join the Telegram channel first, then verify.',
+            'warning'
+          );
+          return;
+        }
+      } catch {
+        // Offline / transient network fallback
+      } finally {
+        setVerifyingQuestId(null);
+      }
     }
+
+    const rewardCoins = resolveQuestCoinsReward(quest);
+    const bonusKeys = Math.max(0, quest.bonusKeys || 0);
+    const bonusTickets = Math.max(0, quest.bonusTickets || 0);
+
+    if (quest.id.startsWith('sponsor_')) {
+      try {
+        const compRes = await fetch('/api/quests/sponsor-complete', {
+          method: 'POST',
+          headers: buildUserAuthHeaders(),
+          body: JSON.stringify({ questId: quest.id, telegramId: currentTid }),
+        });
+        const compJson = (await compRes.json().catch(() => null)) as {
+          ok?: boolean;
+          alreadyCompleted?: boolean;
+        } | null;
+        if (compRes.status === 409 || compJson?.alreadyCompleted) {
+          claimTaskReward(claimKey, 0, 0, 0);
+          setSelectedTodo(null);
+          return;
+        }
+      } catch {
+        // Offline fallback still marks locally
+      }
+      ownerIncrementSponsorQuestCompletion(quest.id);
+    }
+
+    const claimedOk = claimTaskReward(claimKey, rewardCoins, bonusKeys, bonusTickets);
+    if (!claimedOk) {
+      setSelectedTodo(null);
+      return;
+    }
+
     setTodoQuests((prev) => prev.filter((q) => q.id !== quest.id));
     setExtraCompletedQuests((prev) => {
       if (prev.some((c) => c.id === quest.id)) return prev;
@@ -2591,6 +2684,9 @@ export const QuestsPage: React.FC<Props> = ({
                     href={handleUrl}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={() =>
+                      setQuestOpenedAtMap((prev) => ({ ...prev, [selectedTodo.id]: Date.now() }))
+                    }
                     className="block w-full py-2.5 rounded-[14px] bg-[#2492FF]/20 border border-[#2492FF]/45 text-[#38BDF8] font-black text-[13px] hover:bg-[#2492FF]/30 transition"
                   >
                     {fp.openQuestLinkBtn(selectedTodo.externalHandle)}
@@ -2619,10 +2715,21 @@ export const QuestsPage: React.FC<Props> = ({
 
             <button
               type="button"
-              onClick={() => handleCompleteActionSheetQuest(selectedTodo)}
-              className="w-full py-3.5 rounded-full bg-gradient-to-b from-[#FFCC4D] via-[#FFA928] to-[#F2911B] text-white font-black text-[15px] shadow-[0_6px_20px_rgba(245,158,11,0.45)] active:scale-95 transition"
+              disabled={verifyingQuestId === selectedTodo.id}
+              onClick={() => void handleCompleteActionSheetQuest(selectedTodo)}
+              className="w-full py-3.5 rounded-full bg-gradient-to-b from-[#FFCC4D] via-[#FFA928] to-[#F2911B] disabled:opacity-60 text-white font-black text-[15px] shadow-[0_6px_20px_rgba(245,158,11,0.45)] active:scale-95 transition"
             >
-              {fp.verifyQuestBtn}
+              {verifyingQuestId === selectedTodo.id
+                ? lang === 'fa'
+                  ? 'در حال بررسی...'
+                  : 'Verifying...'
+                : selectedTodo.verificationType === 'timer_delay' &&
+                  questOpenedAtMap[selectedTodo.id] &&
+                  questTickNow - questOpenedAtMap[selectedTodo.id] < 10_000
+                ? `${fp.verifyQuestBtn} (${Math.ceil(
+                    (10_000 - (questTickNow - questOpenedAtMap[selectedTodo.id])) / 1000
+                  )}s)`
+                : fp.verifyQuestBtn}
             </button>
           </div>
         </div>

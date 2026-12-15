@@ -1,5 +1,7 @@
 import { NegotiationSkillBreakdown, RpsStrategy } from './economyEngine';
 
+export type NegotiationMove = RpsStrategy;
+
 export type MatchSource = 'live_queue' | 'database_random';
 
 export interface DatabasePlayerRecord {

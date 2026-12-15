@@ -14,6 +14,11 @@ import {
 import { getGamificationI18n } from '../../../shared/i18n/gamificationI18n';
 import { playSoundAndHaptic } from '../../../shared/audio/soundAndHaptics';
 import {
+  buildUserAuthHeaders,
+  isSyntheticGuestTelegramId,
+  SYNTHETIC_GUEST_ID_MIN,
+} from '../../../shared/lib/tonAndTelegramClientUtils';
+import {
   calculateDynamicScaledReward,
   calculateInactivityAssetBurn,
   calculateOfflineMiningReward,
@@ -114,6 +119,7 @@ export interface CustomStoreSkinItem {
 export interface GameState {
   // User Identity & Settings
   telegramId: number;
+  clientResetEpoch: number;
   username: string;
   telegramDisplayName: string;
   botStartedAtTimestamp: number;
@@ -273,6 +279,7 @@ export interface GameState {
   setPendingLuckyBoxHighlightId: (boxId: LuckyBoxId | null) => void;
   switchActiveTelegramAccount: (params: {
     telegramId: number;
+    serverResetEpoch?: number;
     username?: string;
     displayName?: string;
     isPremium?: boolean;
@@ -291,6 +298,7 @@ export interface GameState {
       streakDay?: number;
     } | null;
   }) => void;
+  enforceServerResetEpoch: (serverEpoch: number) => boolean;
   claimGrandDailyBonus: () => { coins: number; keys: number; luckyBoxAwarded: boolean } | null;
   syncReferralsFromServer: (
     referrals: Array<{
@@ -366,9 +374,15 @@ export interface GameState {
   equipSkin: (skinId: string) => void;
   equipBackground: (bgId: string) => void;
   equipFrame: (frameId: string) => void;
-  claimTaskReward: (taskId: string, rewardCheese: number, rewardKeys: number) => boolean;
+  claimTaskReward: (
+    taskId: string,
+    rewardCheese: number,
+    rewardKeys: number,
+    rewardTickets?: number
+  ) => boolean;
   claimDailyStreak: () => number;
   claimReferralCommission: () => number;
+  applyServerReferralClaim: (claimedCoins: number) => void;
   joinOrCreateSyndicate: (name: string) => void;
   markChannelSubscribed: (channelUsername: string) => void;
   joinCommunityAfterChannelVerify: (communityId: string) => boolean;
@@ -420,7 +434,8 @@ export interface GameState {
     starsCost: number,
     pphAdded: number,
     bonusCheese?: number
-  ) => void;
+  ) => Promise<boolean>;
+  recoverUnclaimedStarsOrdersOnBoot: () => Promise<number>;
   voteSyndicateWithStars: (starsAmount: number) => void;
   stakeInLaunchpool: (amountCheese: number) => boolean;
   unstakeFromLaunchpool: () => number;
@@ -484,6 +499,41 @@ export interface GameState {
 }
 
 export const BASE_PERSIST_STORAGE_KEY = 'ratsrace-empire-v1-prod';
+export const CLIENT_HARD_RESET_EPOCH = 2;
+
+export function purgeClientGameStorageForReset(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (!k) continue;
+      if (
+        k.startsWith(BASE_PERSIST_STORAGE_KEY) ||
+        k.startsWith('ratsrace_stock_') ||
+        k.startsWith('jr_hype_zone_submissions') ||
+        k.startsWith('ratsrace_pvp_player_id')
+      ) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      window.localStorage.removeItem(k);
+    }
+  } catch {
+    // ignore storage access issues
+  }
+  try {
+    const tg = (
+      window as unknown as {
+        Telegram?: { WebApp?: { CloudStorage?: { removeItem?: (key: string) => void } } };
+      }
+    ).Telegram?.WebApp;
+    tg?.CloudStorage?.removeItem?.('ratsrace_backup_v1');
+  } catch {
+    // ignore Telegram CloudStorage errors
+  }
+}
 
 /**
  * Synchronously resolves the currently open Telegram WebApp user's numeric ID
@@ -564,7 +614,7 @@ function readAccountScopedRawRecord(name: string, targetUid: number): string | n
         window.localStorage.setItem(scopedKey, legacyRaw);
         return legacyRaw;
       }
-      if (targetUid === 0 && legacyTid >= 7_200_000_000) {
+      if (targetUid === 0 && isSyntheticGuestTelegramId(legacyTid)) {
         window.localStorage.setItem(scopedKey, legacyRaw);
         return legacyRaw;
       }
@@ -617,9 +667,66 @@ const accountScopedStorage: StateStorage = {
  * Builds a compact, safe JSON snapshot of the user's progress for server-side cloud sync
  * so switching Telegram accounts or devices restores full account progress accurately.
  */
+export function sanitizeLegacySkinId(skinId: string | undefined | null): string {
+  if (!skinId || skinId === 'epic_golden_armor_mogul') {
+    return skinId === 'epic_golden_armor_mogul' ? 'epic_gold_titan' : 'default_rat';
+  }
+  return skinId;
+}
+
+export function sanitizeLegacyBackgroundId(bgId: string | undefined | null): string {
+  if (!bgId) return 'bg_lvl1_bronze_vault';
+  if (bgId === 'bg_epic_gram_palace') return 'bg_epic_gram_temple';
+  return bgId;
+}
+
+export function evaluateEquippedCosmeticBonuses(params: {
+  equippedSkin: string;
+  equippedBackground: string;
+  equippedFrame: string;
+  customStoreSkins?: Array<{ id: string; tier?: string }>;
+}): { tapMultiplier: number; pphMultiplier: number; totalTapPct: number; totalPphPct: number } {
+  const skinId = sanitizeLegacySkinId(params.equippedSkin);
+  const bgId = sanitizeLegacyBackgroundId(params.equippedBackground);
+  let totalTapPct = 0;
+  let totalPphPct = 0;
+
+  const skinSpec = TRADER_AVATARS_CATALOG.find((a) => a.id === skinId);
+  if (skinSpec) {
+    totalTapPct += Math.max(0, Number(skinSpec.tapBonusPct) || 0);
+    totalPphPct += Math.max(0, Number(skinSpec.pphBonusPct) || 0);
+  } else if (skinId !== 'default_rat') {
+    const customSkin = params.customStoreSkins?.find((c) => c.id === skinId);
+    if (customSkin) {
+      const tier = customSkin.tier || 'epic';
+      totalTapPct += tier === 'epic' ? 25 : tier === 'premium' ? 12 : 5;
+      totalPphPct += tier === 'epic' ? 35 : tier === 'premium' ? 18 : 8;
+    }
+  }
+
+  const bgSpec = TRADER_BACKGROUNDS_CATALOG.find((b) => b.id === bgId);
+  if (bgSpec) {
+    totalPphPct += Math.max(0, Number(bgSpec.pphBonusPct) || 0);
+  }
+
+  const frameSpec = AVATAR_FRAMES_CATALOG.find((f) => f.id === params.equippedFrame);
+  if (frameSpec) {
+    totalTapPct += Math.max(0, Number(frameSpec.tapBonusPct) || 0);
+    totalPphPct += Math.max(0, Number(frameSpec.pphBonusPct) || 0);
+  }
+
+  return {
+    totalTapPct,
+    totalPphPct,
+    tapMultiplier: 1 + totalTapPct / 100,
+    pphMultiplier: 1 + totalPphPct / 100,
+  };
+}
+
 export function buildCompactCloudStateSnapshot(s: GameState): Record<string, unknown> {
   return {
     telegramId: s.telegramId,
+    resetEpoch: s.clientResetEpoch || CLIENT_HARD_RESET_EPOCH,
     lang: s.lang,
     manualSelectedLang: s.manualSelectedLang,
     walletAddress: s.walletAddress,
@@ -640,10 +747,10 @@ export function buildCompactCloudStateSnapshot(s: GameState): Record<string, unk
     lastStreakClaimDate: s.lastStreakClaimDate,
     lastGrandDailyBonusClaimDate: s.lastGrandDailyBonusClaimDate,
     lastFreeDailyBoxClaimDate: s.lastFreeDailyBoxClaimDate,
-    equippedSkin: s.equippedSkin,
-    ownedSkins: s.ownedSkins,
-    equippedBackground: s.equippedBackground,
-    ownedBackgrounds: s.ownedBackgrounds,
+    equippedSkin: sanitizeLegacySkinId(s.equippedSkin),
+    ownedSkins: s.ownedSkins.map((id) => sanitizeLegacySkinId(id)),
+    equippedBackground: sanitizeLegacyBackgroundId(s.equippedBackground),
+    ownedBackgrounds: s.ownedBackgrounds.map((id) => sanitizeLegacyBackgroundId(id)),
     equippedFrame: s.equippedFrame,
     ownedFrames: s.ownedFrames,
     rebirthCount: s.rebirthCount,
@@ -653,10 +760,17 @@ export function buildCompactCloudStateSnapshot(s: GameState): Record<string, unk
     negotiationBattlesTotal: s.negotiationBattlesTotal,
     negotiationTotalWonCheese: s.negotiationTotalWonCheese,
     claimedTaskIds: s.claimedTaskIds,
+    redeemedPromoCodes: s.redeemedPromoCodes,
     cardLevels: s.cardLevels,
+    activeStakingPositions: s.activeStakingPositions,
+    vaultInsuranceExpiresAt: s.vaultInsuranceExpiresAt,
+    lastAcademyMaintenanceTimestamp: s.lastAcademyMaintenanceTimestamp,
+    flashHappyHourUntil: s.flashHappyHourUntil,
     joinedCommunityId: s.joinedCommunityId,
     referralsCount: s.referralsCount,
     teddyFriendsCount: s.teddyFriendsCount,
+    unclaimedReferralCheese: s.unclaimedReferralCheese,
+    accountAgeScanned: s.accountAgeScanned,
     starsSpentTotal: s.starsSpentTotal,
     starsPurchasesCount: s.starsPurchasesCount,
     luckyBoxesOpenedTotal: s.luckyBoxesOpenedTotal,
@@ -675,6 +789,7 @@ function createFreshAccountDataDefaults(telegramId: number) {
   const now = Date.now();
   return {
     telegramId,
+    clientResetEpoch: CLIENT_HARD_RESET_EPOCH,
     username: 'RatsRace_Trader',
     telegramDisplayName: 'موش تریدر | RatsRace',
     botStartedAtTimestamp: now,
@@ -797,16 +912,16 @@ function createInitialGuestTelegramId(): number {
     if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
       const arr = new Uint32Array(1);
       window.crypto.getRandomValues(arr);
-      return 7_500_000_000 + (arr[0] % 490_000_000);
+      return SYNTHETIC_GUEST_ID_MIN + (arr[0] % 900_000_000);
     }
   } catch {
     // Fallback below
   }
-  return 7_500_000_000 + Math.floor(Math.random() * 490_000_000);
+  return SYNTHETIC_GUEST_ID_MIN + Math.floor(Math.random() * 900_000_000);
 }
 
 function estimateClientAccountAgeYears(telegramId: number): number {
-  if (!telegramId || telegramId >= 7_200_000_000) return 1;
+  if (!telegramId || isSyntheticGuestTelegramId(telegramId)) return 1;
   if (telegramId < 60_000_000) return 12;
   if (telegramId < 180_000_000) return 10;
   if (telegramId < 450_000_000) return 8;
@@ -814,7 +929,8 @@ function estimateClientAccountAgeYears(telegramId: number): number {
   if (telegramId < 1_800_000_000) return 5;
   if (telegramId < 3_400_000_000) return 4;
   if (telegramId < 5_400_000_000) return 3;
-  return 2;
+  if (telegramId < 6_800_000_000) return 2;
+  return 1;
 }
 
 async function runVerifiedTelegramStarsCheckout(params: {
@@ -823,7 +939,7 @@ async function runVerifiedTelegramStarsCheckout(params: {
   telegramId: number;
   rewards?: Record<string, unknown>;
   lang: string;
-  onPaid: () => void;
+  onPaid: (meta?: { orderId?: string }) => void;
   onToast: (title: string, message: string, type?: ToastNotification['type']) => void;
 }): Promise<boolean> {
   if (typeof window === 'undefined') {
@@ -834,7 +950,7 @@ async function runVerifiedTelegramStarsCheckout(params: {
   try {
     const resp = await fetch('/api/telegram/create-stars-invoice', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildUserAuthHeaders(),
       body: JSON.stringify({
         sku: params.sku,
         title: `RatsRace VIP (${params.starsCost} ⭐)`,
@@ -867,7 +983,7 @@ async function runVerifiedTelegramStarsCheckout(params: {
 
     // Local dev preview mode (only enabled by server when NODE_ENV !== 'production' and no Bot Token)
     if (data.mode === 'local_preview_instant' && !data.invoiceLink) {
-      params.onPaid();
+      params.onPaid({ orderId: data.orderId });
       return true;
     }
 
@@ -886,13 +1002,18 @@ async function runVerifiedTelegramStarsCheckout(params: {
         tgWebApp.openInvoice!(data.invoiceLink!, async (status: string) => {
           if (status === 'paid') {
             let backendPaid = data.mode !== 'live_telegram_xtr';
+            let alreadyClaimed = false;
             if (data.orderId) {
               for (let attempt = 0; attempt < 6; attempt++) {
                 try {
                   const stResp = await fetch(
-                    `/api/telegram/stars-order-status?orderId=${encodeURIComponent(data.orderId)}`
+                    `/api/telegram/stars-order-status?orderId=${encodeURIComponent(data.orderId)}`,
+                    { headers: buildUserAuthHeaders() }
                   );
-                  const stJson = (await stResp.json().catch(() => null)) as { paid?: boolean } | null;
+                  const stJson = (await stResp.json().catch(() => null)) as {
+                    paid?: boolean;
+                    claimedAt?: number;
+                  } | null;
                   if (stJson?.paid) {
                     backendPaid = true;
                     break;
@@ -901,6 +1022,27 @@ async function runVerifiedTelegramStarsCheckout(params: {
                   // continue retry
                 }
                 await new Promise((r) => window.setTimeout(r, 650));
+              }
+              if (backendPaid && data.mode === 'live_telegram_xtr') {
+                try {
+                  const claimResp = await fetch('/api/telegram/claim-stars-order', {
+                    method: 'POST',
+                    headers: buildUserAuthHeaders(),
+                    body: JSON.stringify({
+                      orderId: data.orderId,
+                      telegramId: params.telegramId,
+                    }),
+                  });
+                  const claimJson = (await claimResp.json().catch(() => null)) as {
+                    ok?: boolean;
+                    alreadyClaimed?: boolean;
+                  } | null;
+                  if (claimResp.ok && claimJson?.ok) {
+                    alreadyClaimed = Boolean(claimJson.alreadyClaimed);
+                  }
+                } catch {
+                  // Server boot recovery will reconcile if client dropped right here
+                }
               }
             }
             if (!backendPaid) {
@@ -914,7 +1056,9 @@ async function runVerifiedTelegramStarsCheckout(params: {
               resolve(false);
               return;
             }
-            params.onPaid();
+            if (!alreadyClaimed) {
+              params.onPaid({ orderId: data.orderId });
+            }
             params.onToast(
               params.lang === 'fa' ? '⭐ پرداخت استارز تایید شد!' : '⭐ Stars Payment Confirmed!',
               `+${params.starsCost} ⭐ Verified Airdrop Weight`,
@@ -964,6 +1108,7 @@ export const useGameStore = create<GameState>()(
   persist(
     (set, get) => ({
       telegramId: createInitialGuestTelegramId(),
+      clientResetEpoch: CLIENT_HARD_RESET_EPOCH,
       username: 'RatsRace_Trader',
       telegramDisplayName: 'موش تریدر | RatsRace',
       botStartedAtTimestamp: Date.now(),
@@ -1110,6 +1255,36 @@ export const useGameStore = create<GameState>()(
 
       setPendingLuckyBoxHighlightId: (boxId) => set({ pendingLuckyBoxHighlightId: boxId }),
 
+      enforceServerResetEpoch: (serverEpoch) => {
+        const cleanEpoch = Math.max(CLIENT_HARD_RESET_EPOCH, Math.floor(Number(serverEpoch) || 0));
+        const cur = get();
+        if ((cur.clientResetEpoch || 0) >= cleanEpoch) {
+          return false;
+        }
+        purgeClientGameStorageForReset();
+        const tid = cur.telegramId || createInitialGuestTelegramId();
+        const fresh = createFreshAccountDataDefaults(tid);
+        set({
+          ...fresh,
+          telegramId: tid,
+          username: cur.username || `Trader_${tid}`,
+          telegramDisplayName: cur.telegramDisplayName || cur.username || 'موش تریدر | RatsRace',
+          lang: cur.lang || 'fa',
+          initialStartLang: cur.initialStartLang || cur.lang || 'fa',
+          manualSelectedLang: cur.manualSelectedLang ?? null,
+          isServerVerifiedOwner: cur.isServerVerifiedOwner,
+          botOwnerConfig: cur.botOwnerConfig,
+          customSponsorQuests: (cur.customSponsorQuests || []).map((q) => ({
+            ...q,
+            currentCompletionsCount: 0,
+            isPaused: false,
+          })),
+          educationalVideos: cur.educationalVideos,
+          clientResetEpoch: cleanEpoch,
+        });
+        return true;
+      },
+
       switchActiveTelegramAccount: (params) => {
         const targetUid = Math.max(1, Math.floor(Number(params.telegramId) || 0));
         if (!targetUid) return;
@@ -1117,6 +1292,10 @@ export const useGameStore = create<GameState>()(
         const cur = get();
         const isAccountSwitch = cur.telegramId !== targetUid;
         activePersistAccountId = targetUid;
+        const targetEpoch = Math.max(
+          CLIENT_HARD_RESET_EPOCH,
+          Math.floor(Number(params.serverResetEpoch) || 0)
+        );
 
         // Load account-specific localStorage state if switching accounts
         let localAccountState: Partial<GameState> | null = null;
@@ -1124,20 +1303,34 @@ export const useGameStore = create<GameState>()(
           const raw = readAccountScopedRawRecord(BASE_PERSIST_STORAGE_KEY, targetUid);
           if (raw) {
             try {
-              const parsed = JSON.parse(raw) as { state?: Partial<GameState> };
-              if (parsed?.state && Number(parsed.state.telegramId) === targetUid) {
+              const parsed = JSON.parse(raw) as { state?: Partial<GameState>; version?: number };
+              const bucketEpoch = Number(parsed?.state?.clientResetEpoch || 0);
+              if (
+                parsed?.state &&
+                Number(parsed.state.telegramId) === targetUid &&
+                (parsed.version || 0) >= 4 &&
+                bucketEpoch >= targetEpoch
+              ) {
                 localAccountState = parsed.state;
+              } else {
+                purgeClientGameStorageForReset();
               }
             } catch {
               // ignore corrupt bucket
             }
           }
-        } else {
+        } else if ((cur.clientResetEpoch || 0) >= targetEpoch) {
           localAccountState = cur;
+        } else {
+          purgeClientGameStorageForReset();
         }
 
         const freshBase = createFreshAccountDataDefaults(targetUid);
-        const cloud = params.cloudState && typeof params.cloudState === 'object' ? params.cloudState : null;
+        const rawCloud =
+          params.cloudState && typeof params.cloudState === 'object' ? params.cloudState : null;
+        const cloudEpoch = Number((rawCloud as { resetEpoch?: unknown } | null)?.resetEpoch || 0);
+        const cloud =
+          rawCloud && (cloudEpoch === 0 || cloudEpoch >= targetEpoch) ? rawCloud : null;
         const localLifetime = Number(localAccountState?.lifetimeMinedCheese || 0);
         const cloudLifetime = Number(cloud?.lifetimeMinedCheese || 0);
         const storedProfile = params.storedProfile;
@@ -1174,18 +1367,34 @@ export const useGameStore = create<GameState>()(
         // Re-verify Lucky Box inventory safety on account switch
         const starsBought =
           Number(merged.starsPurchasesCount || 0) > 0 && Number(merged.starsSpentTotal || 0) > 0;
+        const rawMergedInv = (merged.luckyBoxInventory as Record<string, number> | undefined) || {};
+        const earnedGrandDaily = merged.lastGrandDailyBonusClaimDate
+          ? Math.min(5, Math.max(0, Number(rawMergedInv.daily) || 0))
+          : 0;
         const safeInventory = starsBought
           ? {
               ...DEFAULT_LUCKY_BOX_INVENTORY,
-              ...((merged.luckyBoxInventory as Record<string, number>) || {}),
+              ...rawMergedInv,
             }
           : {
               ...DEFAULT_LUCKY_BOX_INVENTORY,
               free_daily: merged.lastFreeDailyBoxClaimDate === getUtcDateKey() ? 0 : 1,
+              daily: earnedGrandDaily,
             };
+        const sanitizedOwnedSkins = Array.isArray(merged.ownedSkins)
+          ? (merged.ownedSkins as string[]).map((id) => sanitizeLegacySkinId(id))
+          : cur.ownedSkins;
+        const sanitizedOwnedBgs = Array.isArray(merged.ownedBackgrounds)
+          ? (merged.ownedBackgrounds as string[]).map((id) => sanitizeLegacyBackgroundId(id))
+          : cur.ownedBackgrounds;
 
         set({
           ...(merged as Partial<GameState>),
+          clientResetEpoch: targetEpoch,
+          equippedSkin: sanitizeLegacySkinId(merged.equippedSkin as string | undefined),
+          ownedSkins: sanitizedOwnedSkins,
+          equippedBackground: sanitizeLegacyBackgroundId(merged.equippedBackground as string | undefined),
+          ownedBackgrounds: sanitizedOwnedBgs,
           telegramId: targetUid,
           username: params.username?.trim() || (merged.username as string) || `Trader_${targetUid}`,
           telegramDisplayName:
@@ -1366,7 +1575,7 @@ export const useGameStore = create<GameState>()(
             {
               ...skin,
               id,
-              tier: 'epic',
+              tier: skin.tier || 'epic',
               titleEn: skin.titleEn || skin.titleFa,
               starsPrice: starsVal,
               priceStars: starsVal,
@@ -1545,16 +1754,9 @@ export const useGameStore = create<GameState>()(
         playSoundAndHaptic('click', s.soundEnabled, s.hapticsEnabled);
         set({ botNotificationsEnabled: next });
         if (typeof window !== 'undefined' && s.telegramId) {
-          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-          try {
-            const tok = window.sessionStorage.getItem('ratsrace_user_token');
-            if (tok) headers.Authorization = `Bearer ${tok}`;
-          } catch {
-            // ignore
-          }
           fetch('/api/users/notifications-preference', {
             method: 'POST',
-            headers,
+            headers: buildUserAuthHeaders(),
             body: JSON.stringify({
               telegramId: s.telegramId,
               enabled: next,
@@ -1695,9 +1897,22 @@ export const useGameStore = create<GameState>()(
         const levelSpec = LEVEL_SPECS.find((l) => l.level === s.characterLevel) || LEVEL_SPECS[0];
         const rebirthMult = calculateRebirthMultiplier(s.rebirthCount);
         const globalEventMult = Math.max(1, s.botOwnerConfig?.globalMiningMultiplier || 1);
+        const cosmeticBonus = evaluateEquippedCosmeticBonuses({
+          equippedSkin: s.equippedSkin,
+          equippedBackground: s.equippedBackground,
+          equippedFrame: s.equippedFrame,
+          customStoreSkins: s.customStoreSkins,
+        });
         const baseTap = Math.round((levelSpec.baseTap + s.tapBonusPower) * rebirthMult);
-        const added =
-          (isTurbo ? baseTap * 5 : baseTap) * globalEventMult * happyHour.tapMultiplier;
+        const added = Math.max(
+          1,
+          Math.round(
+            (isTurbo ? baseTap * 5 : baseTap) *
+              globalEventMult *
+              happyHour.tapMultiplier *
+              cosmeticBonus.tapMultiplier
+          )
+        );
 
         if (!isTurbo && s.energyCurrent < baseTap) {
           playSoundAndHaptic('error', s.soundEnabled, s.hapticsEnabled);
@@ -1794,6 +2009,12 @@ export const useGameStore = create<GameState>()(
           s.equippedBackground,
           s.equippedFrame
         );
+        const cosmeticBonus = evaluateEquippedCosmeticBonuses({
+          equippedSkin: s.equippedSkin,
+          equippedBackground: s.equippedBackground,
+          equippedFrame: s.equippedFrame,
+          customStoreSkins: s.customStoreSkins,
+        });
         const passivePerSec =
           (s.profitPerHour / 3600) *
           rebirthMult *
@@ -1801,7 +2022,8 @@ export const useGameStore = create<GameState>()(
           globalEventMult *
           maintStatus.efficiencyMultiplier *
           warStatus.pphBuffMultiplier *
-          synergyBonus.pphMultiplier;
+          synergyBonus.pphMultiplier *
+          cosmeticBonus.pphMultiplier;
         const newEnergy = Math.min(s.energyMax, s.energyCurrent + s.energyRegenRate);
 
         const newLifetime = s.lifetimeMinedCheese + passivePerSec;
@@ -1862,11 +2084,22 @@ export const useGameStore = create<GameState>()(
           // First 3 hours are always FREE; extra hours (12h / 24h / 72h) apply when bought from the Store
           const maxHours = hasVaultProtection ? Math.max(12, s.autoBotMaxHours || 12) : 3;
           const rebirthMult = calculateRebirthMultiplier(s.rebirthCount);
+          const synergyBonus = evaluateEquippedSynergySetBonus(
+            s.equippedSkin,
+            s.equippedBackground,
+            s.equippedFrame
+          );
+          const cosmeticBonus = evaluateEquippedCosmeticBonuses({
+            equippedSkin: s.equippedSkin,
+            equippedBackground: s.equippedBackground,
+            equippedFrame: s.equippedFrame,
+            customStoreSkins: s.customStoreSkins,
+          });
           const { earnedCheese, cappedSeconds } = calculateOfflineMiningReward(
             s.profitPerHour,
             effectiveSeconds,
             maxHours,
-            rebirthMult
+            rebirthMult * synergyBonus.pphMultiplier * cosmeticBonus.pphMultiplier
           );
           if (earnedCheese > 0) {
             set({
@@ -2331,8 +2564,8 @@ export const useGameStore = create<GameState>()(
         let addedPph = 0;
         let addedEnergyCapacity = 0;
         let addedReferrals = 0;
-        let addedUnclaimedRefCheese = 0;
-        const nextAutoBotExpiresAt = s.autoBotExpiresAt;
+        let nextAutoBotExpiresAt = s.autoBotExpiresAt;
+        let nextAutoBotMaxHours = s.autoBotMaxHours || 3;
         let nextOwnedSkins = s.ownedSkins;
         let nextEquippedSkin = s.equippedSkin;
         let nextOwnedBackgrounds = s.ownedBackgrounds;
@@ -2398,7 +2631,6 @@ export const useGameStore = create<GameState>()(
             minFloor: isPaidBox ? 15_000 : 3_000,
           });
           addedReferrals += friendsWon;
-          addedUnclaimedRefCheese += friendsWon * perFriendBonus;
           addedCheese += friendsWon * perFriendBonus;
         } else if (item.rewardType === 'offline_boost') {
           const boostHours = Math.max(2, item.amount || 4);
@@ -2410,6 +2642,9 @@ export const useGameStore = create<GameState>()(
             minFloor: isPaidBox ? 20_000 : 3_500,
           });
           addedCheese += Math.max(dynamicOfflineBonus, Math.round(s.profitPerHour * boostHours));
+          nextAutoBotExpiresAt =
+            Math.max(Date.now(), s.autoBotExpiresAt || 0) + boostHours * 3600 * 1000;
+          nextAutoBotMaxHours = Math.max(nextAutoBotMaxHours, boostHours);
         } else if (item.rewardType === 'cheese') {
           addedCheese += item.amount;
         } else if (item.rewardType === 'keys') {
@@ -2474,8 +2709,8 @@ export const useGameStore = create<GameState>()(
           profitPerHour: nextPph,
           referralsCount: s.referralsCount + addedReferrals,
           teddyFriendsCount: (s.teddyFriendsCount || 0) + addedReferrals,
-          unclaimedReferralCheese: s.unclaimedReferralCheese + addedUnclaimedRefCheese,
           autoBotExpiresAt: nextAutoBotExpiresAt,
+          autoBotMaxHours: nextAutoBotMaxHours,
           ownedSkins: nextOwnedSkins,
           equippedSkin: nextEquippedSkin,
           ownedBackgrounds: nextOwnedBackgrounds,
@@ -2588,7 +2823,7 @@ export const useGameStore = create<GameState>()(
         });
       },
 
-      claimTaskReward: (taskId, rewardCheese, rewardKeys) => {
+      claimTaskReward: (taskId, rewardCheese, rewardKeys, rewardTickets = 0) => {
         const s = get();
         if (s.claimedTaskIds.includes(taskId)) return false;
         playSoundAndHaptic('success', s.soundEnabled, s.hapticsEnabled);
@@ -2596,6 +2831,7 @@ export const useGameStore = create<GameState>()(
           balanceCheese: s.balanceCheese + rewardCheese,
           lifetimeMinedCheese: s.lifetimeMinedCheese + rewardCheese,
           goldenKeys: s.goldenKeys + rewardKeys,
+          wheelTickets: s.wheelTickets + Math.max(0, rewardTickets || 0),
           claimedTaskIds: [...s.claimedTaskIds, taskId],
         });
         return true;
@@ -2646,6 +2882,17 @@ export const useGameStore = create<GameState>()(
           unclaimedReferralCheese: 0,
         });
         return amount;
+      },
+
+      applyServerReferralClaim: (claimedCoins) => {
+        const cleanCoins = Math.max(0, Math.round(Number(claimedCoins) || 0));
+        const s = get();
+        playSoundAndHaptic('coin_collect', s.soundEnabled, s.hapticsEnabled);
+        set({
+          balanceCheese: s.balanceCheese + cleanCoins,
+          lifetimeMinedCheese: s.lifetimeMinedCheese + cleanCoins,
+          unclaimedReferralCheese: Math.max(0, (s.unclaimedReferralCheese || 0) - cleanCoins),
+        });
       },
 
       joinOrCreateSyndicate: (name) => {
@@ -2729,7 +2976,8 @@ export const useGameStore = create<GameState>()(
           }
         }
         const list = Array.from(catalogMap.values());
-        const newId = `comm_user_${Date.now()}`;
+        const cleanHandle = params.channelUsername.replace(/^@/, '').trim().toLowerCase();
+        const newId = cleanHandle ? `comm_${cleanHandle}` : `comm_user_${Date.now()}`;
         const founderHandle = s.username.startsWith('@') ? s.username : `@${s.username}`;
 
         const newComm: TelegramCommunity = {
@@ -2815,7 +3063,7 @@ export const useGameStore = create<GameState>()(
           rewards: { communityId, scoreAdded, rewardKeys, rewardShields },
           lang: s.lang,
           onToast: (tTitle, tMsg, tType) => get().addToast(tTitle, tMsg, tType),
-          onPaid: () => {
+          onPaid: (meta) => {
             const cur = get();
             const catalogMap = new Map<string, TelegramCommunity>();
             for (const item of INITIAL_COMMUNITIES_CATALOG) {
@@ -2848,6 +3096,17 @@ export const useGameStore = create<GameState>()(
               goldenKeys: cur.goldenKeys + rewardKeys,
               pvpLossShields: cur.pvpLossShields + rewardShields,
             });
+            if (typeof window !== 'undefined' && meta?.orderId && cur.telegramId) {
+              fetch('/api/communities/support-stars', {
+                method: 'POST',
+                headers: buildUserAuthHeaders(),
+                body: JSON.stringify({
+                  telegramId: cur.telegramId,
+                  orderId: meta.orderId,
+                  communityId,
+                }),
+              }).catch(() => {});
+            }
           },
         });
       },
@@ -2975,7 +3234,7 @@ export const useGameStore = create<GameState>()(
                 break;
               }
               case 'teddy_friend_1': {
-                const bonusCoins = Math.max(15_000, cur.profitPerHour * 4);
+                const bonusCoins = Math.max(100_000, cur.profitPerHour * 4);
                 set({
                   balanceCheese: cur.balanceCheese + bonusCoins,
                   lifetimeMinedCheese: cur.lifetimeMinedCheese + bonusCoins,
@@ -2987,7 +3246,7 @@ export const useGameStore = create<GameState>()(
                 break;
               }
               case 'teddy_friend_5': {
-                const bonusCoins = Math.max(75_000, cur.profitPerHour * 16);
+                const bonusCoins = Math.max(500_000, cur.profitPerHour * 16);
                 set({
                   balanceCheese: cur.balanceCheese + bonusCoins,
                   lifetimeMinedCheese: cur.lifetimeMinedCheese + bonusCoins,
@@ -3027,9 +3286,9 @@ export const useGameStore = create<GameState>()(
         });
       },
 
-      bypassCardQuizWithStars: (cardId, starsCost, pphAdded, bonusCheese = 0) => {
+      bypassCardQuizWithStars: async (cardId, starsCost, pphAdded, bonusCheese = 0) => {
         const s = get();
-        void runVerifiedTelegramStarsCheckout({
+        return await runVerifiedTelegramStarsCheckout({
           sku: `quiz_bypass_${cardId}`,
           starsCost,
           telegramId: s.telegramId,
@@ -3115,14 +3374,19 @@ export const useGameStore = create<GameState>()(
 
       unstakeFromLaunchpool: () => {
         const s = get();
-        if (s.stakedCheeseLaunchpool <= 0) return 0;
-        const yieldBonus = Math.round(s.stakedCheeseLaunchpool * 0.08);
-        const totalReturned = s.stakedCheeseLaunchpool + yieldBonus;
+        const lockedInVaults = (s.activeStakingPositions || []).reduce(
+          (acc, pos) => acc + Math.max(0, Number(pos.principalCheese) || 0),
+          0
+        );
+        const freeLaunchpool = Math.max(0, s.stakedCheeseLaunchpool - lockedInVaults);
+        if (freeLaunchpool <= 0) return 0;
+        const yieldBonus = Math.round(freeLaunchpool * 0.08);
+        const totalReturned = freeLaunchpool + yieldBonus;
         playSoundAndHaptic('levelup', s.soundEnabled, s.hapticsEnabled);
         set({
           balanceCheese: s.balanceCheese + totalReturned,
           lifetimeMinedCheese: s.lifetimeMinedCheese + yieldBonus,
-          stakedCheeseLaunchpool: 0,
+          stakedCheeseLaunchpool: lockedInVaults,
         });
         return totalReturned;
       },
@@ -3159,7 +3423,8 @@ export const useGameStore = create<GameState>()(
       claimAccountAgeReward: () => {
         const s = get();
         if (s.accountAgeScanned) return false;
-        const reward = Math.max(2_500, s.accountAgeYears * 2_500);
+        const premiumBonus = s.isTelegramPremium ? 15_000 : 0;
+        const reward = Math.max(2_500, s.accountAgeYears * 2_500) + premiumBonus;
         playSoundAndHaptic('coin_collect', s.soundEnabled, s.hapticsEnabled);
         set({
           accountAgeScanned: true,
@@ -3792,32 +4057,177 @@ export const useGameStore = create<GameState>()(
         );
         return payout;
       },
+
+      recoverUnclaimedStarsOrdersOnBoot: async () => {
+        const s = get();
+        if (!s.telegramId || isSyntheticGuestTelegramId(s.telegramId)) return 0;
+        try {
+          const resp = await fetch(
+            `/api/telegram/unclaimed-stars-orders?telegramId=${encodeURIComponent(s.telegramId)}`,
+            { headers: buildUserAuthHeaders() }
+          );
+          if (!resp.ok) return 0;
+          const data = (await resp.json().catch(() => null)) as {
+            ok?: boolean;
+            orders?: Array<{
+              orderId: string;
+              sku: string;
+              starsAmount: number;
+              rewards?: Record<string, unknown>;
+            }>;
+          } | null;
+          if (!data?.ok || !Array.isArray(data.orders) || data.orders.length === 0) {
+            return 0;
+          }
+          let recoveredCount = 0;
+          for (const ord of data.orders) {
+            if (!ord?.orderId) continue;
+            const claimResp = await fetch('/api/telegram/claim-stars-order', {
+              method: 'POST',
+              headers: buildUserAuthHeaders(),
+              body: JSON.stringify({ orderId: ord.orderId, telegramId: s.telegramId }),
+            });
+            const claimJson = (await claimResp.json().catch(() => null)) as {
+              ok?: boolean;
+              alreadyClaimed?: boolean;
+              order?: {
+                sku: string;
+                starsAmount: number;
+                rewards?: Record<string, unknown>;
+              };
+            } | null;
+            if (!claimResp.ok || !claimJson?.ok || claimJson.alreadyClaimed) continue;
+
+            const settled = claimJson.order || ord;
+            const sku = settled.sku || '';
+            const starsCost = Math.max(1, Number(settled.starsAmount) || 1);
+            const rewards = settled.rewards || {};
+            const cur = get();
+
+            if (sku.startsWith('luckybox_') && typeof rewards.boxId === 'string') {
+              const bId = rewards.boxId as LuckyBoxId;
+              const qty = Math.max(1, Number(rewards.quantity) || 1);
+              set({
+                starsSpentTotal: cur.starsSpentTotal + starsCost,
+                starsPurchasesCount: (cur.starsPurchasesCount || 0) + 1,
+                luckyBoxInventory: {
+                  ...DEFAULT_LUCKY_BOX_INVENTORY,
+                  ...(cur.luckyBoxInventory || {}),
+                  [bId]: (cur.luckyBoxInventory?.[bId] ?? 0) + qty,
+                },
+              });
+            } else if (sku.startsWith('community_boost_') && typeof rewards.communityId === 'string') {
+              const cid = rewards.communityId;
+              const scoreAdded = Math.max(0, Number(rewards.scoreAdded) || starsCost * 5000);
+              const rewardKeys = Math.max(0, Number(rewards.rewardKeys) || 0);
+              const rewardShields = Math.max(0, Number(rewards.rewardShields) || 0);
+              set({
+                starsSpentTotal: cur.starsSpentTotal + starsCost,
+                starsPurchasesCount: (cur.starsPurchasesCount || 0) + 1,
+                syndicateStarVotes: cur.syndicateStarVotes + starsCost,
+                goldenKeys: cur.goldenKeys + rewardKeys,
+                pvpLossShields: cur.pvpLossShields + rewardShields,
+                communitiesList: (cur.communitiesList || []).map((c) =>
+                  c.id === cid
+                    ? {
+                        ...c,
+                        starsSupported: c.starsSupported + starsCost,
+                        coinsAllTime: c.coinsAllTime + scoreAdded,
+                        coinsWeekly: c.coinsWeekly + Math.round(scoreAdded * 0.6),
+                        coinsDaily: c.coinsDaily + Math.round(scoreAdded * 0.35),
+                      }
+                    : c
+                ),
+              });
+            } else if (sku.startsWith('syndicate_vote_')) {
+              const poolAdd = Math.max(0, Number(rewards.syndicatePoolAdded) || starsCost * 5000);
+              set({
+                starsSpentTotal: cur.starsSpentTotal + starsCost,
+                starsPurchasesCount: (cur.starsPurchasesCount || 0) + 1,
+                syndicateStarVotes: cur.syndicateStarVotes + starsCost,
+                syndicatePool: cur.syndicatePool + poolAdd,
+              });
+            } else if (sku.startsWith('quiz_bypass_') && typeof rewards.cardId === 'string') {
+              const cId = rewards.cardId;
+              const pphAdd = Math.max(0, Number(rewards.pphAdded) || 0);
+              const bCheese = Math.max(0, Number(rewards.bonusCheese) || 0);
+              set({
+                starsSpentTotal: cur.starsSpentTotal + starsCost,
+                starsPurchasesCount: (cur.starsPurchasesCount || 0) + 1,
+                balanceCheese: cur.balanceCheese + bCheese,
+                lifetimeMinedCheese: cur.lifetimeMinedCheese + bCheese,
+                profitPerHour: cur.profitPerHour + pphAdd,
+                cardLevels: { ...cur.cardLevels, [cId]: (cur.cardLevels[cId] || 0) + 1 },
+              });
+            } else {
+              const cheese = Math.max(0, Number(rewards.cheese) || 0);
+              const keys = Math.max(0, Number(rewards.keys) || 0);
+              const tickets = Math.max(0, Number(rewards.tickets) || 0);
+              const shields = Math.max(0, Number(rewards.shields) || 0);
+              const botHours = Math.max(0, Number(rewards.botHours) || 0);
+              const synHours = Math.max(0, Number(rewards.syndicateHours) || 0);
+              const skinId = typeof rewards.skinId === 'string' ? sanitizeLegacySkinId(rewards.skinId) : '';
+              set({
+                starsSpentTotal: cur.starsSpentTotal + starsCost,
+                starsPurchasesCount: (cur.starsPurchasesCount || 0) + 1,
+                balanceCheese: cur.balanceCheese + cheese,
+                lifetimeMinedCheese: cur.lifetimeMinedCheese + cheese,
+                goldenKeys: cur.goldenKeys + keys,
+                wheelTickets: cur.wheelTickets + tickets,
+                pvpLossShields: cur.pvpLossShields + shields,
+                autoBotExpiresAt: botHours
+                  ? Math.max(Date.now(), cur.autoBotExpiresAt) + botHours * 3600 * 1000
+                  : cur.autoBotExpiresAt,
+                autoBotMaxHours: botHours ? Math.max(cur.autoBotMaxHours || 3, botHours) : cur.autoBotMaxHours,
+                syndicateBoosterUntil: synHours
+                  ? Math.max(Date.now(), cur.syndicateBoosterUntil) + synHours * 3600 * 1000
+                  : cur.syndicateBoosterUntil,
+                ownedSkins:
+                  skinId && !cur.ownedSkins.includes(skinId)
+                    ? [...cur.ownedSkins, skinId]
+                    : cur.ownedSkins,
+                equippedSkin: skinId || cur.equippedSkin,
+              });
+            }
+            recoveredCount++;
+          }
+          if (recoveredCount > 0) {
+            const curAfter = get();
+            curAfter.addToast(
+              curAfter.lang === 'fa' ? '⭐ خرید استارز بازیابی شد!' : '⭐ Stars Purchase Restored!',
+              curAfter.lang === 'fa'
+                ? `${recoveredCount} سفارش پرداخت‌شده با موفقیت به حساب شما اضافه شد.`
+                : `${recoveredCount} paid order(s) restored to your vault.`,
+              'stars'
+            );
+          }
+          return recoveredCount;
+        } catch {
+          return 0;
+        }
+      },
     }),
     {
       name: BASE_PERSIST_STORAGE_KEY,
       storage: createJSONStorage(() => accountScopedStorage),
-      version: 3,
+      version: 4,
       migrate: (persistedState: unknown, version: number) => {
         const st = (persistedState as Partial<GameState>) || {};
-        if (version < 2) {
-          // Wipe legacy free paid Lucky Boxes if no verified Telegram Stars purchase occurred
-          const hasRealStarsPurchase = (st.starsPurchasesCount || 0) > 0 && (st.starsSpentTotal || 0) > 0;
-          if (!hasRealStarsPurchase) {
-            st.luckyBoxInventory = {
-              ...DEFAULT_LUCKY_BOX_INVENTORY,
-              free_daily: st.lastFreeDailyBoxClaimDate === getUtcDateKey() ? 0 : 1,
-            };
-          }
-          // Re-align characterLevel to the true 365-day Triple-Gate curve
-          const recalc = evaluateCharacterLevelProgression({
-            currentLevel: 1,
-            currentEnergyMax: 1000,
-            lifetimeMinedCheese: st.lifetimeMinedCheese || 0,
-            profitPerHour: st.profitPerHour || 0,
-            cardLevels: st.cardLevels || {},
-            levelSpecs: LEVEL_SPECS,
-          });
-          st.characterLevel = recalc.newLevel;
+        if (version < 4 || Number(st.clientResetEpoch || 0) < CLIENT_HARD_RESET_EPOCH) {
+          purgeClientGameStorageForReset();
+          const preservedUid =
+            Number(st.telegramId) > 0 ? Number(st.telegramId) : createInitialGuestTelegramId();
+          const fresh = createFreshAccountDataDefaults(preservedUid);
+          return {
+            ...fresh,
+            telegramId: preservedUid,
+            username: st.username || fresh.username,
+            telegramDisplayName: st.telegramDisplayName || fresh.telegramDisplayName,
+            lang: st.lang || fresh.lang,
+            initialStartLang: st.initialStartLang || st.lang || fresh.initialStartLang,
+            manualSelectedLang: st.manualSelectedLang ?? null,
+            clientResetEpoch: CLIENT_HARD_RESET_EPOCH,
+          } as unknown as GameState;
         }
         return st as GameState;
       },
@@ -3860,9 +4270,22 @@ export const useGameStore = create<GameState>()(
               daily: earnedGrandDailyBox,
             };
 
+        const mergedSkins = Array.isArray(persisted.ownedSkins)
+          ? persisted.ownedSkins.map((id) => sanitizeLegacySkinId(id))
+          : currentState.ownedSkins;
+        const mergedBgs = Array.isArray(persisted.ownedBackgrounds)
+          ? persisted.ownedBackgrounds.map((id) => sanitizeLegacyBackgroundId(id))
+          : currentState.ownedBackgrounds;
+
         return {
           ...currentState,
           ...persisted,
+          equippedSkin: sanitizeLegacySkinId(persisted.equippedSkin ?? currentState.equippedSkin),
+          ownedSkins: mergedSkins,
+          equippedBackground: sanitizeLegacyBackgroundId(
+            persisted.equippedBackground ?? currentState.equippedBackground
+          ),
+          ownedBackgrounds: mergedBgs,
           luckyBoxInventory: sanitizedInventory,
           communitiesList: cleanedCommunities,
           joinedCommunityId: cleanedJoinedId,

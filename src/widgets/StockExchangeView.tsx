@@ -1061,7 +1061,6 @@ export const StockExchangeView: React.FC<Props> = () => {
     lang,
     soundEnabled,
     hapticsEnabled,
-    investInDailyFund,
     addToast,
   } = useGameStore();
 
@@ -1256,7 +1255,6 @@ export const StockExchangeView: React.FC<Props> = () => {
       goldenKeys: investedSlots.length === 2 ? s.goldenKeys + 1 : s.goldenKeys,
     }));
 
-    investInDailyFund(selectedCard.id, 0, 0);
     playSoundAndHaptic(actualRoi >= 0 ? 'levelup' : 'error', soundEnabled, hapticsEnabled);
 
     const newSlot: InvestedSlotRecord = {
@@ -1742,7 +1740,9 @@ export const StockExchangeView: React.FC<Props> = () => {
             </div>
 
             <p className="text-xs text-slate-200 leading-relaxed bg-black/30 rounded-xl p-2.5 border border-white/10">
-              {lastResultModal.card.analysisHint_fa}
+              {isFa
+                ? lastResultModal.card.analysisHint_fa
+                : `${lastResultModal.card.title_en} — ${lastResultModal.roiPercent >= 0 ? '+' : ''}${lastResultModal.roiPercent}% ROI`}
             </p>
 
             <button

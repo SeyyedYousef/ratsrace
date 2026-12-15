@@ -260,7 +260,8 @@ export const ImproveAcademyPage: React.FC = () => {
 
     const costExp = card.costExponent ?? 1.55;
     const pphExp = card.pphExponent ?? 1.38;
-    const cost = calculateCardUpgradeCost(card.baseCost, st.currentLvl, costExp);
+    const rawCost = calculateCardUpgradeCost(card.baseCost, st.currentLvl, costExp);
+    const cost = Math.max(1, Math.round(rawCost * happyHourState.upgradeCostMultiplier));
     const pphGain = calculateCardNextPphGain(
       card.basePph,
       st.currentLvl,
@@ -290,7 +291,8 @@ export const ImproveAcademyPage: React.FC = () => {
 
     const costExp = card.costExponent ?? 1.55;
     const pphExp = card.pphExponent ?? 1.38;
-    const cost = calculateCardUpgradeCost(card.baseCost, currentLvl, costExp);
+    const rawCost = calculateCardUpgradeCost(card.baseCost, currentLvl, costExp);
+    const cost = Math.max(1, Math.round(rawCost * happyHourState.upgradeCostMultiplier));
     const pphGain = calculateCardNextPphGain(
       card.basePph,
       currentLvl,
@@ -412,6 +414,32 @@ export const ImproveAcademyPage: React.FC = () => {
         </div>
       </div>
 
+      {/* Maintenance & Happy Hour Status Banners */}
+      {(maintStatus.rustPercent > 0 || happyHourState.isActive) && (
+        <div className="mx-4 mt-3 space-y-2">
+          {happyHourState.isActive && (
+            <div className="px-3.5 py-2 rounded-xl bg-amber-500/15 border border-amber-400/35 text-amber-300 text-xs font-bold flex items-center justify-between">
+              <span>{gT.happyHourDiscountBadge}</span>
+              <span className="font-mono-num font-black">-15%</span>
+            </div>
+          )}
+          {maintStatus.rustPercent > 0 && (
+            <div className="px-3.5 py-2 rounded-xl bg-rose-500/15 border border-rose-400/35 flex items-center justify-between gap-3">
+              <div className="text-xs font-bold text-rose-200">
+                {gT.maintStatusDegraded(maintStatus.rustPercent)}
+              </div>
+              <button
+                type="button"
+                onClick={() => serviceAcademyCardsMaintenance()}
+                className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[11px] shrink-0 active:scale-95 transition"
+              >
+                {gT.maintBtnRestore(maintStatus.rustPercent)}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Section Unlock Note (only shown when viewing a locked tab) */}
       {!isCurrentBarUnlocked && (
         <div className="mx-4 mt-3 px-3.5 py-2.5 rounded-xl bg-[#1A253B] border border-white/[0.07] text-xs font-medium text-slate-300 leading-relaxed">
@@ -452,7 +480,11 @@ export const ImproveAcademyPage: React.FC = () => {
                 const effectiveLocked = isLocked || isSectionLocked;
                 const costExp = card.costExponent ?? 1.55;
                 const pphExp = card.pphExponent ?? 1.38;
-                const nextCost = calculateCardUpgradeCost(card.baseCost, currentLvl, costExp);
+                const rawNextCost = calculateCardUpgradeCost(card.baseCost, currentLvl, costExp);
+                const nextCost = Math.max(
+                  1,
+                  Math.round(rawNextCost * happyHourState.upgradeCostMultiplier)
+                );
                 const nextPphGain = calculateCardNextPphGain(
                   card.basePph,
                   currentLvl,
@@ -576,7 +608,11 @@ export const ImproveAcademyPage: React.FC = () => {
           const isMaxed = currentLvl >= selectedCard.maxLevel;
           const costExp = selectedCard.costExponent ?? 1.55;
           const pphExp = selectedCard.pphExponent ?? 1.38;
-          const nextCost = calculateCardUpgradeCost(selectedCard.baseCost, currentLvl, costExp);
+          const rawNextCost = calculateCardUpgradeCost(selectedCard.baseCost, currentLvl, costExp);
+          const nextCost = Math.max(
+            1,
+            Math.round(rawNextCost * happyHourState.upgradeCostMultiplier)
+          );
           const nextPphGain = calculateCardNextPphGain(
             selectedCard.basePph,
             currentLvl,
@@ -735,10 +771,12 @@ export const ImproveAcademyPage: React.FC = () => {
                   {isFirstTimeUnlock && (
                     <button
                       type="button"
-                      onClick={() => {
-                        bypassCardQuizWithStars(selectedCard.id, 5, nextPphGain, 0);
-                        triggerCoinBurst();
-                        setSelectedCard(null);
+                      onClick={async () => {
+                        const paid = await bypassCardQuizWithStars(selectedCard.id, 5, nextPphGain, 0);
+                        if (paid) {
+                          triggerCoinBurst();
+                          setSelectedCard(null);
+                        }
                       }}
                       className="w-full py-1.5 rounded-xl text-slate-400 hover:text-white text-[11px] font-medium transition"
                     >

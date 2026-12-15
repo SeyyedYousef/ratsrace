@@ -26,6 +26,10 @@ import {
 import { isRtlLanguage } from '../shared/i18n/dictionaries';
 import { getCommunityEmptyI18n, getGamificationI18n } from '../shared/i18n/gamificationI18n';
 import { playSoundAndHaptic } from '../shared/audio/soundAndHaptics';
+import {
+  buildUserAuthHeaders,
+  isSyntheticGuestTelegramId,
+} from '../shared/lib/tonAndTelegramClientUtils';
 import { GoldCoinIcon } from './HeaderStatsWidget';
 
 interface LiveTelegramChannelProfile {
@@ -344,7 +348,7 @@ export const CommunitiesView: React.FC<{ onBackToCity?: () => void }> = ({ onBac
     setSelectedCommunityId(comm.id);
   };
 
-  const handleJoinClick = (comm: TelegramCommunity) => {
+  const handleJoinClick = async (comm: TelegramCommunity) => {
     const normalized = comm.channelUsername.trim().toLowerCase();
     const isSubbed = subscribedChannelHandles.some((h) => h.trim().toLowerCase() === normalized);
 
@@ -354,25 +358,61 @@ export const CommunitiesView: React.FC<{ onBackToCity?: () => void }> = ({ onBac
       return;
     }
 
+    const stPre = useGameStore.getState();
+    if (
+      normalized &&
+      stPre.telegramId > 0 &&
+      !isSyntheticGuestTelegramId(stPre.telegramId)
+    ) {
+      try {
+        const verifyRes = await fetch('/api/telegram/verify-channel-member', {
+          method: 'POST',
+          headers: buildUserAuthHeaders(),
+          body: JSON.stringify({
+            telegramId: stPre.telegramId,
+            channelUsername: comm.channelUsername,
+          }),
+        });
+        const verifyJson = (await verifyRes.json().catch(() => null)) as {
+          ok?: boolean;
+          isMember?: boolean;
+          mode?: string;
+        } | null;
+        if (
+          verifyRes.ok &&
+          verifyJson?.ok &&
+          verifyJson.mode !== 'bot_not_configured' &&
+          !verifyJson.isMember
+        ) {
+          playSoundAndHaptic('error', soundEnabled, hapticsEnabled);
+          setChannelWarningText(gT.commNotSubscribedWarn(comm.channelUsername));
+          return;
+        }
+      } catch {
+        // Offline / transient network fallback
+      }
+    }
+
     const ok = joinCommunityAfterChannelVerify(comm.id);
     if (ok) {
       playSoundAndHaptic('success', soundEnabled, hapticsEnabled);
       setChannelWarningText(null);
       setSelectedCommunityId(null);
-      // Sync updated member count & contribution to backend SQLite
+      // Sync updated member count & contribution to backend SQLite with joinOnly authorization
       const st = useGameStore.getState();
       fetch('/api/communities/sync', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: buildUserAuthHeaders(),
         body: JSON.stringify({
           id: comm.id,
+          telegramId: st.telegramId,
+          joinOnly: true,
           channelName: comm.name,
           channelUsername: comm.channelUsername,
           channelUrl: comm.channelUrl,
           avatarUrl: comm.avatarUrl,
           descriptionFa: comm.descriptionFa || '',
           founderName: comm.founderDisplayName || comm.founderUsername || '@RatsRaceFounder',
-          founderTelegramId: 0,
           founderLevel: Math.max(3, st.characterLevel || 3),
           isFounderHidden: comm.isFounderHidden,
           membersCount: (comm.membersCount || 1) + 1,
@@ -424,9 +464,10 @@ export const CommunitiesView: React.FC<{ onBackToCity?: () => void }> = ({ onBac
     const commId = `comm_${parsed.cleanHandle.replace(/^@/, '').toLowerCase()}`;
     fetch('/api/communities/sync', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildUserAuthHeaders(),
       body: JSON.stringify({
         id: commId,
+        telegramId: st.telegramId || 0,
         channelName: finalTitle,
         channelUsername: parsed.cleanHandle,
         channelUrl: parsed.channelUrl,

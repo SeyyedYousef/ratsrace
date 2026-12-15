@@ -26,9 +26,22 @@ echo "🔐 [3/5] Preparing isolated .env file..."
 if [ ! -f .env ]; then
   cp .env.example .env
   RAND_SECRET=$(openssl rand -hex 32 2>/dev/null || head -c 32 /dev/urandom | xxd -p -c 64)
+  RAND_WEBHOOK_SECRET=$(openssl rand -hex 24 2>/dev/null || head -c 24 /dev/urandom | xxd -p -c 48)
   sed -i "s|^PUBLIC_APP_URL=.*|PUBLIC_APP_URL=https://${RATSRACE_DOMAIN}|" .env
   sed -i "s|^ADMIN_TOKEN_SECRET=.*|ADMIN_TOKEN_SECRET=${RAND_SECRET}|" .env
-  echo "✅ Created .env with auto-generated security secret."
+  if grep -q '^TELEGRAM_WEBHOOK_SECRET=' .env; then
+    sed -i "s|^TELEGRAM_WEBHOOK_SECRET=.*|TELEGRAM_WEBHOOK_SECRET=${RAND_WEBHOOK_SECRET}|" .env
+  else
+    echo "TELEGRAM_WEBHOOK_SECRET=${RAND_WEBHOOK_SECRET}" >> .env
+  fi
+  echo "✅ Created .env with auto-generated security & webhook secrets."
+elif ! grep -q '^TELEGRAM_WEBHOOK_SECRET=.\+' .env; then
+  RAND_WEBHOOK_SECRET=$(openssl rand -hex 24 2>/dev/null || head -c 24 /dev/urandom | xxd -p -c 48)
+  if grep -q '^TELEGRAM_WEBHOOK_SECRET=' .env; then
+    sed -i "s|^TELEGRAM_WEBHOOK_SECRET=.*|TELEGRAM_WEBHOOK_SECRET=${RAND_WEBHOOK_SECRET}|" .env
+  else
+    echo "TELEGRAM_WEBHOOK_SECRET=${RAND_WEBHOOK_SECRET}" >> .env
+  fi
 fi
 
 echo "🌐 [4/5] Adding isolated RatsRace block to Caddy (leaving iFragment untouched)..."
@@ -51,8 +64,13 @@ docker compose up -d --build
 
 # Auto-register Telegram Webhook if TELEGRAM_BOT_TOKEN is already filled in .env
 BOT_TOK=$(grep '^TELEGRAM_BOT_TOKEN=' .env | cut -d'=' -f2- | tr -d '\r" ')
+WEBHOOK_SECRET=$(grep '^TELEGRAM_WEBHOOK_SECRET=' .env | cut -d'=' -f2- | tr -d '\r" ')
 if [ -n "${BOT_TOK}" ]; then
-  curl -s "https://api.telegram.org/bot${BOT_TOK}/setWebhook?url=https://${RATSRACE_DOMAIN}/api/telegram/webhook" > /dev/null || true
+  WEBHOOK_QS="url=https://${RATSRACE_DOMAIN}/api/telegram/webhook"
+  if [ -n "${WEBHOOK_SECRET}" ]; then
+    WEBHOOK_QS="${WEBHOOK_QS}&secret_token=${WEBHOOK_SECRET}"
+  fi
+  curl -s "https://api.telegram.org/bot${BOT_TOK}/setWebhook?${WEBHOOK_QS}" > /dev/null || true
   echo "✅ Telegram Webhook automatically connected!"
 fi
 

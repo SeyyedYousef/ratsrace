@@ -11,23 +11,21 @@ import express, { NextFunction, Request, Response } from 'express';
 
 import {
   DatabasePlayerRecord,
-  LiveSearchTicket,
-  MatchedOpponentResult,
   NegotiationMove,
   SEEDED_DATABASE_PLAYERS,
-  computeSearchDurationMs,
-  findLiveOpponentByLevel,
-  pickRandomDatabaseOpponentByLevel,
 } from './src/shared/lib/negotiationsMatchmaker';
 import {
+  SYNTHETIC_GUEST_ID_MIN,
   SlidingWindowRateLimiter,
   escapeXmlEntities,
   estimateTelegramAccountAge,
   hashPasswordScrypt,
   inspectImageDataUrlBinary,
   isSafeTelegramCdnUrl,
+  isSyntheticGuestTelegramId,
   issueSignedAdminToken,
   issueSignedUserToken,
+  normalizeTonAddressToAccountIdHex,
   sanitizeAvatarPath,
   sanitizePlayerId,
   sanitizeUserText,
@@ -41,12 +39,15 @@ import {
 } from './src/shared/lib/securityEngine';
 import {
   BroadcastAudienceSegment,
-  BroadcastCampaignStatus,
   evaluateShouldTriggerAutoSnapshot,
   isAuthorizedNumericOwnerId,
   ManagedUserStatus,
 } from './src/shared/lib/botOwnerEngine';
-import { HypeSubmissionRecord } from './src/shared/lib/hypeZoneEngine';
+import {
+  calculateHypeTierReward,
+  HypeSubmissionRecord,
+  HYPE_VIEW_TIERS,
+} from './src/shared/lib/hypeZoneEngine';
 import {
   RETENTION_STAGES,
   RetentionStageId,
@@ -166,12 +167,22 @@ function getVerifiedTelegramUserIdFromRequest(req: Request): number | null {
     if (v.valid && v.user?.id) return v.user.id;
   }
 
-  // 2. Explicit per-session signed user token header
+  // 2. Explicit per-session signed user token header (X-User-Token or Authorization: Bearer)
   const xUserToken =
     typeof req.headers['x-user-token'] === 'string' ? req.headers['x-user-token'].trim() : '';
   if (xUserToken) {
     const check = verifySignedUserToken(xUserToken);
     if (check.valid && check.telegramId) return check.telegramId;
+  }
+
+  const authHeader =
+    typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+  if (authHeader.toLowerCase().startsWith('bearer ')) {
+    const bearerToken = authHeader.slice(7).trim();
+    if (bearerToken) {
+      const check = verifySignedUserToken(bearerToken);
+      if (check.valid && check.telegramId) return check.telegramId;
+    }
   }
 
   // 3. Fallback to HttpOnly cookie only when neither header is provided
@@ -183,6 +194,42 @@ function getVerifiedTelegramUserIdFromRequest(req: Request): number | null {
   }
 
   return null;
+}
+
+function resolveAuthorizedUserFromRequest(
+  req: Request,
+  requestedTidRaw: unknown
+): { ok: true; telegramId: number; verified: boolean } | { ok: false; status: number; code: string; errorFa: string } {
+  const verifiedTid = getVerifiedTelegramUserIdFromRequest(req);
+  const requestedTid = Math.max(
+    0,
+    Math.floor(Number(String(requestedTidRaw ?? '').replace(/[^\d]/g, '')) || 0)
+  );
+
+  if (verifiedTid !== null) {
+    if (requestedTid > 0 && requestedTid !== verifiedTid) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'ACCOUNT_MISMATCH',
+        errorFa: 'شناسه حساب تلگرام با نشست احراز هویت‌شده مطابقت ندارد.',
+      };
+    }
+    return { ok: true, telegramId: verifiedTid, verified: true };
+  }
+
+  const isProd = process.env.NODE_ENV === 'production';
+  const hasBotToken = Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim());
+  if (isProd && hasBotToken && !isSyntheticGuestTelegramId(requestedTid)) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'TELEGRAM_AUTH_REQUIRED',
+      errorFa: 'نشست معتبر تلگرام برای این عملیات الزامی است. لطفاً برنامه را مجدداً باز کنید.',
+    };
+  }
+
+  return { ok: true, telegramId: requestedTid, verified: false };
 }
 
 function resolveStartBannerFilePath(): string | null {
@@ -486,11 +533,16 @@ function sanitizeSkills(raw: unknown): DatabasePlayerRecord['skills'] {
     return Number.isFinite(n) ? Math.max(1, Math.min(100, Math.round(n))) : def;
   };
   return {
-    empathy: clampSkill(s.empathy, fallback.empathy),
-    conviction: clampSkill(s.conviction, fallback.conviction),
-    aggression: clampSkill(s.aggression, fallback.aggression),
-    patience: clampSkill(s.patience, fallback.patience),
-    adaptability: clampSkill(s.adaptability, fallback.adaptability),
+    negotiation: clampSkill(s.negotiation, fallback.negotiation),
+    ethicsRisk: clampSkill(s.ethicsRisk, fallback.ethicsRisk),
+    strategy: clampSkill(s.strategy, fallback.strategy),
+    leadership: clampSkill(s.leadership, fallback.leadership),
+    intelligence: clampSkill(s.intelligence, fallback.intelligence),
+    totalCardLevels: Math.max(
+      0,
+      Math.min(5000, Math.round(Number(s.totalCardLevels) || fallback.totalCardLevels))
+    ),
+    experience: clampSkill(s.experience, fallback.experience),
   };
 }
 
@@ -503,17 +555,6 @@ async function startWorkerServer(): Promise<void> {
   };
   process.on('SIGINT', shutdownGracefully);
   process.on('SIGTERM', shutdownGracefully);
-
-  const activeSearchTickets = new Map<string, LiveSearchTicket>();
-
-  function cleanupExpiredTickets(): void {
-    const now = Date.now();
-    for (const [key, ticket] of activeSearchTickets.entries()) {
-      if (now - ticket.createdAt > 30_000) {
-        activeSearchTickets.delete(key);
-      }
-    }
-  }
 
   const app = express();
   app.disable('x-powered-by');
@@ -554,43 +595,46 @@ async function startWorkerServer(): Promise<void> {
     }).catch(() => {});
   };
 
-  // Non-Blocking Background Broadcast Campaign Queue (100M+ Scale Safe: Pause / Resume / Cancel)
-  let activeBroadcastCampaign: BroadcastCampaignStatus | null = null;
-  let broadcastTargetsQueue: Array<{ telegramId: number; displayName: string; langCode: string }> = [];
-  let broadcastCursorIndex = 0;
-  let broadcastWorkerRunning = false;
+  // Cluster-Shared Background Broadcast Campaign Queue (SQLite Persisted: Pause / Resume / Cancel)
+  let localBroadcastWorkerActive = false;
 
   const pumpBroadcastQueueWorker = async (): Promise<void> => {
-    if (broadcastWorkerRunning) return;
-    broadcastWorkerRunning = true;
+    if (localBroadcastWorkerActive) return;
+    localBroadcastWorkerActive = true;
     try {
       const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
       const publicAppUrl = (process.env.PUBLIC_APP_URL || process.env.APP_URL || '').trim();
 
-      while (activeBroadcastCampaign && activeBroadcastCampaign.status === 'running') {
-        if (broadcastCursorIndex >= broadcastTargetsQueue.length) {
-          activeBroadcastCampaign.status = 'completed';
-          activeBroadcastCampaign.updatedAtMs = Date.now();
+      while (true) {
+        const campaign = dbEngine.getBroadcastCampaign();
+        if (!campaign || campaign.status !== 'running') break;
+
+        if (campaign.cursorIndex >= campaign.targets.length) {
+          campaign.status = 'completed';
+          campaign.updatedAtMs = Date.now();
+          dbEngine.saveBroadcastCampaign(campaign);
           dbEngine.recordAuditLog(
             'Owner',
             'BROADCAST_COMPLETED',
-            `ارسال کامل شد: ${activeBroadcastCampaign.sentCount} موفق / ${activeBroadcastCampaign.failedCount} ناموفق`
+            `ارسال کامل شد: ${campaign.sentCount} موفق / ${campaign.failedCount} ناموفق`
           );
           break;
         }
 
-        const target = broadcastTargetsQueue[broadcastCursorIndex++];
-        if (!botToken) {
-          activeBroadcastCampaign.failedCount += 1;
-          activeBroadcastCampaign.updatedAtMs = Date.now();
+        const target = campaign.targets[campaign.cursorIndex];
+        campaign.cursorIndex += 1;
+        if (!botToken || !target) {
+          campaign.failedCount += 1;
+          campaign.updatedAtMs = Date.now();
+          dbEngine.saveBroadcastCampaign(campaign);
           continue;
         }
 
         const cfg = dbEngine.getBotOwnerConfig();
         const payload = buildLocalizedOwnerBroadcastPayload({
           lang: target.langCode,
-          message: activeBroadcastCampaign.message,
-          bonusCoins: activeBroadcastCampaign.bonusCoins,
+          message: campaign.message,
+          bonusCoins: campaign.bonusCoins,
           appUrl: publicAppUrl,
           botUsername: cfg.botUsername,
         });
@@ -611,7 +655,8 @@ async function startWorkerServer(): Promise<void> {
               Math.max(1500, (Number(errJson?.parameters?.retry_after) || 2) * 1000)
             );
             await new Promise((r) => setTimeout(r, retryMs));
-            if (activeBroadcastCampaign?.status !== 'running') break;
+            const recheck = dbEngine.getBroadcastCampaign();
+            if (!recheck || recheck.status !== 'running') break;
             resp = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -620,23 +665,36 @@ async function startWorkerServer(): Promise<void> {
           }
 
           if (resp.ok) {
-            activeBroadcastCampaign.sentCount += 1;
+            campaign.sentCount += 1;
+            if (campaign.bonusCoins > 0) {
+              dbEngine.creditBroadcastBonusToUser(target.telegramId, campaign.bonusCoins);
+            }
           } else {
-            activeBroadcastCampaign.failedCount += 1;
+            campaign.failedCount += 1;
             if (resp.status === 403 || resp.status === 400) {
               dbEngine.markBotDmReachable(target.telegramId, false);
             }
           }
         } catch {
-          activeBroadcastCampaign.failedCount += 1;
+          campaign.failedCount += 1;
         }
 
-        activeBroadcastCampaign.updatedAtMs = Date.now();
+        const latest = dbEngine.getBroadcastCampaign();
+        if (latest && (latest.status === 'paused' || latest.status === 'cancelled')) {
+          latest.sentCount = campaign.sentCount;
+          latest.failedCount = campaign.failedCount;
+          latest.cursorIndex = campaign.cursorIndex;
+          latest.updatedAtMs = Date.now();
+          dbEngine.saveBroadcastCampaign(latest);
+          break;
+        }
+        campaign.updatedAtMs = Date.now();
+        dbEngine.saveBroadcastCampaign(campaign);
         // ~24 msg/sec pacing under Telegram's 30 msg/sec broadcast limit
         await new Promise((r) => setTimeout(r, 42));
       }
     } finally {
-      broadcastWorkerRunning = false;
+      localBroadcastWorkerActive = false;
     }
   };
 
@@ -827,7 +885,7 @@ async function startWorkerServer(): Promise<void> {
   });
 
   const avatarJsonParser = express.json({ limit: '6mb' });
-  const defaultJsonParser = express.json({ limit: '128kb' });
+  const defaultJsonParser = express.json({ limit: '384kb' });
 
   app.use((req, res, next) => {
     if (
@@ -911,6 +969,7 @@ async function startWorkerServer(): Promise<void> {
       startParam: verification.startParam,
       authDateSec: verification.authDateSec,
       isOwner,
+      resetEpoch: dbEngine.getGlobalResetEpoch(),
       cloudState,
       referrals,
       storedProfile: storedUser
@@ -952,6 +1011,7 @@ async function startWorkerServer(): Promise<void> {
       ok: true,
       telegramId,
       isOwner,
+      resetEpoch: dbEngine.getGlobalResetEpoch(),
       cloudState,
       referrals,
       storedProfile: storedUser
@@ -969,10 +1029,8 @@ async function startWorkerServer(): Promise<void> {
     });
   });
 
-  // 1. Start PvP Matchmaking Search
+  // 1. Start PvP Matchmaking Search (Cluster-Shared SQLite Queue)
   app.post('/api/negotiations/matchmake/start', (req, res) => {
-    cleanupExpiredTickets();
-
     const body = req.body || {};
     const telegramId = Math.max(0, Math.floor(Number(body.telegramId) || 0));
     const playerId = sanitizePlayerId(body.playerId || (telegramId ? `tg_${telegramId}` : ''));
@@ -1001,17 +1059,10 @@ async function startWorkerServer(): Promise<void> {
       });
     }
 
-    // Cap live search queue at 25,000 simultaneous tickets
-    if (activeSearchTickets.size >= 25_000) {
-      const oldestKey = activeSearchTickets.keys().next().value;
-      if (oldestKey) activeSearchTickets.delete(oldestKey);
-    }
-
     const ticketId = `t_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
-    const targetDurationMs = computeSearchDurationMs();
-
-    const newTicket: LiveSearchTicket = {
+    const result = dbEngine.startOrPairMatchmakingTicket({
       ticketId,
+      telegramId,
       playerId,
       nameFa,
       handle,
@@ -1021,158 +1072,65 @@ async function startWorkerServer(): Promise<void> {
       strategy,
       skills,
       avatarSrc,
-      createdAt: Date.now(),
-      targetDurationMs,
       excludeOpponentId,
-      matchedOpponent: null,
-    };
-
-    const liveMatch = findLiveOpponentByLevel(
-      newTicket,
-      Array.from(activeSearchTickets.values())
-    );
-
-    if (liveMatch) {
-      const oppForNew: MatchedOpponentResult = {
-        id: liveMatch.playerId,
-        nameFa: liveMatch.nameFa,
-        handle: liveMatch.handle,
-        level: liveMatch.level,
-        avatarSrc: liveMatch.avatarSrc,
-        strategy: liveMatch.strategy,
-        skills: liveMatch.skills,
-        matchSource: 'live_queue',
-      };
-      const oppForExisting: MatchedOpponentResult = {
-        id: newTicket.playerId,
-        nameFa: newTicket.nameFa,
-        handle: newTicket.handle,
-        level: newTicket.level,
-        avatarSrc: newTicket.avatarSrc,
-        strategy: newTicket.strategy,
-        skills: newTicket.skills,
-        matchSource: 'live_queue',
-      };
-
-      newTicket.matchedOpponent = oppForNew;
-      newTicket.matchedSource = 'live_queue';
-      liveMatch.matchedOpponent = oppForExisting;
-      liveMatch.matchedSource = 'live_queue';
-    }
-
-    activeSearchTickets.set(ticketId, newTicket);
+    });
 
     res.json({
-      ticketId,
-      targetDurationMs,
-      createdAt: newTicket.createdAt,
+      ticketId: result.ticketId,
+      targetDurationMs: result.targetDurationMs,
+      createdAt: result.createdAt,
       dbPlayersCount: dbEngine.getTelemetryCounts().totalIndexedPlayers,
     });
   });
 
-  // 2. Poll Matchmaking Status
+  // 2. Poll Matchmaking Status (Cluster-Shared SQLite Queue — Zero Cross-Worker 404s)
   app.get('/api/negotiations/matchmake/status', (req, res) => {
-    cleanupExpiredTickets();
     const ticketId = sanitizeUserText(req.query.ticketId, 64);
-    const ticket = activeSearchTickets.get(ticketId);
+    const poll = dbEngine.pollMatchmakingTicketStatus(ticketId);
 
-    if (!ticket) {
+    if (!poll.found) {
       res.status(404).json({ error: 'Ticket not found' });
       return;
     }
 
-    if (!ticket.matchedOpponent) {
-      const liveMatch = findLiveOpponentByLevel(
-        ticket,
-        Array.from(activeSearchTickets.values())
-      );
-      if (liveMatch) {
-        ticket.matchedOpponent = {
-          id: liveMatch.playerId,
-          nameFa: liveMatch.nameFa,
-          handle: liveMatch.handle,
-          level: liveMatch.level,
-          avatarSrc: liveMatch.avatarSrc,
-          strategy: liveMatch.strategy,
-          skills: liveMatch.skills,
-          matchSource: 'live_queue',
-        };
-        liveMatch.matchedOpponent = {
-          id: ticket.playerId,
-          nameFa: ticket.nameFa,
-          handle: ticket.handle,
-          level: ticket.level,
-          avatarSrc: ticket.avatarSrc,
-          strategy: ticket.strategy,
-          skills: ticket.skills,
-          matchSource: 'live_queue',
-        };
-      }
-    }
-
-    const elapsedMs = Date.now() - ticket.createdAt;
-
-    if (ticket.matchedOpponent && elapsedMs >= 1500) {
-      const liveOpponent = ticket.matchedOpponent;
-      activeSearchTickets.delete(ticketId);
+    if (poll.status === 'matched' && poll.opponent) {
       res.json({
         status: 'matched',
-        elapsedMs,
-        targetDurationMs: ticket.targetDurationMs,
-        opponent: liveOpponent,
+        elapsedMs: poll.elapsedMs,
+        targetDurationMs: poll.targetDurationMs,
+        opponent: poll.opponent,
       });
       return;
     }
-
-    if (elapsedMs < ticket.targetDurationMs) {
-      res.json({
-        status: 'searching',
-        elapsedMs,
-        targetDurationMs: ticket.targetDurationMs,
-      });
-      return;
-    }
-
-    if (!ticket.matchedOpponent) {
-      const sqlCandidates = dbEngine.getMatchmakingCandidatePool(ticket.level, 60);
-      ticket.matchedOpponent = pickRandomDatabaseOpponentByLevel({
-        playerId: ticket.playerId,
-        playerLevel: ticket.level,
-        playerStrategy: ticket.strategy,
-        playerSkills: ticket.skills,
-        excludeOpponentId: ticket.excludeOpponentId,
-        dbPlayers: sqlCandidates,
-      });
-    }
-
-    const finalOpponent = ticket.matchedOpponent;
-    activeSearchTickets.delete(ticketId);
 
     res.json({
-      status: 'matched',
-      elapsedMs,
-      targetDurationMs: ticket.targetDurationMs,
-      opponent: finalOpponent,
+      status: 'searching',
+      elapsedMs: poll.elapsedMs,
+      targetDurationMs: poll.targetDurationMs,
     });
   });
 
   // 3. Cancel Search
   app.post('/api/negotiations/matchmake/cancel', (req, res) => {
     const ticketId = sanitizeUserText(req.body?.ticketId, 64);
-    if (ticketId) activeSearchTickets.delete(ticketId);
+    if (ticketId) dbEngine.cancelMatchmakingTicket(ticketId);
     res.json({ ok: true });
   });
 
   // 3B. Record Completed PvP Negotiation Battle Result
   app.post('/api/negotiations/result', (req, res) => {
     const body = req.body || {};
-    const verifiedTid = getVerifiedTelegramUserIdFromRequest(req);
-    const telegramId = verifiedTid || Math.max(0, Math.floor(Number(body.telegramId) || 0));
+    const auth = resolveAuthorizedUserFromRequest(req, body.telegramId);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, code: auth.code, errorFa: auth.errorFa });
+      return;
+    }
+    const telegramId = auth.telegramId;
     const playerId = sanitizePlayerId(body.playerId || (telegramId ? `tg_${telegramId}` : ''));
     const won = Boolean(body.won);
     const netCheeseDelta = Math.max(
-      -50_000_000_000,
-      Math.min(50_000_000_000, Math.round(Number(body.netCheeseDelta) || 0))
+      -100_000_000,
+      Math.min(100_000_000, Math.round(Number(body.netCheeseDelta) || 0))
     );
     const xpGained = Math.max(0, Math.min(5000, Math.round(Number(body.xpGained) || 25)));
     const level = Math.max(1, Math.min(10, Math.round(Number(body.level) || 1)));
@@ -1370,7 +1328,7 @@ async function startWorkerServer(): Promise<void> {
       caches: {
         telegramChannelsCached: telegramChannelCache.size,
         telegramAvatarsCached: telegramImageBytesCache.size,
-        activeMatchmakingTickets: activeSearchTickets.size,
+        activeMatchmakingTickets: dbEngine.getActiveMatchmakingTicketsCount(),
       },
     });
   });
@@ -1433,10 +1391,22 @@ async function startWorkerServer(): Promise<void> {
     const allowedNumericIds = allowedList.filter((item) => /^\d+$/.test(item));
 
     const providedTelegramId = sanitizeUserText(req.body?.telegramId, 32).replace(/[^\d]/g, '');
+    const verifiedSessionTid = getVerifiedTelegramUserIdFromRequest(req);
+    if (
+      verifiedSessionTid !== null &&
+      providedTelegramId &&
+      String(verifiedSessionTid) !== providedTelegramId
+    ) {
+      res.status(403).json({
+        ok: false,
+        errorFa: 'آیدی عددی ارسالی با نشست تلگرام مطابقت ندارد! دسترسی مسدود شد.',
+      });
+      return;
+    }
+    const effectiveOwnerTid = providedTelegramId || (verifiedSessionTid ? String(verifiedSessionTid) : '');
     if (
       allowedNumericIds.length > 0 &&
-      providedTelegramId &&
-      !allowedNumericIds.includes(providedTelegramId)
+      (!effectiveOwnerTid || !allowedNumericIds.includes(effectiveOwnerTid))
     ) {
       res.status(403).json({
         ok: false,
@@ -1633,11 +1603,23 @@ async function startWorkerServer(): Promise<void> {
       return;
     }
 
-    if (isProd && hasBotToken && !verifiedTid && telegramId < 7_200_000_000) {
+    if (isProd && hasBotToken && !verifiedTid && !isSyntheticGuestTelegramId(telegramId)) {
       res.status(401).json({
         ok: false,
         code: 'TELEGRAM_AUTH_REQUIRED',
         error: 'Verified Telegram WebApp session required in production.',
+      });
+      return;
+    }
+
+    const serverResetEpoch = dbEngine.getGlobalResetEpoch();
+    const clientResetEpoch = Math.max(0, Math.floor(Number(body.resetEpoch) || 0));
+    if (clientResetEpoch < serverResetEpoch) {
+      res.status(409).json({
+        ok: false,
+        code: 'GLOBAL_RESET_REQUIRED',
+        resetEpoch: serverResetEpoch,
+        error: 'Global season reset occurred; clear stale local progress and start fresh.',
       });
       return;
     }
@@ -1773,7 +1755,7 @@ async function startWorkerServer(): Promise<void> {
       previousKnownLevel !== null &&
       level > previousKnownLevel &&
       level >= 2 &&
-      telegramId < 7_200_000_000
+      !isSyntheticGuestTelegramId(telegramId)
     ) {
       const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
       const playerProfile = dbEngine.getUserNotificationProfile(telegramId);
@@ -1824,7 +1806,7 @@ async function startWorkerServer(): Promise<void> {
         inviterProfile &&
         inviterProfile.notificationsEnabled &&
         inviterProfile.botDmReachable &&
-        levelUpRefEvent.inviterId < 7_200_000_000
+        !isSyntheticGuestTelegramId(levelUpRefEvent.inviterId)
       ) {
         const appUrl = (process.env.PUBLIC_APP_URL || process.env.APP_URL || '').trim();
         const cfg = dbEngine.getBotOwnerConfig();
@@ -1862,8 +1844,12 @@ async function startWorkerServer(): Promise<void> {
 
   // 10B. Player Bot PV Notifications Preference Toggle
   app.post('/api/users/notifications-preference', (req, res) => {
-    const verifiedTid = getVerifiedTelegramUserIdFromRequest(req);
-    const telegramId = verifiedTid || Math.max(0, Math.floor(Number(req.body?.telegramId) || 0));
+    const auth = resolveAuthorizedUserFromRequest(req, req.body?.telegramId);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, code: auth.code, errorFa: auth.errorFa });
+      return;
+    }
+    const telegramId = auth.telegramId;
     if (!telegramId) {
       res.status(400).json({ ok: false, error: 'Missing valid telegramId' });
       return;
@@ -1929,7 +1915,7 @@ async function startWorkerServer(): Promise<void> {
     });
 
     const botToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
-    if (!botToken || !targetChatId || targetChatId >= 7_200_000_000) {
+    if (!botToken || !targetChatId || isSyntheticGuestTelegramId(targetChatId)) {
       res.json({
         ok: true,
         sentToTelegram: false,
@@ -2050,6 +2036,9 @@ async function startWorkerServer(): Promise<void> {
 
         if (resp.ok) {
           sentCount += 1;
+          if (bonusCoins > 0) {
+            dbEngine.creditBroadcastBonusToUser(target.telegramId, bonusCoins);
+          }
         } else {
           failedCount += 1;
           if (resp.status === 403 || resp.status === 400) {
@@ -2073,7 +2062,15 @@ async function startWorkerServer(): Promise<void> {
     });
   });
 
-  // 10E. 100M+ Scale Non-Blocking Broadcast Queue (Segmented + Test Preview + Pause/Resume/Cancel)
+  // 10E. 100M+ Scale Cluster-Shared Broadcast Queue (Segmented + Test Preview + Pause/Resume/Cancel)
+  const sanitizeCampaignForResponse = (
+    c: ReturnType<typeof dbEngine.getBroadcastCampaign>
+  ) => {
+    if (!c) return null;
+    const { targets: _t, cursorIndex: _ci, activeWorkerLockUntilMs: _l, ...pub } = c;
+    return pub;
+  };
+
   app.get('/api/owner/broadcast/status', (req, res) => {
     if (!isRequestAdminAuthorized(req)) {
       res.status(401).json({ ok: false, code: 'ADMIN_AUTH_REQUIRED' });
@@ -2081,7 +2078,7 @@ async function startWorkerServer(): Promise<void> {
     }
     res.json({
       ok: true,
-      campaign: activeBroadcastCampaign,
+      campaign: sanitizeCampaignForResponse(dbEngine.getBroadcastCampaign()),
       botTokenConfigured: Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim()),
     });
   });
@@ -2127,6 +2124,9 @@ async function startWorkerServer(): Promise<void> {
         res.status(400).json({ ok: false, errorFa: 'ارسال نشد؛ ابتدا ربات را در پی‌وی تلگرام /start کنید.' });
         return;
       }
+      if (bonusCoins > 0) {
+        dbEngine.creditBroadcastBonusToUser(ownerTid, bonusCoins);
+      }
       res.json({ ok: true });
     } catch {
       res.status(500).json({ ok: false, errorFa: 'خطا در اتصال به API تلگرام.' });
@@ -2138,11 +2138,12 @@ async function startWorkerServer(): Promise<void> {
       res.status(401).json({ ok: false, code: 'ADMIN_AUTH_REQUIRED' });
       return;
     }
-    if (activeBroadcastCampaign && activeBroadcastCampaign.status === 'running') {
+    const existingCampaign = dbEngine.getBroadcastCampaign();
+    if (existingCampaign && existingCampaign.status === 'running') {
       res.status(409).json({
         ok: false,
         errorFa: 'یک کمپین همگانی همین الان در حال ارسال است؛ ابتدا آن را متوقف یا لغو کنید.',
-        campaign: activeBroadcastCampaign,
+        campaign: sanitizeCampaignForResponse(existingCampaign),
       });
       return;
     }
@@ -2165,11 +2166,9 @@ async function startWorkerServer(): Promise<void> {
     });
 
     const now = Date.now();
-    broadcastTargetsQueue = targets;
-    broadcastCursorIndex = 0;
-    activeBroadcastCampaign = {
+    const nextCampaign = {
       id: `bcast_${now}`,
-      status: targets.length > 0 ? 'running' : 'completed',
+      status: (targets.length > 0 ? 'running' : 'completed') as 'running' | 'completed',
       segment,
       targetLang,
       message: rawMessage,
@@ -2179,7 +2178,10 @@ async function startWorkerServer(): Promise<void> {
       failedCount: 0,
       startedAtMs: now,
       updatedAtMs: now,
+      cursorIndex: 0,
+      targets,
     };
+    dbEngine.saveBroadcastCampaign(nextCampaign);
 
     const segLabel =
       segment === 'all'
@@ -2203,7 +2205,7 @@ async function startWorkerServer(): Promise<void> {
 
     res.json({
       ok: true,
-      campaign: activeBroadcastCampaign,
+      campaign: sanitizeCampaignForResponse(nextCampaign),
       botTokenConfigured: Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim()),
     });
   });
@@ -2214,26 +2216,30 @@ async function startWorkerServer(): Promise<void> {
       return;
     }
     const action = String(req.body?.action || '');
-    if (!activeBroadcastCampaign) {
+    const currentCampaign = dbEngine.getBroadcastCampaign();
+    if (!currentCampaign) {
       res.status(404).json({ ok: false, errorFa: 'کمپین فعالی وجود ندارد.' });
       return;
     }
-    if (action === 'pause' && activeBroadcastCampaign.status === 'running') {
-      activeBroadcastCampaign.status = 'paused';
-      activeBroadcastCampaign.updatedAtMs = Date.now();
-      dbEngine.recordAuditLog('Owner', 'BROADCAST_PAUSE', `توقف موقت در ${activeBroadcastCampaign.sentCount}/${activeBroadcastCampaign.totalTargets}`);
-    } else if (action === 'resume' && activeBroadcastCampaign.status === 'paused') {
-      activeBroadcastCampaign.status = 'running';
-      activeBroadcastCampaign.updatedAtMs = Date.now();
-      dbEngine.recordAuditLog('Owner', 'BROADCAST_RESUME', `ادامه ارسال از ${activeBroadcastCampaign.sentCount}/${activeBroadcastCampaign.totalTargets}`);
+    if (action === 'pause' && currentCampaign.status === 'running') {
+      currentCampaign.status = 'paused';
+      currentCampaign.updatedAtMs = Date.now();
+      dbEngine.saveBroadcastCampaign(currentCampaign);
+      dbEngine.recordAuditLog('Owner', 'BROADCAST_PAUSE', `توقف موقت در ${currentCampaign.sentCount}/${currentCampaign.totalTargets}`);
+    } else if (action === 'resume' && currentCampaign.status === 'paused') {
+      currentCampaign.status = 'running';
+      currentCampaign.updatedAtMs = Date.now();
+      dbEngine.saveBroadcastCampaign(currentCampaign);
+      dbEngine.recordAuditLog('Owner', 'BROADCAST_RESUME', `ادامه ارسال از ${currentCampaign.sentCount}/${currentCampaign.totalTargets}`);
       void pumpBroadcastQueueWorker();
     } else if (action === 'cancel') {
-      activeBroadcastCampaign.status = 'cancelled';
-      activeBroadcastCampaign.updatedAtMs = Date.now();
-      broadcastTargetsQueue = [];
-      dbEngine.recordAuditLog('Owner', 'BROADCAST_CANCEL', `لغو اضطراری در ${activeBroadcastCampaign.sentCount}/${activeBroadcastCampaign.totalTargets}`);
+      currentCampaign.status = 'cancelled';
+      currentCampaign.updatedAtMs = Date.now();
+      currentCampaign.targets = [];
+      dbEngine.saveBroadcastCampaign(currentCampaign);
+      dbEngine.recordAuditLog('Owner', 'BROADCAST_CANCEL', `لغو اضطراری در ${currentCampaign.sentCount}/${currentCampaign.totalTargets}`);
     }
-    res.json({ ok: true, campaign: activeBroadcastCampaign });
+    res.json({ ok: true, campaign: sanitizeCampaignForResponse(currentCampaign) });
   });
 
   // 10F. LiveOps Pulse Telemetry, Anti-Sybil Bulk Action, Server Snapshot & Server-Authoritative Promos
@@ -2268,7 +2274,7 @@ async function startWorkerServer(): Promise<void> {
         treasuryWalletLocked: Boolean((process.env.TON_TREASURY_WALLET || '').trim()),
       },
       retention: dbEngine.getRetentionStatsSummary(),
-      broadcast: activeBroadcastCampaign,
+      broadcast: sanitizeCampaignForResponse(dbEngine.getBroadcastCampaign()),
       latestSnapshot: dbEngine.getLatestSnapshotManifest(),
       auditLogs: dbEngine.getRecentAuditLogs(30),
     });
@@ -2359,20 +2365,32 @@ async function startWorkerServer(): Promise<void> {
   });
 
   app.post('/api/quests/sponsor-complete', (req, res) => {
+    const auth = resolveAuthorizedUserFromRequest(req, req.body?.telegramId);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, code: auth.code, errorFa: auth.errorFa });
+      return;
+    }
     const questId = sanitizeUserText(req.body?.questId, 80);
     if (!questId) {
       res.status(400).json({ ok: false });
       return;
     }
-    const result = dbEngine.incrementSponsorQuestCompletion(questId);
-    res.json({ ok: result.ok, quest: result.quest, capReached: result.capReached });
+    const result = dbEngine.incrementSponsorQuestCompletion(questId, auth.telegramId || undefined);
+    res.json({
+      ok: result.ok,
+      duplicate: Boolean(result.duplicate),
+      quest: result.quest,
+      capReached: result.capReached,
+    });
   });
 
   // 11. Referrals List, Claim & Registration
   app.get('/api/referrals', (req, res) => {
-    const telegramId = Number(
+    const verifiedTid = getVerifiedTelegramUserIdFromRequest(req);
+    const queryTid = Number(
       sanitizeUserText(req.query.telegramId, 32).replace(/[^\d]/g, '') || '0'
     );
+    const telegramId = verifiedTid || queryTid;
     const list = telegramId > 0 ? dbEngine.getReferrals(telegramId) : [];
     res.json({
       ok: true,
@@ -2382,10 +2400,12 @@ async function startWorkerServer(): Promise<void> {
   });
 
   app.post('/api/referrals/claim', (req, res) => {
-    const verifiedTid = getVerifiedTelegramUserIdFromRequest(req);
-    const telegramId =
-      verifiedTid ||
-      Number(sanitizeUserText(req.body?.telegramId, 32).replace(/[^\d]/g, '') || '0');
+    const auth = resolveAuthorizedUserFromRequest(req, req.body?.telegramId);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, code: auth.code, errorFa: auth.errorFa, claimedAmount: 0, referrals: [] });
+      return;
+    }
+    const telegramId = auth.telegramId;
     const friendId = sanitizeUserText(req.body?.friendId, 64);
     if (!telegramId || !friendId) {
       res.status(400).json({ ok: false, claimedAmount: 0, referrals: [] });
@@ -2395,6 +2415,26 @@ async function startWorkerServer(): Promise<void> {
     res.json({
       ok: true,
       claimedAmount: result.claimedAmount,
+      referrals: result.referrals,
+    });
+  });
+
+  app.post('/api/referrals/claim-all', (req, res) => {
+    const auth = resolveAuthorizedUserFromRequest(req, req.body?.telegramId);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, code: auth.code, errorFa: auth.errorFa, claimedAmount: 0, referrals: [] });
+      return;
+    }
+    const telegramId = auth.telegramId;
+    if (!telegramId) {
+      res.status(400).json({ ok: false, claimedAmount: 0, claimedCount: 0, referrals: [] });
+      return;
+    }
+    const result = dbEngine.claimAllReferralBonuses(telegramId);
+    res.json({
+      ok: true,
+      claimedAmount: result.claimedAmount,
+      claimedCount: result.claimedCount,
       referrals: result.referrals,
     });
   });
@@ -2409,13 +2449,15 @@ async function startWorkerServer(): Promise<void> {
       return;
     }
     const body = req.body || {};
+    const auth = resolveAuthorizedUserFromRequest(req, body.inviteeTelegramId);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, code: auth.code, errorFa: auth.errorFa });
+      return;
+    }
     const inviterId = Number(
       sanitizeUserText(body.inviterTelegramId, 32).replace(/[^\d]/g, '') || '0'
     );
-    const verifiedTid = getVerifiedTelegramUserIdFromRequest(req);
-    const inviteeId =
-      verifiedTid ||
-      Number(sanitizeUserText(body.inviteeTelegramId, 32).replace(/[^\d]/g, '') || '0');
+    const inviteeId = auth.telegramId;
     const inviteeName = sanitizeUserText(body.inviteeName, 48) || 'دوست تلگرامی';
     const rawHandle =
       sanitizeUserText(body.inviteeUsername, 40).replace(/^@/, '') ||
@@ -2443,7 +2485,7 @@ async function startWorkerServer(): Promise<void> {
       const inviterProfile = dbEngine.getUserNotificationProfile(inviterId);
       if (
         botToken &&
-        inviterId < 7_200_000_000 &&
+        !isSyntheticGuestTelegramId(inviterId) &&
         (!inviterProfile || (inviterProfile.notificationsEnabled && inviterProfile.botDmReachable))
       ) {
         const appUrl = (process.env.PUBLIC_APP_URL || process.env.APP_URL || '').trim();
@@ -2499,13 +2541,23 @@ async function startWorkerServer(): Promise<void> {
       return;
     }
 
-    const founderTelegramId = Math.max(0, Math.floor(Number(body.founderTelegramId) || 0));
+    const isAdmin = isRequestAdminAuthorized(req);
+    const auth = isAdmin
+      ? ({ ok: true, telegramId: Math.max(0, Math.floor(Number(body.founderTelegramId) || 0)), verified: true } as const)
+      : resolveAuthorizedUserFromRequest(req, body.founderTelegramId || body.memberTelegramId);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, code: auth.code, errorFa: auth.errorFa });
+      return;
+    }
+
+    const founderTelegramId = auth.telegramId;
     const serverFounder = founderTelegramId ? dbEngine.getUserByTelegramId(founderTelegramId) : null;
     const clientFounderLevel =
       body.founderLevel !== undefined ? Number(body.founderLevel) : undefined;
     const effectiveFounderLevel = serverFounder?.level ?? clientFounderLevel ?? 1;
 
-    if (!isRequestAdminAuthorized(req) && effectiveFounderLevel < 3) {
+    const isJoiningOnly = Boolean(body.joinOnly);
+    if (!isAdmin && !isJoiningOnly && effectiveFounderLevel < 3) {
       res.status(403).json({
         ok: false,
         code: 'MIN_LEVEL_3_REQUIRED',
@@ -2526,20 +2578,53 @@ async function startWorkerServer(): Promise<void> {
       founderName: sanitizeUserText(body.founderName, 48) || '@RatsRaceFounder',
       founderTelegramId,
       isFounderHidden: Boolean(body.isFounderHidden),
-      membersCount: Math.max(1, Math.floor(Number(body.membersCount) || 1)),
-      coinsAllTime: Math.max(0, Math.floor(Number(body.coinsAllTime) || 0)),
-      coinsWeekly: Math.max(0, Math.floor(Number(body.coinsWeekly) || 0)),
-      coinsDaily: Math.max(0, Math.floor(Number(body.coinsDaily) || 0)),
-      starsSupportPool: Math.max(0, Math.floor(Number(body.starsSupportPool) || 0)),
+      membersCount: 1,
+      coinsAllTime: Math.max(0, Math.min(100_000_000, Math.floor(Number(serverFounder?.lifetimeMinedCoins || body.coinsAllTime) || 0))),
+      coinsWeekly: 0,
+      coinsDaily: 0,
+      starsSupportPool: isAdmin ? Math.max(0, Math.floor(Number(body.starsSupportPool) || 0)) : 0,
       createdAt: Number(body.createdAt) || Date.now(),
     };
 
-    const communities = dbEngine.upsertCommunity(record);
+    const communities = dbEngine.upsertCommunity(record, {
+      allowStarsPoolMutation: isAdmin,
+      memberTelegramId: founderTelegramId > 0 ? founderTelegramId : undefined,
+    });
     res.json({
       ok: true,
-      community: record,
+      community: communities.find((c) => c.id === record.id) || record,
       communities,
     });
+  });
+
+  app.post('/api/communities/support-stars', (req, res) => {
+    const auth = resolveAuthorizedUserFromRequest(req, req.body?.telegramId);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, code: auth.code, errorFa: auth.errorFa });
+      return;
+    }
+    const orderId = sanitizeUserText(req.body?.orderId, 64);
+    const communityId = sanitizeUserText(req.body?.communityId, 64);
+    if (!orderId || !communityId) {
+      res.status(400).json({ ok: false, errorFa: 'شناسه سفارش استارز یا جامعه نامعتبر است.' });
+      return;
+    }
+    const order = dbEngine.getStarsOrderStatus(orderId);
+    if (!order || order.telegramId !== auth.telegramId || (order.status !== 'paid' && order.status !== 'claimed')) {
+      res.status(403).json({ ok: false, errorFa: 'پرداخت استارز این سفارش تایید نشده است.' });
+      return;
+    }
+    let scoreAdded = order.starsAmount * 50_000;
+    try {
+      const rw = JSON.parse(order.rewardsJson || '{}') as { scoreAdded?: number; communityId?: string };
+      if (typeof rw.scoreAdded === 'number' && rw.scoreAdded > 0) {
+        scoreAdded = Math.min(500_000_000, Math.floor(rw.scoreAdded));
+      }
+    } catch {
+      // fallback
+    }
+    const communities = dbEngine.creditCommunityStarsSupport(communityId, order.starsAmount, scoreAdded);
+    res.json({ ok: true, communities });
   });
 
   app.post('/api/communities/delete', (req, res) => {
@@ -2573,8 +2658,12 @@ async function startWorkerServer(): Promise<void> {
       return;
     }
     const body = req.body || {};
-    const verifiedTid = getVerifiedTelegramUserIdFromRequest(req);
-    const telegramId = verifiedTid || Math.max(1, Math.floor(Number(body.telegramId) || 0));
+    const auth = resolveAuthorizedUserFromRequest(req, body.telegramId);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, code: auth.code, errorFa: auth.errorFa });
+      return;
+    }
+    const telegramId = auth.telegramId;
     if (!telegramId) {
       res.status(400).json({ ok: false, errorFa: 'شناسه کاربر نامعتبر است.' });
       return;
@@ -2623,8 +2712,12 @@ async function startWorkerServer(): Promise<void> {
   // 11E. Real On-Chain TON Check-in Transaction Verification Endpoint
   app.post('/api/ton/verify-checkin', async (req, res) => {
     const body = req.body || {};
-    const verifiedTid = getVerifiedTelegramUserIdFromRequest(req);
-    const telegramId = verifiedTid || Math.max(1, Math.floor(Number(body.telegramId) || 0));
+    const auth = resolveAuthorizedUserFromRequest(req, body.telegramId);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, code: auth.code, errorFa: auth.errorFa });
+      return;
+    }
+    const telegramId = auth.telegramId;
     const rawWallet = sanitizeUserText(body.walletAddress, 128).trim();
     const signedBoc = typeof body.boc === 'string' ? body.boc.trim() : '';
 
@@ -2638,9 +2731,19 @@ async function startWorkerServer(): Promise<void> {
     }
 
     const friendlyWallet = addrCheck.normalizedFriendly;
+    const cfg = dbEngine.getBotOwnerConfig();
+    const expectedTreasuryRaw =
+      (process.env.TON_TREASURY_WALLET || cfg.tonTreasuryWallet || '').trim();
+    const expectedTreasuryHex = expectedTreasuryRaw
+      ? normalizeTonAddressToAccountIdHex(expectedTreasuryRaw)
+      : null;
 
-    // 1. If TON Connect returned a signed transaction BOC from Tonkeeper / Telegram Wallet, hash & verify its binary cell header (B5EE9C72)
-    if (signedBoc.length >= 32 && signedBoc.length <= 65_536) {
+    // Dev-only offline BOC mode ONLY when explicitly enabled in non-production
+    const allowDevMockBoc =
+      process.env.NODE_ENV !== 'production' &&
+      process.env.ALLOW_DEV_MOCK_TON_BOC === 'true';
+
+    if (allowDevMockBoc && signedBoc.length >= 32 && signedBoc.length <= 65_536) {
       try {
         const bocBuf = Buffer.from(signedBoc, 'base64');
         const isTonBocMagic =
@@ -2649,74 +2752,98 @@ async function startWorkerServer(): Promise<void> {
           bocBuf[1] === 0xee &&
           bocBuf[2] === 0x9c &&
           bocBuf[3] === 0x72;
-
         if (isTonBocMagic) {
           const bocHash = crypto.createHash('sha256').update(bocBuf).digest('hex');
           const recorded = dbEngine.recordVerifiedTonCheckinTx({
             txHash: `boc_${bocHash}`,
             telegramId,
             walletAddress: friendlyWallet,
-            amountNanoton: Math.max(0, Math.floor(Number(body.amountNanoton) || 10_000_000)),
+            amountNanoton: Math.max(0, Math.floor(Number(body.amountNanoton) || 20_000_000)),
           });
           res.json({
             ok: true,
             verified: true,
-            mode: 'tonconnect_signed_boc',
+            mode: 'dev_mock_boc',
             alreadyUsed: recorded.alreadyUsed,
             onchainTxCount: recorded.onchainTxCount,
           });
           return;
         }
       } catch {
-        // Fall through to live TON Center RPC lookup
+        // Fall through
       }
     }
 
-    // 2. Query TON Mainnet Indexer (toncenter.com API v2) for confirmed transactions from this wallet
+    // Query TON Mainnet Indexer (toncenter.com API v2) with brief retry after wallet broadcast
+    const maxAttempts = signedBoc.length >= 32 ? 3 : 1;
+    const nowSec = Math.floor(Date.now() / 1000);
+    const minUtimeSec = nowSec - 86_400; // Must have settled within the last 24h UTC window
+
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 7000);
       const apiKey = (process.env.TONCENTER_API_KEY || '').trim();
       const headers: Record<string, string> = { Accept: 'application/json' };
       if (apiKey) headers['X-API-Key'] = apiKey;
 
-      const rpcResp = await fetch(
-        `https://toncenter.com/api/v2/getTransactions?address=${encodeURIComponent(
-          friendlyWallet
-        )}&limit=10`,
-        { headers, signal: controller.signal }
-      );
-      clearTimeout(timer);
-
-      const rpcData = (await rpcResp.json().catch(() => null)) as {
-        ok?: boolean;
-        result?: Array<{
-          transaction_id?: { hash?: string; lt?: string };
-          utime?: number;
-          out_msgs?: Array<{ destination?: string; value?: string }>;
-        }>;
-      } | null;
-
-      if (rpcData?.ok && Array.isArray(rpcData.result) && rpcData.result.length > 0) {
-        const recentTx = rpcData.result.find(
-          (tx) => tx?.transaction_id?.hash && Array.isArray(tx.out_msgs) && tx.out_msgs.length > 0
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        if (attempt > 0) {
+          await new Promise((r) => setTimeout(r, 1500));
+        }
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 7000);
+        const rpcResp = await fetch(
+          `https://toncenter.com/api/v2/getTransactions?address=${encodeURIComponent(
+            friendlyWallet
+          )}&limit=15`,
+          { headers, signal: controller.signal }
         );
-        if (recentTx?.transaction_id?.hash) {
-          const outVal = Number(recentTx.out_msgs?.[0]?.value || 0);
-          const recorded = dbEngine.recordVerifiedTonCheckinTx({
-            txHash: recentTx.transaction_id.hash,
-            telegramId,
-            walletAddress: friendlyWallet,
-            amountNanoton: outVal,
-          });
-          res.json({
-            ok: true,
-            verified: true,
-            mode: 'toncenter_mainnet_rpc',
-            alreadyUsed: recorded.alreadyUsed,
-            onchainTxCount: recorded.onchainTxCount,
-          });
-          return;
+        clearTimeout(timer);
+
+        const rpcData = (await rpcResp.json().catch(() => null)) as {
+          ok?: boolean;
+          result?: Array<{
+            transaction_id?: { hash?: string; lt?: string };
+            utime?: number;
+            out_msgs?: Array<{ destination?: string; value?: string }>;
+          }>;
+        } | null;
+
+        if (rpcData?.ok && Array.isArray(rpcData.result) && rpcData.result.length > 0) {
+          for (const tx of rpcData.result) {
+            const txHash = tx?.transaction_id?.hash;
+            if (!txHash || !Array.isArray(tx.out_msgs) || tx.out_msgs.length === 0) continue;
+            if ((Number(tx.utime) || 0) < minUtimeSec) continue;
+
+            const matchingOutMsg = tx.out_msgs.find((msg) => {
+              const valNanoton = Number(msg?.value || 0);
+              if (valNanoton < 15_000_000) return false; // Must transfer at least 0.015 TON
+              if (!expectedTreasuryHex) return true;
+              const destHex = msg?.destination
+                ? normalizeTonAddressToAccountIdHex(String(msg.destination))
+                : null;
+              return destHex === expectedTreasuryHex;
+            });
+
+            if (matchingOutMsg) {
+              const outVal = Number(matchingOutMsg.value || 20_000_000);
+              const recorded = dbEngine.recordVerifiedTonCheckinTx({
+                txHash,
+                telegramId,
+                walletAddress: friendlyWallet,
+                amountNanoton: outVal,
+              });
+              if (recorded.alreadyUsed) {
+                continue; // Try an even newer unrecorded tx if any
+              }
+              res.json({
+                ok: true,
+                verified: true,
+                mode: 'toncenter_mainnet_rpc',
+                alreadyUsed: false,
+                onchainTxCount: recorded.onchainTxCount,
+              });
+              return;
+            }
+          }
         }
       }
 
@@ -2724,7 +2851,7 @@ async function startWorkerServer(): Promise<void> {
         ok: false,
         code: 'NO_RECENT_TON_TX_FOUND',
         errorFa:
-          'تراکنش تاییدشده‌ای از این کیف‌پول در شبکه TON یافت نشد. لطفاً با دکمه TON Connect تراکنش چک‌این را امضا و ارسال کنید.',
+          'تراکنش تاییدشده‌ای به مقصد خزانه رسمی RatsRace از این کیف‌پول در شبکه TON یافت نشد. اگر هم‌اکنون تراکنش را ارسال کرده‌اید، ۵ ثانیه صبر کرده و دوباره تایید کنید.',
       });
       return;
     } catch {
@@ -2761,40 +2888,65 @@ async function startWorkerServer(): Promise<void> {
   // 13. Hype Zone Submissions & Admin Moderation Queue
   app.get('/api/hype/submissions', (req, res) => {
     const isAdmin = isRequestAdminAuthorized(req);
-    const queryTid = req.query.telegramId
+    const verifiedTid = getVerifiedTelegramUserIdFromRequest(req);
+    const rawQueryTid = req.query.telegramId
       ? Number(String(req.query.telegramId).replace(/[^\d]/g, ''))
       : null;
 
-    if (!isAdmin && !queryTid) {
+    if (isAdmin && !rawQueryTid) {
+      res.json({ ok: true, submissions: dbEngine.getHypeSubmissions(null) });
+      return;
+    }
+
+    const effectiveTid = verifiedTid || (process.env.NODE_ENV !== 'production' ? rawQueryTid : null);
+    if (!effectiveTid) {
       res.json({ ok: true, submissions: [] });
       return;
     }
 
     res.json({
       ok: true,
-      submissions: dbEngine.getHypeSubmissions(isAdmin && !queryTid ? null : queryTid),
+      submissions: dbEngine.getHypeSubmissions(effectiveTid),
     });
   });
 
   app.post('/api/hype/submit', (req, res) => {
     const body = req.body || {};
+    const auth = resolveAuthorizedUserFromRequest(req, body.telegramId);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, code: auth.code, errorFa: auth.errorFa });
+      return;
+    }
     const url = sanitizeUserText(body.url, 500);
     if (!url || url.length < 8) {
       res.status(400).json({ ok: false, errorFa: 'لینک ویدیو نامعتبر است.' });
       return;
     }
+
+    // Server-side reward ceiling computation from HYPE_VIEW_TIERS + stored player level/PPH
+    const requestedTierId = sanitizeUserText(body.tierId, 32) || 'tier_100';
+    const matchedTier =
+      HYPE_VIEW_TIERS.find((t) => t.id === requestedTierId) || HYPE_VIEW_TIERS[0];
+    const storedPlayer = auth.telegramId ? dbEngine.getUserByTelegramId(auth.telegramId) : null;
+    const { rewardCoins: serverComputedReward } = calculateHypeTierReward(
+      matchedTier.minViews,
+      storedPlayer?.level || 1,
+      storedPlayer?.profitPerHour || 0
+    );
+
     const newRecord: HypeSubmissionRecord = {
       id: sanitizeUserText(body.id, 64) || `hype_${Date.now()}`,
-      telegramId: Math.max(0, Math.floor(Number(body.telegramId) || 0)),
-      username: sanitizeUserText(body.username, 64) || '@RatsRaceTrader',
+      telegramId: auth.telegramId || 0,
+      username:
+        storedPlayer?.username || sanitizeUserText(body.username, 64) || '@RatsRaceTrader',
       url,
       platform:
         body.platform === 'instagram' || body.platform === 'tiktok' ? body.platform : 'youtube',
-      views: Math.max(100, Math.floor(Number(body.views) || 100)),
-      tierId: sanitizeUserText(body.tierId, 32) || 'views_100',
-      tierLabelFa: sanitizeUserText(body.tierLabelFa, 64) || '100 - 999',
-      rewardDisplay: sanitizeUserText(body.rewardDisplay, 64) || '29.2M',
-      rewardCoins: Math.max(0, Math.min(5_000_000_000, Math.floor(Number(body.rewardCoins) || 0))),
+      views: Math.max(matchedTier.minViews, Math.floor(Number(body.views) || matchedTier.minViews)),
+      tierId: matchedTier.id,
+      tierLabelFa: matchedTier.labelFa,
+      rewardDisplay: matchedTier.rewardDisplay,
+      rewardCoins: serverComputedReward,
       verificationCode: sanitizeUserText(body.verificationCode, 32) || 'RR-0000',
       submittedAt: Date.now(),
       status: 'pending',
@@ -3005,11 +3157,29 @@ async function startWorkerServer(): Promise<void> {
 
     res.json({
       ok: true,
+      resetEpoch: dbEngine.getGlobalResetEpoch(),
       config: publicConfig,
       botOwnerConfig: publicConfig,
       sponsorQuests: dbEngine.getSponsorQuests(),
       communities: dbEngine.getCommunities(),
       educationalVideos: dbEngine.getEducationalVideos(),
+    });
+  });
+
+  app.post('/api/owner/reset-all-users', (req, res) => {
+    if (!isRequestAdminAuthorized(req)) {
+      res.status(401).json({
+        ok: false,
+        code: 'ADMIN_AUTH_REQUIRED',
+        errorFa: 'دسترسی غیرمجاز! ریست سراسری فقط برای صاحب بات مجاز است.',
+      });
+      return;
+    }
+    const result = dbEngine.resetAllUsersData({ bumpEpoch: true, resetCommunities: true });
+    res.json({
+      ok: true,
+      deletedUsers: result.deletedUsers,
+      resetEpoch: result.resetEpoch,
     });
   });
 
@@ -3077,11 +3247,12 @@ async function startWorkerServer(): Promise<void> {
     const codeRaw = sanitizeUserText(req.body?.code, 32)
       .toUpperCase()
       .replace(/[^A-Z0-9_-]/g, '');
-    const verifiedTid = getVerifiedTelegramUserIdFromRequest(req);
-    const rawTid = Number(
-      sanitizeUserText(req.body?.telegramId, 32).replace(/[^\d]/g, '') || '0'
-    );
-    const effectiveTid = verifiedTid || rawTid;
+    const auth = resolveAuthorizedUserFromRequest(req, req.body?.telegramId);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, code: auth.code, errorFa: auth.errorFa });
+      return;
+    }
+    const effectiveTid = auth.telegramId;
     const userKey = effectiveTid > 0 ? String(effectiveTid) : getClientIp(req);
 
     if (!codeRaw) {
@@ -3130,10 +3301,12 @@ async function startWorkerServer(): Promise<void> {
     const description =
       sanitizeUserText(body.description, 160) || '100% Refundable in GRAM Airdrop';
     const starsAmount = Math.max(1, Math.min(100_000, Math.round(Number(body.starsAmount) || 50)));
-    const verifiedTid = getVerifiedTelegramUserIdFromRequest(req);
-    const telegramId =
-      verifiedTid ||
-      Number(sanitizeUserText(body.telegramId, 32).replace(/[^\d]/g, '') || '0');
+    const auth = resolveAuthorizedUserFromRequest(req, body.telegramId);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, code: auth.code, errorFa: auth.errorFa });
+      return;
+    }
+    const telegramId = auth.telegramId;
     const rewards =
       body.rewards && typeof body.rewards === 'object'
         ? (body.rewards as Record<string, unknown>)
@@ -3234,6 +3407,45 @@ async function startWorkerServer(): Promise<void> {
       status: order.status,
       paid: order.status === 'paid' || order.status === 'claimed',
       starsAmount: order.starsAmount,
+    });
+  });
+
+  app.post('/api/telegram/claim-stars-order', (req, res) => {
+    const auth = resolveAuthorizedUserFromRequest(req, req.body?.telegramId);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, code: auth.code, errorFa: auth.errorFa });
+      return;
+    }
+    const orderId = sanitizeUserText(req.body?.orderId, 64);
+    if (!orderId || !auth.telegramId) {
+      res.status(400).json({ ok: false, errorFa: 'شناسه سفارش یا کاربر نامعتبر است.' });
+      return;
+    }
+    const claim = dbEngine.claimStarsOrder(orderId, auth.telegramId);
+    if (!claim.ok) {
+      res.status(claim.alreadyClaimed ? 409 : 400).json({
+        ok: false,
+        alreadyClaimed: claim.alreadyClaimed,
+        order: claim.order,
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      alreadyClaimed: false,
+      order: claim.order,
+    });
+  });
+
+  app.get('/api/telegram/unclaimed-stars-orders', (req, res) => {
+    const auth = resolveAuthorizedUserFromRequest(req, req.query.telegramId);
+    if (!auth.ok || !auth.telegramId) {
+      res.status(auth.ok ? 400 : auth.status).json({ ok: false, orders: [] });
+      return;
+    }
+    res.json({
+      ok: true,
+      orders: dbEngine.getUnclaimedPaidStarsOrders(auth.telegramId),
     });
   });
 
@@ -3552,7 +3764,7 @@ async function startWorkerServer(): Promise<void> {
             level: 1,
           });
 
-          if (regOut.registered && botToken && inviterId < 7_200_000_000) {
+          if (regOut.registered && botToken && !isSyntheticGuestTelegramId(inviterId)) {
             const inviterProfile = dbEngine.getUserNotificationProfile(inviterId);
             if (!inviterProfile || (inviterProfile.notificationsEnabled && inviterProfile.botDmReachable)) {
               const refMsgPayload = buildLocalizedReferralJoinedPayload({
@@ -3735,7 +3947,7 @@ async function startWorkerServer(): Promise<void> {
           });
 
           for (const { user, stage } of candidates) {
-            if (!user.telegramId || user.telegramId >= 7_200_000_000) {
+            if (!user.telegramId || isSyntheticGuestTelegramId(user.telegramId)) {
               dbEngine.markUserBotDmUnreachable(user.telegramId);
               continue;
             }
@@ -3849,6 +4061,9 @@ const targetWorkers =
     : Math.max(1, Math.min(32, Number.parseInt(rawClusterWorkers, 10) || 1));
 
 if (targetWorkers > 1 && cluster.isPrimary) {
+  if (!process.env.SESSION_HMAC_SECRET && !process.env.RATSRACE_CLUSTER_EPHEMERAL_SECRET) {
+    process.env.RATSRACE_CLUSTER_EPHEMERAL_SECRET = crypto.randomBytes(32).toString('hex');
+  }
   console.log(
     `[RatsRace Primary ${process.pid}] Spawning ${targetWorkers} high-throughput worker processes...`
   );

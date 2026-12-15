@@ -10,6 +10,10 @@ import {
   getTelegramWebAppClient,
   shareEmpireToTelegramStory,
 } from '../shared/lib/telegramMiniAppEngine';
+import {
+  buildUserAuthHeaders,
+  isSyntheticGuestTelegramId,
+} from '../shared/lib/tonAndTelegramClientUtils';
 
 interface InvitedFriend {
   id: string;
@@ -190,6 +194,7 @@ export const FriendsSyndicatesPage: React.FC = () => {
     pingInactiveFriend,
     executeFriendVaultHeist,
     claimReferralCommission,
+    applyServerReferralClaim,
     syncReferralsFromServer,
     markFriendsTabViewed,
     setTab,
@@ -237,10 +242,14 @@ export const FriendsSyndicatesPage: React.FC = () => {
     markFriendsTabViewed();
   }, [markFriendsTabViewed]);
 
+  const [claimingAll, setClaimingAll] = useState(false);
+
   useEffect(() => {
     const tid = telegramId || 0;
     if (!tid) return;
-    fetch(`/api/referrals?telegramId=${encodeURIComponent(String(tid))}`)
+    fetch(`/api/referrals?telegramId=${encodeURIComponent(String(tid))}`, {
+      headers: buildUserAuthHeaders(),
+    })
       .then((r) => r.json())
       .then((data) => {
         if (data?.ok && Array.isArray(data.referrals)) {
@@ -318,7 +327,7 @@ export const FriendsSyndicatesPage: React.FC = () => {
 
     fetch('/api/referrals/claim', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildUserAuthHeaders(),
       body: JSON.stringify({
         telegramId: telegramId || 0,
         friendId,
@@ -506,17 +515,51 @@ export const FriendsSyndicatesPage: React.FC = () => {
           </div>
           <button
             type="button"
-            onClick={() => {
-              const amt = claimReferralCommission();
-              if (amt > 0) {
-                addToast(
-                  st.friends_claim_btn,
-                  `+${amt.toLocaleString('en-US')} 🪙`,
-                  'success'
-                );
+            disabled={claimingAll}
+            onClick={async () => {
+              if (claimingAll) return;
+              setClaimingAll(true);
+              let totalClaimed = 0;
+              try {
+                if (telegramId > 0 && !isSyntheticGuestTelegramId(telegramId)) {
+                  const res = await fetch('/api/referrals/claim-all', {
+                    method: 'POST',
+                    headers: buildUserAuthHeaders(),
+                    body: JSON.stringify({ telegramId }),
+                  });
+                  const data = (await res.json().catch(() => null)) as {
+                    ok?: boolean;
+                    claimedCoins?: number;
+                  } | null;
+                  if (res.ok && data?.ok) {
+                    const serverCoins = Math.max(0, Number(data.claimedCoins) || 0);
+                    if (serverCoins > 0) {
+                      applyServerReferralClaim(serverCoins);
+                      totalClaimed += serverCoins;
+                    }
+                    setServerReferrals((prev) =>
+                      prev.map((f) => ({
+                        ...f,
+                        earnedForYou: f.earnedForYou + f.unclaimedBonus,
+                        unclaimedBonus: 0,
+                      }))
+                    );
+                  }
+                }
+                const localRemaining = claimReferralCommission();
+                totalClaimed += localRemaining;
+                if (totalClaimed > 0) {
+                  addToast(
+                    st.friends_claim_btn,
+                    `+${totalClaimed.toLocaleString('en-US')} 🪙`,
+                    'success'
+                  );
+                }
+              } finally {
+                setClaimingAll(false);
               }
             }}
-            className="px-3.5 py-1.5 rounded-full bg-[#15B853] text-white font-black text-xs active:scale-95 transition shrink-0"
+            className="px-3.5 py-1.5 rounded-full bg-[#15B853] disabled:opacity-60 text-white font-black text-xs active:scale-95 transition shrink-0"
           >
             {st.friends_claim_btn}
           </button>

@@ -14,7 +14,32 @@ const ASSET_CACHE_FLAG_KEY = 'ratsrace_assets_cached_v75';
  * from evicting decoded bitmaps from GPU/RAM memory, ensuring 0.0ms synchronous rendering
  * when clicking characters, backgrounds, frames, or cards in the Store.
  */
+export const MAX_PINNED_RAM_IMAGES = 24;
 export const PINNED_RAM_IMAGE_CACHE = new Map<string, HTMLImageElement>();
+
+export function getPinnedRamCacheSize(): number {
+  return PINNED_RAM_IMAGE_CACHE.size;
+}
+
+export function pinEntryWithLruCap(key: string, img: HTMLImageElement): void {
+  if (PINNED_RAM_IMAGE_CACHE.has(key)) {
+    PINNED_RAM_IMAGE_CACHE.delete(key);
+  }
+  while (PINNED_RAM_IMAGE_CACHE.size >= MAX_PINNED_RAM_IMAGES) {
+    const oldestKey = PINNED_RAM_IMAGE_CACHE.keys().next().value;
+    if (!oldestKey) break;
+    const oldestImg = PINNED_RAM_IMAGE_CACHE.get(oldestKey);
+    if (oldestImg && typeof oldestImg === 'object' && 'src' in oldestImg) {
+      try {
+        oldestImg.src = '';
+      } catch {
+        // Ignore detached element errors
+      }
+    }
+    PINNED_RAM_IMAGE_CACHE.delete(oldestKey);
+  }
+  PINNED_RAM_IMAGE_CACHE.set(key, img);
+}
 
 if (typeof window !== 'undefined') {
   (window as unknown as { __RATSRACE_RAM_IMAGES__?: Map<string, HTMLImageElement> }).__RATSRACE_RAM_IMAGES__ =
@@ -52,6 +77,9 @@ export function preloadImageIntoRam(
   const url = normalizeCanonicalAssetUrl(rawUrl);
   const existing = PINNED_RAM_IMAGE_CACHE.get(url);
   if (existing && existing.complete && existing.naturalWidth > 0) {
+    // Refresh LRU order on cache hit
+    PINNED_RAM_IMAGE_CACHE.delete(url);
+    PINNED_RAM_IMAGE_CACHE.set(url, existing);
     return Promise.resolve(existing);
   }
 
@@ -85,10 +113,8 @@ export function preloadImageIntoRam(
       finish(null);
     };
 
-    if (!PINNED_RAM_IMAGE_CACHE.has(url)) {
-      PINNED_RAM_IMAGE_CACHE.set(url, img);
-      img.src = url;
-    } else if (!img.src) {
+    pinEntryWithLruCap(url, img);
+    if (!img.src) {
       img.src = url;
     }
 
@@ -105,20 +131,20 @@ export function warmTierAssetsInRam(priorityTier?: AvatarTier): void {
 
   const priorityAvatars = priorityTier
     ? TRADER_AVATARS_CATALOG.filter((a) => a.tier === priorityTier)
-    : TRADER_AVATARS_CATALOG.slice(0, 18);
+    : TRADER_AVATARS_CATALOG.slice(0, 6);
   const priorityBgs = priorityTier
     ? TRADER_BACKGROUNDS_CATALOG.filter((b) => b.tier === priorityTier)
-    : TRADER_BACKGROUNDS_CATALOG.slice(0, 12);
+    : TRADER_BACKGROUNDS_CATALOG.slice(0, 4);
 
-  for (const av of priorityAvatars) {
-    if (av.imageUrl) {
-      preloadImageIntoRam(av.imageUrl, 'high');
-    }
-  }
-  for (const bg of priorityBgs) {
-    if (bg.imageUrl) {
-      preloadImageIntoRam(bg.imageUrl, 'high');
-    }
+  const boundedUrls = [
+    ...priorityAvatars.map((a) => a.imageUrl),
+    ...priorityBgs.map((b) => b.imageUrl),
+  ]
+    .filter((u): u is string => Boolean(u))
+    .slice(0, 8);
+
+  for (const url of boundedUrls) {
+    preloadImageIntoRam(url, 'high');
   }
 }
 
@@ -159,8 +185,12 @@ export function preloadAllAppChunks(): Promise<void> {
  * 60 Backgrounds, and Store Cards in RAM (`PINNED_RAM_IMAGE_CACHE`), and permanently caches
  * them in browser CacheStorage without congesting active UI network requests.
  */
-export async function initPermanentAssetCache(): Promise<void> {
+export async function initPermanentAssetCache(options?: {
+  fullOfflineDownload?: boolean;
+}): Promise<void> {
   if (typeof window === 'undefined') return;
+
+  const fullOfflineDownload = Boolean(options?.fullOfflineDownload);
 
   try {
     // 1. Preload all JS route and widget bundles immediately
@@ -192,8 +222,8 @@ export async function initPermanentAssetCache(): Promise<void> {
       }
     }
 
-    // 5. High-priority critical assets (City Hub, default Basic tier, Store covers)
-    const criticalUrls = [
+    // 5. Core active shell assets (bounded RAM warmup <= 10 images on default boot)
+    const coreBootUrls = [
       '/assets/mice/mouse_lvl1.png?v=75',
       '/assets/backgrounds/bg_lvl1_bedroom.jpg?v=55',
       '/assets/city/city_bg_clean.png',
@@ -204,25 +234,37 @@ export async function initPermanentAssetCache(): Promise<void> {
       '/assets/city/icon_luckybox_gift.jpg',
       '/assets/city/icon_communities_syndicate.jpg',
       '/assets/store_cards/store_cards_hub_cover.jpg',
-      ...TRADER_AVATARS_CATALOG.filter((a) => a.tier === 'basic').map((a) =>
-        normalizeCanonicalAssetUrl(a.imageUrl)
-      ),
-      ...TRADER_BACKGROUNDS_CATALOG.filter((b) => b.tier === 'basic').map((b) =>
-        normalizeCanonicalAssetUrl(b.imageUrl)
-      ),
     ].filter(Boolean);
 
+    if (!fullOfflineDownload) {
+      for (const url of coreBootUrls) {
+        await preloadImageIntoRam(url, 'low');
+        if (cache) {
+          try {
+            const existing = await cache.match(url, { ignoreVary: true });
+            if (!existing) {
+              const resp = await fetch(url, { cache: 'force-cache' });
+              if (resp.ok) await cache.put(url, resp);
+            }
+          } catch {
+            // Ignore transient errors
+          }
+        }
+      }
+      return;
+    }
+
+    // 6. Full Offline PWA Download mode: stream full catalog into CacheStorage on disk ONLY
+    // (never decode all 191 bitmaps into WebView RAM to prevent mobile OOM crashes)
     const allAssetUrls = Array.from(
       new Set(
         [
-          ...criticalUrls,
+          ...coreBootUrls,
           '/assets/samples/real_selfie_1.jpg',
           ...STORE_CARD_PRODUCTS.map((p) => p.imageUrl),
-          // All 113 3D Mouse Characters
           ...TRADER_AVATARS_CATALOG.map((item) =>
             item.imageUrl ? normalizeCanonicalAssetUrl(item.imageUrl) : null
           ),
-          // All 60 3D Stage Backgrounds
           ...TRADER_BACKGROUNDS_CATALOG.map((bg) =>
             bg.imageUrl ? normalizeCanonicalAssetUrl(bg.imageUrl) : null
           ),
@@ -230,35 +272,27 @@ export async function initPermanentAssetCache(): Promise<void> {
       )
     );
 
-    // 6. Background-stream catalog in small non-congesting batches of 3 with 85ms idle breathers
-    // (runs AFTER Splash completes so first-time user launch has 100% dedicated bandwidth!)
-    const ramBatchSize = 3;
-    const needsDiskCache = cache && localStorage.getItem(ASSET_CACHE_FLAG_KEY) !== 'true';
-
-    for (let i = 0; i < allAssetUrls.length; i += ramBatchSize) {
-      const batch = allAssetUrls.slice(i, i + ramBatchSize);
-      await Promise.allSettled(
-        batch.map(async (url) => {
-          await preloadImageIntoRam(url, 'low');
-          if (needsDiskCache && cache) {
+    const diskBatchSize = 4;
+    if (cache) {
+      for (let i = 0; i < allAssetUrls.length; i += diskBatchSize) {
+        const batch = allAssetUrls.slice(i, i + diskBatchSize);
+        await Promise.allSettled(
+          batch.map(async (url) => {
             try {
-              const existing = await cache.match(url, { ignoreVary: true });
+              const existing = await cache!.match(url, { ignoreVary: true });
               if (!existing) {
                 const resp = await fetch(url, { cache: 'force-cache' });
                 if (resp.ok) {
-                  await cache.put(url, resp);
+                  await cache!.put(url, resp);
                 }
               }
             } catch {
               // Ignore transient offline errors
             }
-          }
-        })
-      );
-      await new Promise((r) => window.setTimeout(r, 85));
-    }
-
-    if (needsDiskCache) {
+          })
+        );
+        await new Promise((r) => window.setTimeout(r, 60));
+      }
       localStorage.setItem(ASSET_CACHE_FLAG_KEY, 'true');
     }
   } catch {

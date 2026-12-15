@@ -107,23 +107,29 @@ export const PremiumStoreView: React.FC<Props> = ({
 
   const customAvatarsAsSpecs: TraderAvatarSpec[] = React.useMemo(
     () =>
-      customStoreSkins.map((cs) => ({
-        id: cs.id,
-        tier: 'epic' as AvatarTier,
-        title_fa: cs.titleFa || 'موش چهره من',
-        title_en: cs.titleEn || cs.titleFa || 'My Mouse Face',
-        role_fa: 'کاراکتر موشی اختصاصی ساخته‌شده با عکس چهره شما',
-        story_fa: 'آواتار سه‌بعدی اختصاصی شما که از روی عکس سلفی شما ساخته شده است.',
-        bonus_fa: '+۳۵٪ سود ساعتی / +۳۵٪ قدرت ضربه',
-        priceStars: 0,
-        priceCheese: 0,
-        pphBonusPct: 35,
-        tapBonusPct: 35,
-        imageUrl: cs.ratImage,
-        primaryColor: '#0066FF',
-        secondaryColor: '#1E3A8A',
-        accentColor: '#FBBF24',
-      })),
+      customStoreSkins.map((cs) => {
+        const tier: AvatarTier =
+          cs.tier === 'basic' || cs.tier === 'premium' || cs.tier === 'epic' ? cs.tier : 'epic';
+        const pphBonusPct = tier === 'epic' ? 35 : tier === 'premium' ? 18 : 8;
+        const tapBonusPct = tier === 'epic' ? 25 : tier === 'premium' ? 12 : 5;
+        return {
+          id: cs.id,
+          tier,
+          title_fa: cs.titleFa || 'موش چهره من',
+          title_en: cs.titleEn || cs.titleFa || 'My Mouse Face',
+          role_fa: 'کاراکتر موشی اختصاصی ساخته‌شده با عکس چهره شما',
+          story_fa: 'آواتار سه‌بعدی اختصاصی شما که از روی عکس سلفی شما ساخته شده است.',
+          bonus_fa: `+${pphBonusPct}% سود ساعتی / +${tapBonusPct}% قدرت ضربه`,
+          priceStars: 0,
+          priceCheese: 0,
+          pphBonusPct,
+          tapBonusPct,
+          imageUrl: cs.ratImage,
+          primaryColor: '#0066FF',
+          secondaryColor: '#1E3A8A',
+          accentColor: '#FBBF24',
+        };
+      }),
     [customStoreSkins]
   );
 
@@ -330,13 +336,13 @@ export const PremiumStoreView: React.FC<Props> = ({
   // ===========================================================================
   if (subView === 'hub') {
     const heroGoldMogul =
-      TRADER_AVATARS_CATALOG.find((a) => a.id === 'epic_golden_armor_mogul') ||
+      TRADER_AVATARS_CATALOG.find((a) => a.id === 'epic_gold_titan') ||
       TRADER_AVATARS_CATALOG[0];
     const martaAv =
-      TRADER_AVATARS_CATALOG.find((a) => a.id === 'basic_marta_trader') ||
+      TRADER_AVATARS_CATALOG.find((a) => a.id === 'prem_marta_vc') ||
       TRADER_AVATARS_CATALOG[1];
     const fightyAv =
-      TRADER_AVATARS_CATALOG.find((a) => a.id === 'basic_fighty_bull') ||
+      TRADER_AVATARS_CATALOG.find((a) => a.id === 'prem_fighty_boxer') ||
       TRADER_AVATARS_CATALOG[2];
     const ceoAv =
       TRADER_AVATARS_CATALOG.find((a) => a.id === 'basic_bigbrain_ai') ||
@@ -350,7 +356,7 @@ export const PremiumStoreView: React.FC<Props> = ({
       TRADER_BACKGROUNDS_CATALOG.find((b) => b.id === 'bg_prem_dubai_burj') ||
       TRADER_BACKGROUNDS_CATALOG[10];
     const gramBg =
-      TRADER_BACKGROUNDS_CATALOG.find((b) => b.id === 'bg_epic_gram_palace') ||
+      TRADER_BACKGROUNDS_CATALOG.find((b) => b.id === 'bg_epic_gram_temple') ||
       TRADER_BACKGROUNDS_CATALOG[19];
     const moonBg =
       TRADER_BACKGROUNDS_CATALOG.find((b) => b.id === 'bg_epic_moon_base') ||

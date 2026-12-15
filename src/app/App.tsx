@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import {
   buildCompactCloudStateSnapshot,
+  CLIENT_HARD_RESET_EPOCH,
   useGameStore,
 } from '../entities/user/model/useGameStore';
 import { getTranslation, isRtlLanguage } from '../shared/i18n/dictionaries';
@@ -12,7 +13,11 @@ import {
   calculateStarsWhaleTier,
 } from '../shared/lib/economyEngine';
 import { OFFICIAL_TELEGRAM_STARS_PACKAGES } from '../shared/lib/botOwnerEngine';
-import { estimateTelegramAccountAge } from '../shared/lib/tonAndTelegramClientUtils';
+import {
+  buildUserAuthHeaders,
+  estimateTelegramAccountAge,
+  isSyntheticGuestTelegramId,
+} from '../shared/lib/tonAndTelegramClientUtils';
 import { initRealUserMonitoring } from '../shared/lib/performanceMonitor';
 import { initPermanentAssetCache } from '../shared/lib/persistentAssetCache';
 import {
@@ -127,7 +132,7 @@ const STARS_STORE_CATALOG = [
     titleEn: '🐳 Wall Street Whale Pack (3.00x Airdrop Multiplier)',
     descFa: 'ارتقای فوری به بالاترین طبقه ایردراپ (3.00x) + ۵,۰۰۰,۰۰۰ پنیر + اسکین شاه طلایی',
     descEn: 'Instant 3.00x Whale Airdrop Multiplier + 5M Cheese + Golden King Skin',
-    rewards: { cheese: 5000000, keys: 15, tickets: 10, shields: 5, skinId: 'epic_golden_armor_mogul' },
+    rewards: { cheese: 5000000, keys: 15, tickets: 10, shields: 5, skinId: 'epic_gold_titan' },
   },
 ];
 
@@ -322,7 +327,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!splashComplete) return;
     const idleTimer = window.setTimeout(() => {
-      void initPermanentAssetCache();
+      void initPermanentAssetCache({ fullOfflineDownload: false });
     }, 1800);
     return () => window.clearTimeout(idleTimer);
   }, [splashComplete]);
@@ -363,16 +368,19 @@ export const App: React.FC = () => {
         const st = useGameStore.getState();
         const inviterTelegramId = refMatch[1];
         const inviteeTelegramId = String(st.telegramId || '');
-        // Never register synthetic 7.5B guest IDs as referrals in production
+        // Never register synthetic guest IDs as referrals in production
         if (
           !inviteeTelegramId ||
           inviterTelegramId === inviteeTelegramId ||
-          Number(inviteeTelegramId) >= 7_200_000_000
+          isSyntheticGuestTelegramId(Number(inviteeTelegramId))
         ) {
           return;
         }
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (authToken) headers.Authorization = `Bearer ${authToken}`;
+        const headers = buildUserAuthHeaders();
+        if (authToken && !headers.Authorization) {
+          headers.Authorization = `Bearer ${authToken}`;
+          headers['X-User-Token'] = authToken;
+        }
         fetch('/api/referrals/register', {
           method: 'POST',
           headers,
@@ -424,6 +432,7 @@ export const App: React.FC = () => {
               ok?: boolean;
               userToken?: string;
               isOwner?: boolean;
+              resetEpoch?: number;
               cloudState?: Record<string, unknown> | null;
               storedProfile?: {
                 level?: number;
@@ -477,6 +486,7 @@ export const App: React.FC = () => {
                 estimateTelegramAccountAge(Number(verifiedUser.id)).years,
               langCode: verifiedUser.language_code,
               isOwner: Boolean(authData.isOwner),
+              serverResetEpoch: authData.resetEpoch,
               cloudState: authData.cloudState ?? null,
               storedProfile: authData.storedProfile ?? null,
             });
@@ -487,6 +497,8 @@ export const App: React.FC = () => {
 
             // Register referral AFTER real Telegram ID & HMAC userToken are verified!
             tryRegisterReferralWithVerifiedIdentity(authData.userToken);
+            // Recover any paid Telegram Stars orders not yet claimed by client
+            void useGameStore.getState().recoverUnclaimedStarsOrdersOnBoot();
           }
         )
         .catch(() => {});
@@ -495,10 +507,15 @@ export const App: React.FC = () => {
       // In non-WebView preview or fallback, still check /api/users/me for referrals & owner flag
       const curTid = useGameStore.getState().telegramId;
       if (curTid > 0) {
-        fetch(`/api/users/me?telegramId=${encodeURIComponent(String(curTid))}`)
+        fetch(`/api/users/me?telegramId=${encodeURIComponent(String(curTid))}`, {
+          headers: buildUserAuthHeaders(),
+        })
           .then((r) => (r.ok ? r.json() : null))
           .then((meData) => {
             if (!meData?.ok) return;
+            if (typeof meData.resetEpoch === 'number') {
+              useGameStore.getState().enforceServerResetEpoch(meData.resetEpoch);
+            }
             if (typeof meData.isOwner === 'boolean') {
               useGameStore.setState({ isServerVerifiedOwner: meData.isOwner });
             }
@@ -507,6 +524,9 @@ export const App: React.FC = () => {
             }
           })
           .catch(() => {});
+        if (!isSyntheticGuestTelegramId(curTid)) {
+          void useGameStore.getState().recoverUnclaimedStarsOrdersOnBoot();
+        }
       }
     }
 
@@ -516,6 +536,7 @@ export const App: React.FC = () => {
         (
           data: {
             ok?: boolean;
+            resetEpoch?: number;
             config?: Record<string, unknown>;
             botOwnerConfig?: Record<string, unknown>;
             sponsorQuests?: unknown[];
@@ -523,6 +544,9 @@ export const App: React.FC = () => {
           } | null
         ) => {
           if (!data?.ok) return;
+          if (typeof data.resetEpoch === 'number') {
+            useGameStore.getState().enforceServerResetEpoch(data.resetEpoch);
+          }
           const serverCfg = data.botOwnerConfig || data.config;
           useGameStore.setState((prev) => ({
             botOwnerConfig: serverCfg
@@ -634,7 +658,7 @@ export const App: React.FC = () => {
       if (!tid) return;
       // Avoid polluting SQLite with temporary synthetic guest IDs while Telegram initData auth is in flight
       const tgInitData = getTelegramWebAppClient()?.initData;
-      if (tgInitData && tid >= 7_200_000_000) return;
+      if (tgInitData && isSyntheticGuestTelegramId(tid)) return;
 
       const botStartedAt = state.botStartedAtTimestamp || Date.now();
       const daysInBot = Math.max(1, Math.floor((Date.now() - botStartedAt) / (86400 * 1000)) + 1);
@@ -672,22 +696,11 @@ export const App: React.FC = () => {
         negotiationWins: state.negotiationWins || 0,
         negotiationTotalWonCheese: state.negotiationTotalWonCheese || 0,
         isBanned: false,
+        resetEpoch: state.clientResetEpoch || CLIENT_HARD_RESET_EPOCH,
         stateSnapshot: buildCompactCloudStateSnapshot(state),
       };
 
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (tgInitData) {
-        headers['X-Telegram-Init-Data'] = tgInitData;
-      }
-      try {
-        const userTok = window.sessionStorage.getItem('ratsrace_user_token');
-        if (userTok) {
-          headers.Authorization = `Bearer ${userTok}`;
-          headers['X-User-Token'] = userTok;
-        }
-      } catch {
-        // ignore
-      }
+      const headers = buildUserAuthHeaders();
 
       fetch('/api/users/sync', {
         method: 'POST',
@@ -695,11 +708,25 @@ export const App: React.FC = () => {
         keepalive,
         body: JSON.stringify(syncPayload),
       })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((syncRes) => {
-          if (!syncRes?.ok) return;
-          if (Array.isArray(syncRes.referrals)) {
-            useGameStore.getState().syncReferralsFromServer(syncRes.referrals);
+        .then(async (r) => {
+          const payload = (await r.json().catch(() => null)) as {
+            ok?: boolean;
+            code?: string;
+            resetEpoch?: number;
+            referrals?: Array<{
+              id: string;
+              level?: number;
+              unclaimedBonus?: number;
+              isTeddyFriend?: boolean;
+            }>;
+          } | null;
+          if (r.status === 409 && payload?.code === 'GLOBAL_RESET_REQUIRED' && typeof payload.resetEpoch === 'number') {
+            useGameStore.getState().enforceServerResetEpoch(payload.resetEpoch);
+            return;
+          }
+          if (!r.ok || !payload?.ok) return;
+          if (Array.isArray(payload.referrals)) {
+            useGameStore.getState().syncReferralsFromServer(payload.referrals);
           }
         })
         .catch(() => {});

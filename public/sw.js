@@ -1,6 +1,6 @@
-const SHELL_CACHE_NAME = 'ratsrace-pwa-shell-v75';
+const SHELL_CACHE_NAME = 'ratsrace-pwa-shell-v76';
 const ASSET_CACHE_NAME = 'ratsrace-permanent-assets-v75';
-const API_CACHE_NAME = 'ratsrace-offline-api-v75';
+const API_CACHE_NAME = 'ratsrace-offline-api-v76';
 
 const CORE_PRECACHE_URLS = [
   '/',
@@ -116,8 +116,13 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 3. API GET Endpoints — Network-First with Cached JSON Fallback for Airplane Mode
+  // 3. API GET Endpoints — Strictly allowlisted public endpoints only (never cache auth/user data)
   if (url.pathname.startsWith('/api/')) {
+    const PUBLIC_OFFLINE_API_PATHS = ['/api/app-config', '/api/users/leaderboard', '/api/communities'];
+    const isPublicOfflineCacheable = PUBLIC_OFFLINE_API_PATHS.includes(url.pathname);
+    if (!isPublicOfflineCacheable) {
+      return;
+    }
     event.respondWith(
       caches.open(API_CACHE_NAME).then(async (cache) => {
         try {
@@ -127,23 +132,17 @@ self.addEventListener('fetch', (event) => {
             return fresh;
           }
         } catch {
-          // Offline mode: return last cached API response or safe offline JSON
+          // Offline mode: exact query-string match only (no ignoreSearch)
         }
-        const cached =
-          (await cache.match(req, { ignoreSearch: false })) ||
-          (await cache.match(req, { ignoreSearch: true }));
+        const cached = await cache.match(req, { ignoreSearch: false });
         if (cached) return cached;
         return new Response(
           JSON.stringify({
-            ok: true,
+            ok: false,
             offline: true,
-            entries: [],
-            communities: [],
-            referrals: [],
-            submissions: [],
           }),
           {
-            status: 200,
+            status: 503,
             headers: { 'Content-Type': 'application/json; charset=utf-8' },
           }
         );
